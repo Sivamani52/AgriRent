@@ -1,7 +1,8 @@
+import { Link } from 'react-router-dom'
 import { Tractor, TrendingUp, CheckCircle, ArrowRight } from 'lucide-react'
 import Button from '../common/Button'
 
-function FarmerOwnerSections({ onOpenAuth }) {
+function FarmerOwnerSections() {
   return (
     <section className="py-12 sm:py-16 lg:py-20 bg-white border-b border-[#e2e8f0] w-full">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-12 sm:space-y-16">
@@ -53,16 +54,17 @@ function FarmerOwnerSections({ onOpenAuth }) {
               </div>
 
               <div className="pt-3">
-                <Button
-                  variant="primary"
-                  size="md"
-                  onClick={() => onOpenAuth('farmer')}
-                  className="w-full sm:w-auto px-7 py-3 text-sm font-bold shadow-xs"
-                  icon={ArrowRight}
-                  iconPosition="right"
-                >
-                  Start Renting
-                </Button>
+                <Link to="/register?role=FARMER">
+                  <Button
+                    variant="primary"
+                    size="md"
+                    className="w-full sm:w-auto px-7 py-3 text-sm font-bold shadow-xs"
+                    icon={ArrowRight}
+                    iconPosition="right"
+                  >
+                    Start Renting
+                  </Button>
+                </Link>
               </div>
             </div>
 
@@ -135,16 +137,17 @@ function FarmerOwnerSections({ onOpenAuth }) {
               </div>
 
               <div className="pt-3">
-                <Button
-                  variant="secondary"
-                  size="md"
-                  onClick={() => onOpenAuth('owner')}
-                  className="w-full sm:w-auto px-7 py-3 text-sm font-bold bg-[#22c55e] text-white hover:bg-[#16a34a] shadow-xs"
-                  icon={ArrowRight}
-                  iconPosition="right"
-                >
-                  Start Listing
-                </Button>
+                <Link to="/register?role=OWNER">
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    className="w-full sm:w-auto px-7 py-3 text-sm font-bold bg-[#22c55e] text-white hover:bg-[#16a34a] shadow-xs"
+                    icon={ArrowRight}
+                    iconPosition="right"
+                  >
+                    Start Listing
+                  </Button>
+                </Link>
               </div>
             </div>
 

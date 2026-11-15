@@ -1,35 +1,18 @@
-import { useState } from 'react'
 import { Outlet } from 'react-router-dom'
 import { Toaster } from 'react-hot-toast'
 import Navbar from '../components/layout/Navbar'
 import Footer from '../components/layout/Footer'
-import AuthPlaceholderModal from '../components/public/AuthPlaceholderModal'
 
 function PublicLayout() {
-  const [isAuthModalOpen, setIsAuthModalOpen] = useState(false)
-  const [authRole, setAuthRole] = useState('general')
-
-  const handleOpenAuth = (role = 'general') => {
-    setAuthRole(role)
-    setIsAuthModalOpen(true)
-  }
-
   return (
     <div className="flex flex-col min-h-screen w-full overflow-x-hidden bg-[#f8fafc] text-[#1e293b]">
-      <Navbar onOpenAuth={handleOpenAuth} />
+      <Navbar />
 
       <main className="flex-1 w-full max-w-full">
-        <Outlet context={{ onOpenAuth: handleOpenAuth }} />
+        <Outlet />
       </main>
 
       <Footer />
-
-      {/* Level 2 Authentication & Dashboard Placeholder Modal */}
-      <AuthPlaceholderModal
-        isOpen={isAuthModalOpen}
-        onClose={() => setIsAuthModalOpen(false)}
-        role={authRole}
-      />
 
       {/* Global Notification Toast Container */}
       <Toaster

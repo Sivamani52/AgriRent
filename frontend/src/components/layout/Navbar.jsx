@@ -1,24 +1,31 @@
 import { useState, useEffect } from 'react'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import {
   Tractor,
   Menu,
   X,
   LogIn,
   UserPlus,
+  LogOut,
+  LayoutDashboard,
   Home,
   Info,
   Layers,
   Wrench,
   PhoneCall,
 } from 'lucide-react'
+import { toast } from 'react-hot-toast'
+import useAuth from '../../hooks/useAuth'
 import Button from '../common/Button'
+import Badge from '../common/Badge'
 
-function Navbar({ onOpenAuth }) {
+function Navbar() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
   const [activeSection, setActiveSection] = useState('home')
   const location = useLocation()
   const navigate = useNavigate()
+
+  const { isAuthenticated, user, logout, getRoleDashboardPath } = useAuth()
 
   const navItems = [
     { label: 'Home', targetId: 'home', icon: Home },
@@ -72,10 +79,14 @@ function Navbar({ onOpenAuth }) {
     }
   }
 
-  const handleAuthAction = (role) => {
+  const handleLogout = async () => {
     setIsMobileMenuOpen(false)
-    if (onOpenAuth) {
-      onOpenAuth(role)
+    try {
+      await logout()
+      toast.success('Logged out successfully')
+      navigate('/', { replace: true })
+    } catch {
+      navigate('/login', { replace: true })
     }
   }
 
@@ -111,11 +122,10 @@ function Navbar({ onOpenAuth }) {
                   key={item.targetId}
                   type="button"
                   onClick={() => handleNavClick(item.targetId)}
-                  className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition-all duration-150 cursor-pointer ${
-                    isActive
+                  className={`px-3.5 py-2 rounded-xl text-sm font-semibold transition-all duration-150 cursor-pointer ${isActive
                       ? 'bg-[#f0fdf4] text-[#166534]'
                       : 'text-[#1e293b] hover:text-[#166534] hover:bg-slate-50'
-                  }`}
+                    }`}
                 >
                   {item.label}
                 </button>
@@ -123,24 +133,49 @@ function Navbar({ onOpenAuth }) {
             })}
           </nav>
 
-          {/* Right: Login & Get Started Buttons */}
+          {/* Right: User Session State or Auth Actions */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
-            <Button
-              variant="ghost"
-              size="sm"
-              icon={LogIn}
-              onClick={() => handleAuthAction('login')}
-            >
-              Login
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={UserPlus}
-              onClick={() => handleAuthAction('register')}
-            >
-              Get Started
-            </Button>
+            {isAuthenticated ? (
+              <div className="flex items-center gap-2.5">
+                <div className="flex items-center gap-2 text-xs font-semibold text-[#1e293b] pl-2">
+                  <span className="truncate max-w-[120px] font-bold">
+                    {user?.fullName?.split(' ')[0] || 'User'}
+                  </span>
+                  <Badge variant="success" size="sm">
+                    {user?.role}
+                  </Badge>
+                </div>
+
+                <Link to={getRoleDashboardPath(user?.role)}>
+                  <Button variant="outline" size="sm" icon={LayoutDashboard}>
+                    Dashboard
+                  </Button>
+                </Link>
+
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  icon={LogOut}
+                  onClick={handleLogout}
+                  className="text-red-600 hover:text-red-700 hover:bg-red-50"
+                >
+                  Logout
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Link to="/login">
+                  <Button variant="ghost" size="sm" icon={LogIn}>
+                    Login
+                  </Button>
+                </Link>
+                <Link to="/register">
+                  <Button variant="primary" size="sm" icon={UserPlus}>
+                    Get Started
+                  </Button>
+                </Link>
+              </>
+            )}
           </div>
 
           {/* Mobile Hamburger Button */}
@@ -174,11 +209,10 @@ function Navbar({ onOpenAuth }) {
                   key={item.targetId}
                   type="button"
                   onClick={() => handleNavClick(item.targetId)}
-                  className={`w-full px-4 py-3 rounded-xl text-base font-semibold min-h-[44px] flex items-center gap-3 transition-colors text-left cursor-pointer ${
-                    isActive
+                  className={`w-full px-4 py-3 rounded-xl text-base font-semibold min-h-[44px] flex items-center gap-3 transition-colors text-left cursor-pointer ${isActive
                       ? 'bg-[#f0fdf4] text-[#166534]'
                       : 'text-[#1e293b] hover:bg-slate-50'
-                  }`}
+                    }`}
                 >
                   <Icon className="w-5 h-5 text-[#166534] shrink-0" />
                   <span>{item.label}</span>
@@ -188,24 +222,63 @@ function Navbar({ onOpenAuth }) {
           </nav>
 
           <div className="pt-3 border-t border-[#e2e8f0] flex flex-col gap-2.5">
-            <Button
-              variant="outline"
-              size="md"
-              className="w-full min-h-[44px]"
-              icon={LogIn}
-              onClick={() => handleAuthAction('login')}
-            >
-              Login
-            </Button>
-            <Button
-              variant="primary"
-              size="md"
-              className="w-full min-h-[44px]"
-              icon={UserPlus}
-              onClick={() => handleAuthAction('register')}
-            >
-              Get Started
-            </Button>
+            {isAuthenticated ? (
+              <div className="space-y-2">
+                <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
+                  <div className="min-w-0 text-left">
+                    <p className="text-sm font-bold text-[#1e293b] truncate">
+                      {user?.fullName}
+                    </p>
+                    <p className="text-xs text-[#64748b] truncate">{user?.email}</p>
+                  </div>
+                  <Badge variant="success" size="sm">
+                    {user?.role}
+                  </Badge>
+                </div>
+
+                <Link
+                  to={getRoleDashboardPath(user?.role)}
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="w-full block"
+                >
+                  <Button variant="primary" size="md" className="w-full min-h-[44px]" icon={LayoutDashboard}>
+                    My Dashboard
+                  </Button>
+                </Link>
+
+                <Button
+                  variant="outline"
+                  size="md"
+                  onClick={handleLogout}
+                  className="w-full min-h-[44px] border-red-300 text-red-600 hover:bg-red-50"
+                  icon={LogOut}
+                >
+                  Sign Out
+                </Button>
+              </div>
+            ) : (
+              <>
+                <Link
+                  to="/login"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="w-full block"
+                >
+                  <Button variant="outline" size="md" className="w-full min-h-[44px]" icon={LogIn}>
+                    Login
+                  </Button>
+                </Link>
+
+                <Link
+                  to="/register"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="w-full block"
+                >
+                  <Button variant="primary" size="md" className="w-full min-h-[44px]" icon={UserPlus}>
+                    Get Started
+                  </Button>
+                </Link>
+              </>
+            )}
           </div>
         </div>
       )}

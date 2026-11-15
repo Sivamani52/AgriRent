@@ -1,7 +1,8 @@
+import { Link } from 'react-router-dom'
 import { Tractor, ShieldCheck, CheckCircle, Clock, Users, ArrowRight, Sparkles } from 'lucide-react'
 import Button from '../common/Button'
 
-function HeroSection({ onOpenAuth }) {
+function HeroSection() {
   const scrollToSection = (id) => {
     const el = document.getElementById(id)
     if (el) {
@@ -49,22 +50,17 @@ function HeroSection({ onOpenAuth }) {
                 Find Equipment
               </Button>
 
-              <Button
-                variant="outline"
-                size="lg"
-                onClick={() => {
-                  if (onOpenAuth) {
-                    onOpenAuth('owner')
-                  } else {
-                    scrollToSection('for-owners')
-                  }
-                }}
-                className="w-full sm:w-auto px-7 py-3.5 text-sm sm:text-base font-semibold"
-                icon={ArrowRight}
-                iconPosition="right"
-              >
-                List Your Equipment
-              </Button>
+              <Link to="/register?role=OWNER" className="w-full sm:w-auto">
+                <Button
+                  variant="outline"
+                  size="lg"
+                  className="w-full sm:w-auto px-7 py-3.5 text-sm sm:text-base font-semibold"
+                  icon={ArrowRight}
+                  iconPosition="right"
+                >
+                  List Your Equipment
+                </Button>
+              </Link>
             </div>
 
             {/* Trust Highlights Strip */}

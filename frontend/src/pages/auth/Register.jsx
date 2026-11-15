@@ -1,0 +1,474 @@
+import { useState, useEffect } from 'react'
+import { Link, useNavigate, useSearchParams } from 'react-router-dom'
+import {
+  Tractor,
+  UserCheck,
+  Mail,
+  Phone,
+  Lock,
+  Eye,
+  EyeOff,
+  MapPin,
+  AlertCircle,
+  CheckCircle2,
+  Sparkles,
+} from 'lucide-react'
+import { toast } from 'react-hot-toast'
+import useAuth from '../../hooks/useAuth'
+import authService from '../../services/authService'
+import Button from '../../components/common/Button'
+import Input from '../../components/common/Input'
+import Select from '../../components/common/Select'
+
+function Register() {
+  const [searchParams] = useSearchParams()
+  const initialRole = searchParams.get('role')?.toUpperCase() === 'OWNER' ? 'OWNER' : 'FARMER'
+
+  const [formData, setFormData] = useState({
+    full_name: '',
+    email: '',
+    phone: '',
+    role: initialRole,
+    password: '',
+    confirm_password: '',
+    location_id: '',
+    address: '',
+    termsAccepted: false,
+  })
+
+  const [locations, setLocations] = useState([])
+  const [isLoadingLocations, setIsLoadingLocations] = useState(false)
+  const [showPassword, setShowPassword] = useState(false)
+  const [showConfirmPassword, setShowConfirmPassword] = useState(false)
+  const [errors, setErrors] = useState({})
+  const [backendError, setBackendError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+
+  const { register } = useAuth()
+  const navigate = useNavigate()
+
+  // Fetch available locations for owner & farmer location selection
+  useEffect(() => {
+    let isMounted = true
+    const loadLocations = async () => {
+      setIsLoadingLocations(true)
+      try {
+        const res = await authService.getLocations({ limit: 150 })
+        if (isMounted && res.success && Array.isArray(res.data)) {
+          setLocations(res.data)
+        }
+      } catch {
+        // Silently fallback if location fetch fails
+      } finally {
+        if (isMounted) setIsLoadingLocations(false)
+      }
+    }
+    loadLocations()
+    return () => {
+      isMounted = false
+    }
+  }, [])
+
+  const handleChange = (e) => {
+    const { name, value, type, checked } = e.target
+    setFormData((prev) => ({
+      ...prev,
+      [name]: type === 'checkbox' ? checked : value,
+    }))
+
+    if (errors[name]) {
+      setErrors((prev) => ({ ...prev, [name]: null }))
+    }
+    if (backendError) {
+      setBackendError('')
+    }
+  }
+
+  // Password strength helper
+  const getPasswordStrength = () => {
+    const pwd = formData.password
+    if (!pwd) return { score: 0, text: 'Not entered', color: 'bg-slate-200' }
+    let score = 0
+    if (pwd.length >= 8) score++
+    if (/[A-Z]/.test(pwd)) score++
+    if (/[a-z]/.test(pwd)) score++
+    if (/\d/.test(pwd)) score++
+    if (/[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(pwd)) score++
+
+    if (score <= 2) return { score, text: 'Weak', color: 'bg-red-500' }
+    if (score <= 4) return { score, text: 'Good', color: 'bg-amber-500' }
+    return { score, text: 'Strong', color: 'bg-[#166534]' }
+  }
+
+  const validate = () => {
+    const newErrors = {}
+    const name = formData.full_name.trim()
+    const email = formData.email.trim().toLowerCase()
+    const phone = formData.phone.trim()
+
+    if (!name) {
+      newErrors.full_name = 'Please enter your full name.'
+    } else if (name.length < 2 || name.length > 100) {
+      newErrors.full_name = 'Full name must be between 2 and 100 characters.'
+    }
+
+    if (!email) {
+      newErrors.email = 'Please enter your email address.'
+    } else if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      newErrors.email = 'Please enter a valid email address.'
+    }
+
+    if (!phone) {
+      newErrors.phone = 'Please enter your 10-digit mobile number.'
+    } else if (!/^[6-9]\d{9}$/.test(phone)) {
+      newErrors.phone = 'Mobile number must be 10 digits starting with 6, 7, 8, or 9.'
+    }
+
+    if (formData.role === 'OWNER' && !formData.location_id) {
+      newErrors.location_id = 'Operating location is required for equipment owners.'
+    }
+
+    if (!formData.password) {
+      newErrors.password = 'Please create a password.'
+    } else if (formData.password.length < 8) {
+      newErrors.password = 'Password must be at least 8 characters long.'
+    } else if (!/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)/.test(formData.password)) {
+      newErrors.password =
+        'Password must contain at least one uppercase letter, one lowercase letter, and one number.'
+    }
+
+    if (!formData.confirm_password) {
+      newErrors.confirm_password = 'Please confirm your password.'
+    } else if (formData.password !== formData.confirm_password) {
+      newErrors.confirm_password = 'Passwords do not match.'
+    }
+
+    if (!formData.termsAccepted) {
+      newErrors.termsAccepted = 'You must accept the platform terms and privacy guidelines.'
+    }
+
+    setErrors(newErrors)
+    return Object.keys(newErrors).length === 0
+  }
+
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setBackendError('')
+
+    if (!validate() || isSubmitting) return
+
+    setIsSubmitting(true)
+    try {
+      await register({
+        full_name: formData.full_name,
+        email: formData.email,
+        phone: formData.phone,
+        password: formData.password,
+        role: formData.role,
+        location_id: formData.location_id ? Number(formData.location_id) : undefined,
+        address: formData.address,
+      })
+
+      toast.success('Registration successful! Please check your email for the 6-digit OTP.')
+
+      // Redirect to OTP verification page with registered email
+      navigate(`/verify-otp?email=${encodeURIComponent(formData.email.trim().toLowerCase())}&role=${formData.role}`)
+    } catch (err) {
+      setBackendError(err.message || 'Registration failed. Please try again.')
+    } finally {
+      setIsSubmitting(false)
+    }
+  }
+
+  const pwdStrength = getPasswordStrength()
+
+  return (
+    <div className="space-y-6">
+      {/* Title */}
+      <div className="space-y-1.5 text-left">
+        <h1 className="text-2xl sm:text-3xl font-black text-[#1e293b] tracking-tight">
+          Create Your Account
+        </h1>
+        <p className="text-xs sm:text-sm text-[#64748b]">
+          Join AgriRent to rent farm equipment or earn from your machinery.
+        </p>
+      </div>
+
+      {/* Account Type Role Selector */}
+      <div className="space-y-1.5 text-left">
+        <label className="block text-xs font-bold text-[#1e293b] uppercase tracking-wider">
+          Account Type
+        </label>
+        <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl">
+          <button
+            type="button"
+            onClick={() => setFormData((prev) => ({ ...prev, role: 'FARMER' }))}
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
+              formData.role === 'FARMER'
+                ? 'bg-white text-[#166534] shadow-xs'
+                : 'text-[#64748b] hover:text-[#1e293b]'
+            }`}
+          >
+            <UserCheck className="w-4 h-4 shrink-0" />
+            <span>Farmer</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFormData((prev) => ({ ...prev, role: 'OWNER' }))}
+            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
+              formData.role === 'OWNER'
+                ? 'bg-[#166534] text-white shadow-xs'
+                : 'text-[#64748b] hover:text-[#1e293b]'
+            }`}
+          >
+            <Tractor className="w-4 h-4 shrink-0" />
+            <span>Equipment Owner</span>
+          </button>
+        </div>
+        <p className="text-[11px] text-[#64748b]">
+          {formData.role === 'FARMER'
+            ? 'Rent tractors and implements from local owners.'
+            : 'List your agricultural machinery and earn seasonal income.'}
+        </p>
+      </div>
+
+      {/* Backend Error Banner */}
+      {backendError && (
+        <div className="p-4 rounded-2xl bg-red-50 border border-red-200 text-xs sm:text-sm text-red-800 flex items-start gap-2.5">
+          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+          <p className="font-medium leading-relaxed">{backendError}</p>
+        </div>
+      )}
+
+      {/* Registration Form */}
+      <form onSubmit={handleSubmit} className="space-y-4" noValidate>
+        {/* Full Name */}
+        <Input
+          label="Full Name"
+          name="full_name"
+          value={formData.full_name}
+          onChange={handleChange}
+          placeholder="e.g. Ramesh Kumar"
+          required
+          autoComplete="name"
+          error={errors.full_name}
+        />
+
+        {/* Email Address */}
+        <Input
+          label="Email Address"
+          name="email"
+          type="email"
+          value={formData.email}
+          onChange={handleChange}
+          placeholder="e.g. ramesh@example.com"
+          required
+          autoComplete="email"
+          icon={Mail}
+          error={errors.email}
+          helperText="Your 6-digit verification code will be sent to this email."
+        />
+
+        {/* Mobile Number */}
+        <Input
+          label="10-Digit Mobile Number"
+          name="phone"
+          type="tel"
+          value={formData.phone}
+          onChange={handleChange}
+          placeholder="e.g. 9876543210"
+          required
+          autoComplete="tel"
+          icon={Phone}
+          error={errors.phone}
+          helperText="Starting with 6, 7, 8, or 9 (Indian numbers)."
+        />
+
+        {/* Location Dropdown */}
+        <Select
+          label={`Operating Village / Mandal ${formData.role === 'OWNER' ? '(Required for Owners)' : '(Optional)'}`}
+          name="location_id"
+          value={formData.location_id}
+          onChange={handleChange}
+          options={[
+            { value: '', label: isLoadingLocations ? 'Loading locations...' : 'Select your nearest location...' },
+            ...locations.map((loc) => ({
+              value: String(loc.id),
+              label: `${loc.village || loc.mandal} - ${loc.mandal}, ${loc.district} (${loc.pincode || ''})`,
+            })),
+          ]}
+          error={errors.location_id}
+          icon={MapPin}
+        />
+
+        {/* Address (for Farmers) */}
+        {formData.role === 'FARMER' && (
+          <Input
+            label="Farm or Village Address (Optional)"
+            name="address"
+            value={formData.address}
+            onChange={handleChange}
+            placeholder="e.g. Near Panchayat Office, Basinikonda"
+          />
+        )}
+
+        {/* Password */}
+        <div className="text-left w-full">
+          <label
+            htmlFor="password"
+            className="block text-xs sm:text-sm font-semibold text-[#1e293b] mb-1.5"
+          >
+            Create Password <span className="text-red-500">*</span>
+          </label>
+          <div className="relative rounded-xl w-full">
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#64748b]">
+              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </div>
+
+            <input
+              id="password"
+              name="password"
+              type={showPassword ? 'text' : 'password'}
+              value={formData.password}
+              onChange={handleChange}
+              placeholder="At least 8 chars (Uppercase, lowercase, number)"
+              required
+              autoComplete="new-password"
+              className={`block w-full min-h-[44px] rounded-xl border bg-white pl-10 pr-11 py-2.5 text-base sm:text-sm text-[#1e293b] placeholder:text-[#94a3b8] transition-all focus:outline-none focus:ring-2 focus:ring-offset-1 ${
+                errors.password
+                  ? 'border-red-500 focus:border-red-500 focus:ring-red-200'
+                  : 'border-[#e2e8f0] hover:border-slate-300 focus:border-[#166534] focus:ring-green-100'
+              }`}
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowPassword(!showPassword)}
+              className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[#64748b] hover:text-[#1e293b] cursor-pointer"
+              aria-label={showPassword ? 'Hide password' : 'Show password'}
+            >
+              {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {/* Password Strength Meter */}
+          {formData.password && (
+            <div className="mt-2 space-y-1">
+              <div className="flex items-center justify-between text-[11px] text-[#64748b]">
+                <span>Password strength:</span>
+                <span className="font-bold">{pwdStrength.text}</span>
+              </div>
+              <div className="w-full h-1.5 rounded-full bg-slate-200 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${pwdStrength.color}`}
+                  style={{ width: `${(pwdStrength.score / 5) * 100}%` }}
+                />
+              </div>
+            </div>
+          )}
+
+          {errors.password && (
+            <p className="mt-1.5 text-xs text-red-600 font-medium">{errors.password}</p>
+          )}
+        </div>
+
+        {/* Confirm Password */}
+        <div className="text-left w-full">
+          <label
+            htmlFor="confirm_password"
+            className="block text-xs sm:text-sm font-semibold text-[#1e293b] mb-1.5"
+          >
+            Confirm Password <span className="text-red-500">*</span>
+          </label>
+          <div className="relative rounded-xl w-full">
+            <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-[#64748b]">
+              <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+            </div>
+
+            <input
+              id="confirm_password"
+              name="confirm_password"
+              type={showConfirmPassword ? 'text' : 'password'}
+              value={formData.confirm_password}
+              onChange={handleChange}
+              placeholder="Re-enter your password"
+              required
+              autoComplete="new-password"
+              className={`block w-full min-h-[44px] rounded-xl border bg-white pl-10 pr-11 py-2.5 text-base sm:text-sm text-[#1e293b] placeholder:text-[#94a3b8] transition-all focus:outline-none focus:ring-2 focus:ring-offset-1 ${
+                errors.confirm_password
+                  ? 'border-red-500 focus:border-red-500 focus:ring-red-200'
+                  : 'border-[#e2e8f0] hover:border-slate-300 focus:border-[#166534] focus:ring-green-100'
+              }`}
+            />
+
+            <button
+              type="button"
+              onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+              className="absolute inset-y-0 right-0 pr-3.5 flex items-center text-[#64748b] hover:text-[#1e293b] cursor-pointer"
+              aria-label={showConfirmPassword ? 'Hide confirm password' : 'Show confirm password'}
+            >
+              {showConfirmPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+
+          {errors.confirm_password && (
+            <p className="mt-1.5 text-xs text-red-600 font-medium">
+              {errors.confirm_password}
+            </p>
+          )}
+        </div>
+
+        {/* Terms and Conditions Checkbox */}
+        <div className="text-left pt-1">
+          <label className="flex items-start gap-2.5 cursor-pointer select-none">
+            <input
+              type="checkbox"
+              name="termsAccepted"
+              checked={formData.termsAccepted}
+              onChange={handleChange}
+              className="mt-0.5 w-4 h-4 rounded-md border-slate-300 text-[#166534] focus:ring-[#166534] cursor-pointer"
+            />
+            <span className="text-xs text-[#64748b] leading-relaxed">
+              I agree to the AgriRent platform terms, 20% advance booking guidelines, and two-stage inspection policy.
+            </span>
+          </label>
+          {errors.termsAccepted && (
+            <p className="mt-1.5 text-xs text-red-600 font-medium">
+              {errors.termsAccepted}
+            </p>
+          )}
+        </div>
+
+        {/* Submit Button */}
+        <Button
+          type="submit"
+          variant="primary"
+          size="lg"
+          isLoading={isSubmitting}
+          disabled={isSubmitting}
+          className="w-full text-sm sm:text-base font-bold shadow-xs min-h-[48px]"
+          icon={Sparkles}
+        >
+          Create {formData.role === 'OWNER' ? 'Owner' : 'Farmer'} Account
+        </Button>
+      </form>
+
+      {/* Switch to Login */}
+      <div className="text-center pt-2 border-t border-slate-100 text-xs sm:text-sm text-[#64748b]">
+        <span>Already have an account? </span>
+        <Link to="/login" className="font-bold text-[#166534] hover:underline">
+          Sign In here
+        </Link>
+      </div>
+
+      {/* Trust Notice */}
+      <div className="p-3 bg-[#f0fdf4] rounded-2xl border border-green-200/60 flex items-center justify-center gap-2 text-xs text-[#166534]">
+        <CheckCircle2 className="w-4 h-4 shrink-0 text-[#22c55e]" />
+        <span>Free account registration with zero hidden platform charges</span>
+      </div>
+    </div>
+  )
+}
+
+export default Register

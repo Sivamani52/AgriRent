@@ -1,4 +1,3 @@
-import { useOutletContext } from 'react-router-dom'
 import HeroSection from '../../components/public/HeroSection'
 import AboutSection from '../../components/public/AboutSection'
 import HowItWorksSection from '../../components/public/HowItWorksSection'
@@ -10,13 +9,10 @@ import FaqSection from '../../components/public/FaqSection'
 import ContactSection from '../../components/public/ContactSection'
 
 function Home() {
-  const context = useOutletContext()
-  const onOpenAuth = context?.onOpenAuth || (() => {})
-
   return (
     <div className="w-full overflow-hidden space-y-0">
       {/* 1. Hero Section */}
-      <HeroSection onOpenAuth={onOpenAuth} />
+      <HeroSection />
 
       {/* 2. About Us Section */}
       <AboutSection />
@@ -31,7 +27,7 @@ function Home() {
       <WhyChooseSection />
 
       {/* 6. Farmer and Owner Sections */}
-      <FarmerOwnerSections onOpenAuth={onOpenAuth} />
+      <FarmerOwnerSections />
 
       {/* 7. Trust & Support (Role of Area Administrators) Section */}
       <TrustSupportSection />
