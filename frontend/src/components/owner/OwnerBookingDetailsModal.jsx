@@ -1,0 +1,248 @@
+import {
+  X,
+  Calendar,
+  Tractor,
+  User,
+  Phone,
+  CheckCircle2,
+  AlertCircle,
+} from 'lucide-react'
+
+export default function OwnerBookingDetailsModal({
+  booking,
+  isOpen,
+  onClose,
+  onAcceptClick,
+  onRejectClick,
+}) {
+  if (!isOpen || !booking) return null
+
+  const getStatusBadge = (status) => {
+    switch (status) {
+      case 'PENDING':
+        return {
+          label: 'Pending Owner Review',
+          classes: 'bg-amber-100 text-amber-900 border-amber-300',
+          dot: 'bg-amber-500',
+        }
+      case 'ACCEPTED':
+        return {
+          label: 'Accepted by You (Awaiting Advance)',
+          classes: 'bg-blue-100 text-blue-900 border-blue-300',
+          dot: 'bg-blue-500',
+        }
+      case 'CONFIRMED':
+        return {
+          label: 'Advance Confirmed',
+          classes: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+          dot: 'bg-emerald-500',
+        }
+      case 'IN_PROGRESS':
+        return {
+          label: 'Rental Active in Field',
+          classes: 'bg-green-100 text-green-900 border-green-300',
+          dot: 'bg-green-500',
+        }
+      case 'COMPLETED':
+        return {
+          label: 'Completed & Returned',
+          classes: 'bg-purple-100 text-purple-900 border-purple-300',
+          dot: 'bg-purple-500',
+        }
+      case 'CANCELLED':
+        return {
+          label: 'Cancelled',
+          classes: 'bg-slate-100 text-slate-800 border-slate-300',
+          dot: 'bg-slate-400',
+        }
+      case 'REJECTED':
+      default:
+        return {
+          label: status || 'Rejected',
+          classes: 'bg-red-100 text-red-900 border-red-300',
+          dot: 'bg-red-500',
+        }
+    }
+  }
+
+  const badgeMeta = getStatusBadge(booking.status)
+  const isPending = booking.status === 'PENDING'
+  const bookingId = booking.booking_id || booking.id
+
+  const formatDate = (dateStr) => {
+    if (!dateStr) return 'N/A'
+    return new Date(dateStr).toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative my-8 animate-in fade-in zoom-in-95 duration-150 text-left">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-100">
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="font-mono text-xs font-bold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                #BK-{String(bookingId).padStart(5, '0')}
+              </span>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${badgeMeta.classes}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${badgeMeta.dot}`} />
+                {badgeMeta.label}
+              </span>
+            </div>
+            <h3 className="text-base font-bold text-slate-900 mt-1">
+              {booking.equipment_name || 'Machinery Rental'}
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100"
+            aria-label="Close modal"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Details Grid */}
+        <div className="space-y-4 text-xs">
+          {/* Equipment & Farmer Card */}
+          <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2 font-semibold text-slate-800">
+                <Tractor className="w-4 h-4 text-emerald-600" />
+                <span>{booking.equipment_name}</span>
+              </div>
+              <span className="text-slate-500 font-medium">
+                {booking.equipment_type || 'Agricultural Machinery'}
+              </span>
+            </div>
+
+            <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 text-slate-600">
+              <div className="flex items-center space-x-1.5">
+                <User className="w-3.5 h-3.5 text-slate-400" />
+                <span>Farmer: {booking.farmer_name || 'Farmer Demo'}</span>
+              </div>
+              {booking.farmer_phone && (
+                <a
+                  href={`tel:${booking.farmer_phone}`}
+                  className="flex items-center space-x-1 text-emerald-700 hover:underline font-semibold"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>+91 {booking.farmer_phone}</span>
+                </a>
+              )}
+            </div>
+          </div>
+
+          {/* Schedule */}
+          <div className="grid grid-cols-2 gap-3 p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-100">
+            <div>
+              <span className="text-[11px] font-medium text-emerald-800 block">Start Date</span>
+              <span className="text-sm font-bold text-emerald-950 mt-0.5 flex items-center">
+                <Calendar className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                {formatDate(booking.start_date)}
+              </span>
+            </div>
+
+            <div>
+              <span className="text-[11px] font-medium text-emerald-800 block">End Date</span>
+              <span className="text-sm font-bold text-emerald-950 mt-0.5 flex items-center">
+                <Calendar className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                {formatDate(booking.end_date)}
+              </span>
+            </div>
+          </div>
+
+          {/* Financial Breakdown */}
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+            <div className="flex justify-between text-slate-600">
+              <span>Daily Rental Rate:</span>
+              <span className="font-semibold text-slate-900">
+                ₹{Number(booking.price_per_day || 0).toLocaleString('en-IN')} / day
+              </span>
+            </div>
+            <div className="flex justify-between text-slate-600">
+              <span>Total Rental Amount:</span>
+              <span className="font-bold text-slate-900">
+                ₹{Number(booking.total_amount || 0).toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="flex justify-between pt-1 border-t border-slate-200 font-bold text-emerald-900">
+              <span>20% Advance Payable by Farmer:</span>
+              <span>₹{Number(booking.advance_amount || 0).toLocaleString('en-IN')}</span>
+            </div>
+          </div>
+
+          {/* Cancellation or rejection note */}
+          {booking.cancellation_reason && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 flex items-start space-x-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold block">Note / Reason:</span>
+                <span>{booking.cancellation_reason}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Status contextual note */}
+          {booking.status === 'ACCEPTED' && (
+            <div className="p-3 bg-blue-50 border border-blue-200 rounded-xl text-xs text-blue-900">
+              <div className="font-bold flex items-center space-x-1.5">
+                <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
+                <span>Awaiting Farmer Advance Payment</span>
+              </div>
+              <p className="text-[11px] mt-1 text-blue-800">
+                You accepted this booking. The farmer has a payment window to deposit the 20% advance. Once deposited, the booking will transition to CONFIRMED.
+              </p>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">
+          <div>
+            {isPending && (
+              <div className="flex items-center space-x-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    onRejectClick(booking)
+                  }}
+                  className="px-3 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold transition-colors"
+                >
+                  Reject Request
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose()
+                    onAcceptClick(booking)
+                  }}
+                  className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+                >
+                  Accept Request
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}

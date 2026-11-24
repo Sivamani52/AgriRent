@@ -8,6 +8,7 @@ import {
   UserPlus,
   LogOut,
   LayoutDashboard,
+  User,
   Home,
   Info,
   Layers,
@@ -152,6 +153,12 @@ function Navbar() {
                   </Button>
                 </Link>
 
+                <Link to="/profile">
+                  <Button variant="ghost" size="sm" icon={User} className="text-[#166534] hover:bg-[#f0fdf4]">
+                    Profile
+                  </Button>
+                </Link>
+
                 <Button
                   variant="ghost"
                   size="sm"
@@ -243,6 +250,16 @@ function Navbar() {
                 >
                   <Button variant="primary" size="md" className="w-full min-h-[44px]" icon={LayoutDashboard}>
                     My Dashboard
+                  </Button>
+                </Link>
+
+                <Link
+                  to="/profile"
+                  onClick={() => setIsMobileMenuOpen(false)}
+                  className="w-full block"
+                >
+                  <Button variant="outline" size="md" className="w-full min-h-[44px] border-[#166534] text-[#166534] hover:bg-[#f0fdf4]" icon={User}>
+                    My Profile & Settings
                   </Button>
                 </Link>
 

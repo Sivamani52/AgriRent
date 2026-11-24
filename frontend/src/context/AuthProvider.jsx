@@ -136,6 +136,24 @@ export function AuthProvider({ children }) {
     [saveSession]
   )
 
+  // Refresh current user data from backend
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await authService.getCurrentUser()
+      if (res.success && res.data) {
+        setUser((prev) => ({ ...prev, ...res.data }))
+        if (localStorage.getItem('token')) {
+          localStorage.setItem('user', JSON.stringify(res.data))
+        } else {
+          sessionStorage.setItem('user', JSON.stringify(res.data))
+        }
+        return res.data
+      }
+    } catch {
+      // ignore
+    }
+  }, [])
+
   // Logout handler
   const logout = useCallback(async () => {
     try {
@@ -157,6 +175,7 @@ export function AuthProvider({ children }) {
       verifyOTP,
       logout,
       setUser,
+      refreshUser,
       getRoleDashboardPath,
     }),
     [
@@ -167,6 +186,7 @@ export function AuthProvider({ children }) {
       register,
       verifyOTP,
       logout,
+      refreshUser,
       getRoleDashboardPath,
     ]
   )

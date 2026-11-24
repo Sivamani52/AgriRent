@@ -1,6 +1,8 @@
 import { Routes, Route, Navigate } from 'react-router-dom'
 import PublicLayout from '../layouts/PublicLayout'
 import AuthLayout from '../layouts/AuthLayout'
+import FarmerLayout from '../layouts/FarmerLayout'
+import OwnerLayout from '../layouts/OwnerLayout'
 import ProtectedRoute from './ProtectedRoute'
 import PublicOnlyRoute from './PublicOnlyRoute'
 
@@ -17,11 +19,25 @@ import VerifyOTP from '../pages/auth/VerifyOTP'
 import ForgotPassword from '../pages/auth/ForgotPassword'
 import ResetPassword from '../pages/auth/ResetPassword'
 
-// Role Dashboard Foundations
+// Farmer Portal (Level 5)
 import FarmerDashboard from '../pages/farmer/FarmerDashboard'
+import FindEquipment from '../pages/farmer/FindEquipment'
+import EquipmentDetails from '../pages/farmer/EquipmentDetails'
+import FarmerBookings from '../pages/farmer/FarmerBookings'
+
+// Equipment Owner Portal (Level 6)
 import OwnerDashboard from '../pages/owner/OwnerDashboard'
+import MyEquipment from '../pages/owner/MyEquipment'
+import AddEquipment from '../pages/owner/AddEquipment'
+import EditEquipment from '../pages/owner/EditEquipment'
+import OwnerBookings from '../pages/owner/OwnerBookings'
+
+// Role Dashboard Foundations
 import AreaAdminDashboard from '../pages/area-admin/AreaAdminDashboard'
 import SuperAdminDashboard from '../pages/super-admin/SuperAdminDashboard'
+
+// User Profile & Location Management
+import Profile from '../pages/profile/Profile'
 
 function AppRoutes() {
   return (
@@ -29,6 +45,10 @@ function AppRoutes() {
       {/* 1. Public Pages with Standard Header & Footer */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<Home />} />
+        <Route path="/about" element={<Navigate to="/#about" replace />} />
+        <Route path="/how-it-works" element={<Navigate to="/#how-it-works" replace />} />
+        <Route path="/equipment" element={<Navigate to="/#equipment" replace />} />
+        <Route path="/contact" element={<Navigate to="/#contact" replace />} />
         <Route path="/help" element={<Help />} />
         <Route path="/access-denied" element={<AccessDenied />} />
         <Route path="/unauthorized" element={<AccessDenied />} />
@@ -46,16 +66,28 @@ function AppRoutes() {
       </Route>
 
       {/* 3. Protected Role-Based Dashboards */}
-      {/* Farmer Portal */}
+      {/* Farmer Portal (Level 5) */}
       <Route element={<ProtectedRoute allowedRoles={['FARMER']} />}>
-        <Route path="/farmer" element={<Navigate to="/farmer/dashboard" replace />} />
-        <Route path="/farmer/dashboard" element={<FarmerDashboard />} />
+        <Route element={<FarmerLayout />}>
+          <Route path="/farmer" element={<Navigate to="/farmer/dashboard" replace />} />
+          <Route path="/farmer/dashboard" element={<FarmerDashboard />} />
+          <Route path="/farmer/equipment" element={<FindEquipment />} />
+          <Route path="/farmer/equipment/:equipmentId" element={<EquipmentDetails />} />
+          <Route path="/farmer/bookings" element={<FarmerBookings />} />
+        </Route>
       </Route>
 
-      {/* Equipment Owner Portal */}
+      {/* Equipment Owner Portal (Level 6) */}
       <Route element={<ProtectedRoute allowedRoles={['OWNER']} />}>
-        <Route path="/owner" element={<Navigate to="/owner/dashboard" replace />} />
-        <Route path="/owner/dashboard" element={<OwnerDashboard />} />
+        <Route element={<OwnerLayout />}>
+          <Route path="/owner" element={<Navigate to="/owner/dashboard" replace />} />
+          <Route path="/owner/dashboard" element={<OwnerDashboard />} />
+          <Route path="/owner/equipment" element={<MyEquipment />} />
+          <Route path="/owner/equipment/new" element={<AddEquipment />} />
+          <Route path="/owner/equipment/:equipmentId/edit" element={<EditEquipment />} />
+          <Route path="/owner/requests" element={<Navigate to="/owner/bookings?tab=requests" replace />} />
+          <Route path="/owner/bookings" element={<OwnerBookings />} />
+        </Route>
       </Route>
 
       {/* Area Admin Portal */}
@@ -68,6 +100,15 @@ function AppRoutes() {
       <Route element={<ProtectedRoute allowedRoles={['SUPER_ADMIN']} />}>
         <Route path="/super-admin" element={<Navigate to="/super-admin/dashboard" replace />} />
         <Route path="/super-admin/dashboard" element={<SuperAdminDashboard />} />
+      </Route>
+
+      {/* User Profile & Location Management (All Authenticated Roles) */}
+      <Route
+        element={
+          <ProtectedRoute allowedRoles={['FARMER', 'OWNER', 'AREA_ADMIN', 'SUPER_ADMIN']} />
+        }
+      >
+        <Route path="/profile" element={<Profile />} />
       </Route>
 
       {/* 4. Catch-all 404 Route */}

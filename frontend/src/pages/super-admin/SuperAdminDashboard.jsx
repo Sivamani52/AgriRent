@@ -1,5 +1,5 @@
 import { useNavigate } from 'react-router-dom'
-import { Shield, LogOut, CheckCircle2, Users, MapPin, Settings, BarChart3 } from 'lucide-react'
+import { Shield, LogOut, CheckCircle2, Users, MapPin, Settings, BarChart3, User } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
 import Button from '../../components/common/Button'
@@ -43,6 +43,16 @@ function SuperAdminDashboard() {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => navigate('/profile')}
+            icon={User}
+            className="text-xs font-semibold text-[#166534] border-[#166534] hover:bg-[#f0fdf4]"
+          >
+            My Profile & Directory
+          </Button>
+
           <Button
             variant="ghost"
             size="sm"

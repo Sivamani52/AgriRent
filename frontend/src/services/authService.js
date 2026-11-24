@@ -140,6 +140,34 @@ export const authService = {
     const response = await api.get('/locations', { params: { limit: 100, ...params } })
     return response.data
   },
+
+  /**
+   * Update authenticated user profile
+   * PUT /api/auth/profile
+   * Supported fields: full_name (all), address (FARMER), location_id (FARMER, OWNER)
+   */
+  async updateProfile({ full_name, address, location_id }) {
+    const payload = {}
+    if (full_name !== undefined) payload.full_name = full_name.trim()
+    if (address !== undefined) payload.address = address?.trim() || null
+    if (location_id !== undefined) payload.location_id = location_id ? Number(location_id) : null
+
+    const response = await api.put('/auth/profile', payload)
+    return response.data
+  },
+
+  /**
+   * Change password for authenticated session
+   * POST /api/auth/change-password
+   */
+  async changePassword({ current_password, new_password, confirm_password }) {
+    const response = await api.post('/auth/change-password', {
+      current_password,
+      new_password,
+      confirm_password,
+    })
+    return response.data
+  },
 }
 
 export default authService

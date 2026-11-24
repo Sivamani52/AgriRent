@@ -1,11 +1,24 @@
-import { Link } from 'react-router-dom'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
 import { Tractor, Phone, Mail, MapPin, ShieldCheck, CheckCircle } from 'lucide-react'
 
 function Footer() {
+  const location = useLocation()
+  const navigate = useNavigate()
+
   const scrollTo = (id) => {
-    const el = document.getElementById(id)
-    if (el) {
-      el.scrollIntoView({ behavior: 'smooth' })
+    if (location.pathname !== '/') {
+      navigate(`/#${id}`)
+      setTimeout(() => {
+        const el = document.getElementById(id)
+        if (el) {
+          el.scrollIntoView({ behavior: 'smooth' })
+        }
+      }, 100)
+    } else {
+      const el = document.getElementById(id)
+      if (el) {
+        el.scrollIntoView({ behavior: 'smooth' })
+      }
     }
   }
 

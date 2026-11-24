@@ -1,0 +1,282 @@
+import { useState } from 'react'
+import {
+  X,
+  Calendar,
+  Tractor,
+  User,
+  Phone,
+  AlertCircle,
+  Loader2,
+  Trash2,
+} from 'lucide-react'
+import toast from 'react-hot-toast'
+import bookingService from '../../services/bookingService'
+
+export default function BookingDetailsModal({ booking, isOpen, onClose, onBookingUpdated }) {
+  const [isCancelling, setIsCancelling] = useState(false)
+  const [showCancelPrompt, setShowCancelPrompt] = useState(false)
+  const [cancelReason, setCancelReason] = useState('')
+
+  if (!isOpen || !booking) return null
+
+  const getStatusBadge = (status) => {
+    switch (status) {
+      case 'PENDING':
+        return {
+          label: 'Awaiting Owner Confirmation',
+          classes: 'bg-amber-100 text-amber-900 border-amber-300',
+          dot: 'bg-amber-500',
+        }
+      case 'ACCEPTED':
+        return {
+          label: 'Accepted by Owner',
+          classes: 'bg-blue-100 text-blue-900 border-blue-300',
+          dot: 'bg-blue-500',
+        }
+      case 'CONFIRMED':
+        return {
+          label: 'Advance Confirmed',
+          classes: 'bg-emerald-100 text-emerald-900 border-emerald-300',
+          dot: 'bg-emerald-500',
+        }
+      case 'IN_PROGRESS':
+        return {
+          label: 'Rental In Progress',
+          classes: 'bg-green-100 text-green-900 border-green-300',
+          dot: 'bg-green-500',
+        }
+      case 'COMPLETED':
+        return {
+          label: 'Completed',
+          classes: 'bg-purple-100 text-purple-900 border-purple-300',
+          dot: 'bg-purple-500',
+        }
+      case 'CANCELLED':
+        return {
+          label: 'Cancelled',
+          classes: 'bg-red-100 text-red-900 border-red-300',
+          dot: 'bg-red-500',
+        }
+      case 'REJECTED':
+      default:
+        return {
+          label: status || 'Rejected',
+          classes: 'bg-slate-100 text-slate-800 border-slate-300',
+          dot: 'bg-slate-400',
+        }
+    }
+  }
+
+  const badgeMeta = getStatusBadge(booking.status)
+  const canCancel = booking.status === 'PENDING' || booking.status === 'ACCEPTED'
+
+  const handleCancelSubmit = async () => {
+    try {
+      setIsCancelling(true)
+      const res = await bookingService.cancelBooking(
+        booking.booking_id || booking.id,
+        cancelReason || 'Cancelled by farmer'
+      )
+      if (res.success) {
+        toast.success('Booking cancelled successfully')
+        if (onBookingUpdated) {
+          onBookingUpdated(booking.booking_id || booking.id, 'CANCELLED')
+        }
+        setShowCancelPrompt(false)
+        onClose()
+      } else {
+        toast.error(res.message || 'Failed to cancel booking')
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to cancel booking')
+    } finally {
+      setIsCancelling(false)
+    }
+  }
+
+  const formatDate = (dateStr) => {
+    if (!dateStr) return 'N/A'
+    return new Date(dateStr).toLocaleDateString('en-IN', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+    })
+  }
+
+  return (
+    <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+      <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative my-8 animate-in fade-in zoom-in-95 duration-150">
+        {/* Header */}
+        <div className="flex items-center justify-between pb-4 mb-4 border-b border-slate-100">
+          <div>
+            <div className="flex items-center space-x-2">
+              <span className="font-mono text-xs font-bold bg-slate-100 px-2 py-0.5 rounded text-slate-700">
+                #BK-{String(booking.booking_id || booking.id).padStart(5, '0')}
+              </span>
+              <span
+                className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold border ${badgeMeta.classes}`}
+              >
+                <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${badgeMeta.dot}`} />
+                {badgeMeta.label}
+              </span>
+            </div>
+            <h3 className="text-base font-bold text-slate-900 mt-1">
+              {booking.equipment_name || 'Machinery Rental'}
+            </h3>
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-xl hover:bg-slate-100"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Details Grid */}
+        <div className="space-y-4 text-xs">
+          {/* Equipment & Owner */}
+          <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center space-x-2 font-semibold text-slate-800">
+                <Tractor className="w-4 h-4 text-emerald-600" />
+                <span>{booking.equipment_name}</span>
+              </div>
+              <span className="text-slate-500 font-medium">
+                {booking.equipment_type || 'Agricultural Equipment'}
+              </span>
+            </div>
+
+            {booking.owner_name && (
+              <div className="flex items-center justify-between pt-2 border-t border-slate-200/60 text-slate-600">
+                <div className="flex items-center space-x-1.5">
+                  <User className="w-3.5 h-3.5 text-slate-400" />
+                  <span>Owner: {booking.owner_name}</span>
+                </div>
+                {booking.owner_phone && (
+                  <div className="flex items-center space-x-1 text-slate-500">
+                    <Phone className="w-3.5 h-3.5" />
+                    <span>+91 {booking.owner_phone}</span>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* Schedule */}
+          <div className="grid grid-cols-2 gap-3 p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-100">
+            <div>
+              <span className="text-[11px] font-medium text-emerald-800 block">Start Date</span>
+              <span className="text-sm font-bold text-emerald-950 mt-0.5 block flex items-center">
+                <Calendar className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                {formatDate(booking.start_date)}
+              </span>
+            </div>
+
+            <div>
+              <span className="text-[11px] font-medium text-emerald-800 block">End Date</span>
+              <span className="text-sm font-bold text-emerald-950 mt-0.5 block flex items-center">
+                <Calendar className="w-3.5 h-3.5 mr-1 text-emerald-600" />
+                {formatDate(booking.end_date)}
+              </span>
+            </div>
+          </div>
+
+          {/* Financial Breakdown */}
+          <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
+            <div className="flex justify-between text-slate-600">
+              <span>Daily Rental Rate:</span>
+              <span className="font-semibold text-slate-900">
+                ₹{Number(booking.price_per_day || 0).toLocaleString('en-IN')} / day
+              </span>
+            </div>
+            <div className="flex justify-between text-slate-600">
+              <span>Total Estimated Amount:</span>
+              <span className="font-bold text-slate-900">
+                ₹{Number(booking.total_amount || 0).toLocaleString('en-IN')}
+              </span>
+            </div>
+            <div className="flex justify-between pt-1 border-t border-slate-200 font-bold text-emerald-900">
+              <span>20% Advance Payable:</span>
+              <span>₹{Number(booking.advance_amount || 0).toLocaleString('en-IN')}</span>
+            </div>
+          </div>
+
+          {/* Cancellation reason if cancelled */}
+          {booking.cancellation_reason && (
+            <div className="p-3 bg-red-50 border border-red-200 rounded-xl text-red-800 flex items-start space-x-2">
+              <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+              <div>
+                <span className="font-bold block">Cancellation Note:</span>
+                <span>{booking.cancellation_reason}</span>
+              </div>
+            </div>
+          )}
+
+          {/* Cancellation Prompt */}
+          {showCancelPrompt && (
+            <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl space-y-3">
+              <h5 className="font-bold text-amber-900 text-xs">Confirm Booking Cancellation</h5>
+              <p className="text-[11px] text-amber-800">
+                Are you sure you want to cancel this booking request? This action cannot be reversed.
+              </p>
+              <textarea
+                rows={2}
+                placeholder="Reason for cancellation (optional)..."
+                value={cancelReason}
+                onChange={(e) => setCancelReason(e.target.value)}
+                className="w-full p-2 text-xs border border-amber-300 rounded-xl bg-white"
+              />
+              <div className="flex justify-end space-x-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCancelPrompt(false)}
+                  className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-semibold text-slate-700"
+                >
+                  Keep Booking
+                </button>
+                <button
+                  type="button"
+                  disabled={isCancelling}
+                  onClick={handleCancelSubmit}
+                  className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-semibold flex items-center space-x-1"
+                >
+                  {isCancelling ? (
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                  ) : (
+                    <span>Confirm Cancel</span>
+                  )}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        {/* Footer Actions */}
+        <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">
+          <div>
+            {canCancel && !showCancelPrompt && (
+              <button
+                type="button"
+                onClick={() => setShowCancelPrompt(true)}
+                className="text-xs font-semibold text-red-600 hover:text-red-700 flex items-center space-x-1"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Cancel Booking</span>
+              </button>
+            )}
+          </div>
+
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-bold"
+          >
+            Close
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
