@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 import {
   X,
   Calendar,
@@ -8,6 +9,7 @@ import {
   AlertCircle,
   Loader2,
   Trash2,
+  ClipboardCheck,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import bookingService from '../../services/bookingService'
@@ -254,8 +256,33 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
         </div>
 
         {/* Footer Actions */}
-        <div className="mt-6 pt-4 border-t border-slate-100 flex items-center justify-between">
-          <div>
+        <div className="mt-6 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3">
+            {booking.status === 'ACCEPTED' && (
+              <Link
+                to={`/farmer/payments?booking_id=${booking.booking_id || booking.id}`}
+                onClick={onClose}
+                className="px-3.5 py-2 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold transition-colors"
+              >
+                Pay 20% Advance
+              </Link>
+            )}
+            {['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(booking.status) && (
+              <Link
+                to={`/farmer/inspections/${booking.booking_id || booking.id}`}
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold transition-colors"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>
+                  {booking.status === 'CONFIRMED'
+                    ? 'Handover Inspection'
+                    : booking.status === 'IN_PROGRESS'
+                    ? 'Return & Inspection'
+                    : 'Inspection Dossier'}
+                </span>
+              </Link>
+            )}
             {canCancel && !showCancelPrompt && (
               <button
                 type="button"

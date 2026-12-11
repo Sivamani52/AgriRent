@@ -1,140 +1,503 @@
-import { useNavigate } from 'react-router-dom'
-import { ShieldCheck, LogOut, CheckCircle2, Users, FileCheck, Scale, PhoneCall, User } from 'lucide-react'
-import { toast } from 'react-hot-toast'
+import { useState, useEffect, useCallback, useMemo } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Users,
+  Tractor,
+  ShieldCheck,
+  PhoneCall,
+  CalendarCheck,
+  Scale,
+  ArrowUpRight,
+  MapPin,
+  Clock,
+  RotateCcw,
+  AlertTriangle,
+  ChevronRight,
+  ShieldAlert,
+} from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
-import Button from '../../components/common/Button'
+import areaAdminService from '../../services/areaAdminService'
+import locationService from '../../services/locationService'
+import LoadingSpinner from '../../components/common/LoadingSpinner'
 import Badge from '../../components/common/Badge'
 
-function AreaAdminDashboard() {
-  const { user, logout } = useAuth()
-  const navigate = useNavigate()
+export default function AreaAdminDashboard() {
+  const { user } = useAuth()
+  const adminLocationId = user?.location_id || user?.locationId
 
-  const handleLogout = async () => {
-    try {
-      await logout()
-      toast.success('Logged out successfully')
-      navigate('/', { replace: true })
-    } catch {
-      navigate('/login', { replace: true })
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+
+  // Data states
+  const [jurisdiction, setJurisdiction] = useState(null)
+  const [farmers, setFarmers] = useState([])
+  const [pendingEquipment, setPendingEquipment] = useState([])
+  const [bookings, setBookings] = useState([])
+  const [disputes, setDisputes] = useState([])
+
+  const loadData = useCallback(() => {
+    let isMounted = true
+    Promise.all([
+      areaAdminService.getFarmers({ limit: 100 }).catch(() => ({ data: [] })),
+      areaAdminService.getPendingEquipment().catch(() => ({ data: [] })),
+      areaAdminService.getBookings({ limit: 100 }).catch(() => ({ data: [] })),
+      areaAdminService.getRefundDisputes().catch(() => ({ data: [] })),
+      adminLocationId
+        ? locationService.getLocationById(adminLocationId).catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([farmersRes, pendingEqRes, bookingsRes, disputesRes, locRes]) => {
+        if (!isMounted) return
+        setFarmers(Array.isArray(farmersRes?.data) ? farmersRes.data : [])
+        setPendingEquipment(Array.isArray(pendingEqRes?.data) ? pendingEqRes.data : [])
+        setBookings(Array.isArray(bookingsRes?.data) ? bookingsRes.data : [])
+        setDisputes(Array.isArray(disputesRes?.data) ? disputesRes.data : [])
+        if (locRes?.success && locRes.data) {
+          setJurisdiction(locRes.data)
+        }
+        setLoading(false)
+      })
+      .catch((err) => {
+        if (!isMounted) return
+        console.error('Failed to load Area Admin dashboard:', err)
+        setError(err?.message || 'Failed to load regional dashboard metrics. Please try again.')
+        setLoading(false)
+      })
+
+    return () => {
+      isMounted = false
     }
+  }, [adminLocationId])
+
+  useEffect(() => {
+    const cleanup = loadData()
+    return cleanup
+  }, [loadData])
+
+  const handleRetry = () => {
+    setLoading(true)
+    setError(null)
+    loadData()
   }
 
+  // Computed metrics strictly from actual backend responses
+  const metrics = useMemo(() => {
+    const ownerIds = new Set()
+    bookings.forEach((b) => {
+      if (b.owner_id) ownerIds.add(b.owner_id)
+    })
+    pendingEquipment.forEach((e) => {
+      if (e.owner_id) ownerIds.add(e.owner_id)
+    })
+
+    const pendingRequests = bookings.filter((b) => b.status === 'PENDING').length
+    const activeRentals = bookings.filter((b) =>
+      ['CONFIRMED', 'IN_PROGRESS', 'IN_USE'].includes(b.status)
+    ).length
+    const completedRentals = bookings.filter((b) => b.status === 'COMPLETED').length
+
+    const openDisputes = disputes.filter((d) =>
+      ['OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED'].includes(d.case_status)
+    ).length
+    const escalatedDisputes = disputes.filter(
+      (d) => d.case_status === 'ESCALATED_TO_SUPER_ADMIN'
+    ).length
+
+    return {
+      totalFarmers: farmers.length,
+      totalOwners: ownerIds.size,
+      pendingEquipmentCount: pendingEquipment.length,
+      totalBookings: bookings.length,
+      pendingRequests,
+      activeRentals,
+      completedRentals,
+      openDisputes,
+      escalatedDisputes,
+    }
+  }, [farmers, pendingEquipment, bookings, disputes])
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex flex-col items-center justify-center p-8 space-y-3">
+        <LoadingSpinner size="lg" label="Loading regional administration data..." />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="p-6 rounded-3xl bg-red-50 border border-red-200 text-red-900 max-w-2xl mx-auto my-12 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
+        <h3 className="text-lg font-bold">Dashboard Error</h3>
+        <p className="text-sm text-red-700">{error}</p>
+        <button
+          type="button"
+          onClick={handleRetry}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition-colors cursor-pointer"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Retry</span>
+        </button>
+      </div>
+    )
+  }
+
+  const jurisdictionTitle = jurisdiction
+    ? `${jurisdiction.mandal ? `${jurisdiction.mandal} Mandal, ` : ''}${jurisdiction.district || ''}${
+        jurisdiction.state ? ` (${jurisdiction.state})` : ''
+      }`
+    : `Assigned Area (Location #${adminLocationId || 1})`
+
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-[#1e293b] p-4 sm:p-6 lg:p-10 space-y-6 sm:space-y-8">
-      {/* Header Bar */}
-      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-[#166534] text-white flex items-center justify-center shadow-xs shrink-0">
-            <ShieldCheck className="w-6 h-6" />
-          </div>
-          <div className="min-w-0 text-left">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-black text-[#1e293b] truncate">
-                {user?.fullName || 'Area Administrator'}
-              </h1>
-              <Badge variant="warning" size="sm">
-                AREA_ADMIN
-              </Badge>
+    <div className="space-y-6 sm:space-y-8 text-left">
+      {/* 1. Welcome Banner */}
+      <div className="rounded-3xl bg-gradient-to-br from-[#14532d] via-[#166534] to-[#1e3a29] text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
+        <div className="absolute -right-12 -top-12 w-64 h-64 bg-emerald-400/10 rounded-full blur-2xl pointer-events-none" />
+
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2.5 max-w-2xl">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-emerald-200 text-xs font-semibold">
+              <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+              <span>{jurisdictionTitle}</span>
             </div>
-            <p className="text-xs text-[#64748b] truncate">
-              {user?.email} &bull; Regional Facilitation Desk
+
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+              Welcome, {user?.full_name || user?.fullName || 'Area Administrator'}
+            </h1>
+
+            <p className="text-xs sm:text-sm text-emerald-100 leading-relaxed">
+              Regional administration desk for <strong>{jurisdictionTitle}</strong>. Verify local equipment, assist farmers with reservations, monitor field rentals, and investigate condition disputes.
             </p>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate('/profile')}
-            icon={User}
-            className="text-xs font-semibold text-[#166534] border-[#166534] hover:bg-[#f0fdf4]"
-          >
-            My Profile & Jurisdiction
-          </Button>
+          <div className="flex flex-wrap sm:flex-nowrap gap-2.5 shrink-0">
+            <Link
+              to="/area-admin/equipment-verification"
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white text-[#166534] text-xs font-bold hover:bg-emerald-50 transition-all shadow-xs"
+            >
+              <ShieldCheck className="w-4 h-4 text-[#166534]" />
+              <span>Verify Equipment ({metrics.pendingEquipmentCount})</span>
+            </Link>
 
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate('/')}
-            className="text-xs font-semibold"
-          >
-            Public Website
-          </Button>
-
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={handleLogout}
-            icon={LogOut}
-            className="text-xs font-semibold"
-          >
-            Sign Out
-          </Button>
+            <Link
+              to="/area-admin/assisted-bookings"
+              className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#22c55e] text-white text-xs font-bold hover:bg-[#16a34a] transition-all shadow-xs"
+            >
+              <PhoneCall className="w-4 h-4" />
+              <span>Assist Booking</span>
+            </Link>
+          </div>
         </div>
       </div>
 
-      {/* Main Content Area */}
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Welcome Banner */}
-        <div className="rounded-3xl bg-gradient-to-r from-emerald-800 to-green-900 text-white p-6 sm:p-8 shadow-sm text-left space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 text-xs font-semibold">
-            <CheckCircle2 className="w-3.5 h-3.5 text-[#22c55e]" />
-            <span>Regional Administrative Session Active</span>
-          </div>
-          <h2 className="text-xl sm:text-2xl font-black">
-            Area Administration Console &bull; {user?.fullName || 'Administrator'}
+      {/* 2. Stats Grid */}
+      <div>
+        <div className="flex items-center justify-between mb-3.5">
+          <h2 className="text-sm font-bold text-[#64748b] uppercase tracking-wider">
+            Assigned Area Key Metrics
           </h2>
-          <p className="text-xs sm:text-sm text-emerald-100 max-w-2xl leading-relaxed">
-            Verify listed equipment, assist local farmers without smartphones, manage regional assisted bookings, and investigate return condition disputes.
-          </p>
+          <span className="text-xs text-[#94a3b8]">Live backend synchronization</span>
         </div>
 
-        {/* Feature Cards Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 text-left">
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <PhoneCall className="w-5 h-5" />
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
+          <Link
+            to="/area-admin/farmers"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-green-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Local Farmers</span>
+              <div className="w-8 h-8 rounded-xl bg-green-50 text-[#166534] flex items-center justify-center group-hover:bg-[#166534] group-hover:text-white transition-colors">
+                <Users className="w-4 h-4" />
+              </div>
             </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Assisted Bookings</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Place and manage machinery reservations for offline farmers visiting community hubs.
-            </p>
+            <div className="text-2xl sm:text-3xl font-black text-[#1e293b]">
+              {metrics.totalFarmers}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Registered in area</p>
+          </Link>
+
+          <Link
+            to="/area-admin/owners"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-green-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Equipment Owners</span>
+              <div className="w-8 h-8 rounded-xl bg-green-50 text-[#166534] flex items-center justify-center group-hover:bg-[#166534] group-hover:text-white transition-colors">
+                <Tractor className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-[#1e293b]">
+              {metrics.totalOwners}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Machinery owners</p>
+          </Link>
+
+          <Link
+            to="/area-admin/equipment-verification"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-amber-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Pending Verifications</span>
+              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center group-hover:bg-amber-600 group-hover:text-white transition-colors">
+                <ShieldAlert className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-amber-600">
+              {metrics.pendingEquipmentCount}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Awaiting physical inspection</p>
+          </Link>
+
+          <Link
+            to="/area-admin/bookings"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-blue-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Total Bookings</span>
+              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center group-hover:bg-blue-600 group-hover:text-white transition-colors">
+                <CalendarCheck className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-[#1e293b]">
+              {metrics.totalBookings}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Reservations in area</p>
+          </Link>
+
+          <Link
+            to="/area-admin/bookings?status=PENDING"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-slate-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Awaiting Owner</span>
+              <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
+                <Clock className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-[#1e293b]">
+              {metrics.pendingRequests}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Pending owner approval</p>
+          </Link>
+
+          <Link
+            to="/area-admin/bookings?status=IN_PROGRESS"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-green-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Active Rentals</span>
+              <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                <Tractor className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-emerald-700">
+              {metrics.activeRentals}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Handover completed</p>
+          </Link>
+
+          <Link
+            to="/area-admin/complaints"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-amber-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Pending Disputes</span>
+              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
+                <Scale className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-amber-700">
+              {metrics.openDisputes}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Under regional review</p>
+          </Link>
+
+          <Link
+            to="/area-admin/escalations"
+            className="group bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-purple-300 hover:shadow-xs transition-all space-y-2 block"
+          >
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-[#64748b]">Super Admin Escalations</span>
+              <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
+                <ArrowUpRight className="w-4 h-4" />
+              </div>
+            </div>
+            <div className="text-2xl sm:text-3xl font-black text-purple-700">
+              {metrics.escalatedDisputes}
+            </div>
+            <p className="text-[11px] text-[#64748b]">Escalated cases</p>
+          </Link>
+        </div>
+      </div>
+
+      {/* 3. Activity Streams */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        <div className="lg:col-span-7 bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-base font-bold text-[#1e293b]">Recent Area Bookings</h3>
+              <p className="text-xs text-[#64748b]">Latest machinery rental activities</p>
+            </div>
+            <Link
+              to="/area-admin/bookings"
+              className="text-xs font-semibold text-[#166534] hover:underline flex items-center gap-1"
+            >
+              <span>View All</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <FileCheck className="w-5 h-5" />
+          {bookings.length === 0 ? (
+            <div className="p-8 text-center bg-[#f8fafc] rounded-2xl border border-dashed border-[#cbd5e1] text-[#64748b] text-xs">
+              No recent bookings found in your assigned area.
             </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Equipment Verification</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Review and approve tractor, harvester, and implement listings in your assigned district.
-            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {bookings.slice(0, 5).map((b) => (
+                <div
+                  key={b.booking_id}
+                  className="flex items-center justify-between p-3.5 rounded-2xl border border-[#e2e8f0] hover:bg-slate-50 transition-colors gap-3"
+                >
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="font-bold text-xs text-[#1e293b] truncate">
+                        {b.equipment_name}
+                      </span>
+                      <span className="text-[10px] text-[#94a3b8]">#{b.booking_id}</span>
+                      {b.assisted_by_user_id && (
+                        <span className="px-1.5 py-0.5 rounded-md bg-amber-50 text-amber-800 text-[10px] font-bold">
+                          Assisted
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-[#64748b] truncate mt-0.5">
+                      Farmer: <strong>{b.farmer_name}</strong> &bull; Owner: {b.owner_name}
+                    </p>
+                    <p className="text-[10px] text-[#94a3b8] mt-0.5">
+                      {b.start_date} &rarr; {b.end_date} &bull; ₹{Number(b.total_amount).toLocaleString()}
+                    </p>
+                  </div>
+
+                  <div className="shrink-0 text-right">
+                    <Badge
+                      variant={
+                        ['COMPLETED', 'CONFIRMED'].includes(b.status)
+                          ? 'success'
+                          : b.status === 'PENDING'
+                          ? 'warning'
+                          : b.status === 'CANCELLED'
+                          ? 'danger'
+                          : 'default'
+                      }
+                      size="sm"
+                    >
+                      {b.status}
+                    </Badge>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="lg:col-span-5 space-y-6">
+          <div className="bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#1e293b]">Equipment Verification</h3>
+                <p className="text-xs text-[#64748b]">Pending physical inspection</p>
+              </div>
+              <Link
+                to="/area-admin/equipment-verification"
+                className="text-xs font-semibold text-[#166534] hover:underline flex items-center gap-1"
+              >
+                <span>Queue ({pendingEquipment.length})</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Link>
+            </div>
+
+            {pendingEquipment.length === 0 ? (
+              <div className="p-6 text-center bg-[#f0fdf4] rounded-2xl border border-green-200 text-[#166534] text-xs">
+                All registered equipment in your area is verified!
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {pendingEquipment.slice(0, 3).map((eq) => (
+                  <div
+                    key={eq.id}
+                    className="p-3 rounded-2xl border border-amber-200 bg-amber-50/50 flex items-center justify-between gap-3 text-xs"
+                  >
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#1e293b] truncate">{eq.name}</p>
+                      <p className="text-[11px] text-[#64748b] truncate">
+                        Owner: {eq.owner_name} &bull; ₹{eq.price_per_day}/day
+                      </p>
+                    </div>
+                    <Link
+                      to="/area-admin/equipment-verification"
+                      className="px-2.5 py-1 rounded-lg bg-amber-600 text-white font-bold text-[10px] hover:bg-amber-700 transition-colors shrink-0"
+                    >
+                      Review
+                    </Link>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <Scale className="w-5 h-5" />
+          <div className="bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div>
+                <h3 className="text-base font-bold text-[#1e293b]">Complaints & Disputes</h3>
+                <p className="text-xs text-[#64748b]">Regional condition disputes</p>
+              </div>
+              <Link
+                to="/area-admin/complaints"
+                className="text-xs font-semibold text-[#166534] hover:underline flex items-center gap-1"
+              >
+                <span>View All ({disputes.length})</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </Link>
             </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Dispute Escalation</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Inspect two-stage photos and notes to make fair, binding decisions on damage claims.
-            </p>
-          </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-800 flex items-center justify-center">
-              <Users className="w-5 h-5" />
-            </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Community Registry</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Support rural farmers, manage localized user accounts, and resolve identity queries.
-            </p>
+            {disputes.length === 0 ? (
+              <div className="p-6 text-center bg-[#f8fafc] rounded-2xl border border-dashed border-[#cbd5e1] text-[#64748b] text-xs">
+                No active complaints or condition disputes in this area.
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {disputes.slice(0, 3).map((d) => (
+                  <div
+                    key={d.dispute_id}
+                    className="p-3 rounded-2xl border border-[#e2e8f0] hover:bg-slate-50 transition-colors text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-[#1e293b]">
+                        #{d.dispute_id} &bull; {d.dispute_category}
+                      </span>
+                      <Badge
+                        variant={
+                          d.case_status === 'RESOLVED'
+                            ? 'success'
+                            : d.case_status === 'ESCALATED_TO_SUPER_ADMIN'
+                            ? 'danger'
+                            : 'warning'
+                        }
+                        size="sm"
+                      >
+                        {d.case_status}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-[#64748b] line-clamp-1">
+                      {d.dispute_reason}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
       </div>
     </div>
   )
 }
-
-export default AreaAdminDashboard

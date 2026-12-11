@@ -1,3 +1,5 @@
+import { useEffect } from 'react'
+import { useLocation } from 'react-router-dom'
 import HeroSection from '../../components/public/HeroSection'
 import AboutSection from '../../components/public/AboutSection'
 import HowItWorksSection from '../../components/public/HowItWorksSection'
@@ -9,6 +11,17 @@ import FaqSection from '../../components/public/FaqSection'
 import ContactSection from '../../components/public/ContactSection'
 
 function Home() {
+  const { hash } = useLocation()
+
+  useEffect(() => {
+    if (!hash) return
+    const targetId = hash.replace(/^#/, '')
+    const el = document.getElementById(targetId)
+    if (el) {
+      el.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [hash])
+
   return (
     <div className="w-full overflow-hidden space-y-0">
       {/* 1. Hero Section */}

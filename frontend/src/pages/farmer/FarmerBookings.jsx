@@ -14,6 +14,7 @@ import {
   ShieldCheck,
   Loader2,
   Trash2,
+  ClipboardCheck,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
@@ -527,18 +528,41 @@ export default function FarmerBookings() {
                         )}
                       </button>
                     )}
+
+                    {['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(b.status) && (
+                      <Link
+                        to={`/farmer/inspections/${id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f0fdf4] hover:bg-emerald-100 text-[#166534] border border-green-200 rounded-xl text-xs font-bold transition-colors"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>
+                          {b.status === 'CONFIRMED'
+                            ? 'Handover'
+                            : b.status === 'IN_PROGRESS'
+                            ? 'Return'
+                            : 'Inspections'}
+                        </span>
+                      </Link>
+                    )}
                   </div>
                 </div>
 
-                {/* Level 6 Notice for Accepted Bookings */}
+                {/* Advance Payment Action for Accepted Bookings */}
                 {b.status === 'ACCEPTED' && (
-                  <div className="p-2.5 bg-blue-50/70 border border-blue-200 rounded-xl flex items-center justify-between text-xs text-blue-900">
+                  <div className="p-3 bg-blue-50/70 border border-blue-200 rounded-xl flex flex-wrap items-center justify-between gap-2 text-xs text-blue-900">
                     <div className="flex items-center space-x-2">
                       <CheckCircle2 className="w-4 h-4 text-blue-600 shrink-0" />
                       <span>
-                        Owner has accepted your booking! 20% Advance Payment opens in Level 6.
+                        Owner has accepted your booking! Submit your 20% advance payment (₹
+                        {Number(b.advance_amount || 0).toLocaleString('en-IN')}) to confirm.
                       </span>
                     </div>
+                    <Link
+                      to={`/farmer/payments?booking_id=${id}`}
+                      className="px-3 py-1.5 rounded-lg bg-[#166534] text-white text-[11px] font-bold hover:bg-[#14532d] transition-colors shrink-0"
+                    >
+                      Pay 20% Advance
+                    </Link>
                   </div>
                 )}
 

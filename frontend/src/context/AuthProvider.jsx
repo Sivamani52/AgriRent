@@ -2,6 +2,24 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import AuthContext from './AuthContext'
 import authService from '../services/authService'
 
+function normalizeUser(raw) {
+  if (!raw) return null
+  const fullName = raw.fullName || raw.full_name || ''
+  const farmerId = raw.farmerId ?? raw.farmer_id ?? null
+  const ownerId = raw.ownerId ?? raw.owner_id ?? null
+  const areaAdminId = raw.areaAdminId ?? raw.area_admin_id ?? null
+  const locationId = raw.locationId ?? raw.location_id ?? null
+  return {
+    ...raw,
+    fullName,
+    full_name: fullName,
+    ...(farmerId !== null ? { farmerId, farmer_id: farmerId } : {}),
+    ...(ownerId !== null ? { ownerId, owner_id: ownerId } : {}),
+    ...(areaAdminId !== null ? { areaAdminId, area_admin_id: areaAdminId } : {}),
+    ...(locationId !== null ? { locationId, location_id: locationId } : {}),
+  }
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null)
   const [token, setToken] = useState(null)
@@ -25,17 +43,18 @@ export function AuthProvider({ children }) {
 
   // Persist session tokens according to rememberMe preference
   const saveSession = useCallback((authToken, authUser, rememberMe = true) => {
+    const normalized = normalizeUser(authUser)
     setToken(authToken)
-    setUser(authUser)
+    setUser(normalized)
 
     if (rememberMe) {
       localStorage.setItem('token', authToken)
-      localStorage.setItem('user', JSON.stringify(authUser))
+      localStorage.setItem('user', JSON.stringify(normalized))
       sessionStorage.removeItem('token')
       sessionStorage.removeItem('user')
     } else {
       sessionStorage.setItem('token', authToken)
-      sessionStorage.setItem('user', JSON.stringify(authUser))
+      sessionStorage.setItem('user', JSON.stringify(normalized))
       localStorage.removeItem('token')
       localStorage.removeItem('user')
     }
@@ -69,7 +88,7 @@ export function AuthProvider({ children }) {
       setToken(storedToken)
       if (storedUser) {
         try {
-          setUser(JSON.parse(storedUser))
+          setUser(normalizeUser(JSON.parse(storedUser)))
         } catch {
           // ignore corrupted local state
         }
@@ -79,12 +98,15 @@ export function AuthProvider({ children }) {
       try {
         const res = await authService.getCurrentUser()
         if (isMounted && res.success && res.data) {
-          setUser((prev) => ({ ...prev, ...res.data }))
-          if (localStorage.getItem('token')) {
-            localStorage.setItem('user', JSON.stringify(res.data))
-          } else {
-            sessionStorage.setItem('user', JSON.stringify(res.data))
-          }
+          setUser((prev) => {
+            const merged = normalizeUser({ ...(prev || {}), ...res.data })
+            if (localStorage.getItem('token')) {
+              localStorage.setItem('user', JSON.stringify(merged))
+            } else {
+              sessionStorage.setItem('user', JSON.stringify(merged))
+            }
+            return merged
+          })
         }
       } catch {
         if (isMounted) {
@@ -99,8 +121,16 @@ export function AuthProvider({ children }) {
 
     initAuth()
 
+    const handleUnauthorized = () => {
+      if (isMounted) {
+        clearSession()
+      }
+    }
+    window.addEventListener('agrirent:unauthorized', handleUnauthorized)
+
     return () => {
       isMounted = false
+      window.removeEventListener('agrirent:unauthorized', handleUnauthorized)
     }
   }, [clearSession])
 
@@ -141,13 +171,17 @@ export function AuthProvider({ children }) {
     try {
       const res = await authService.getCurrentUser()
       if (res.success && res.data) {
-        setUser((prev) => ({ ...prev, ...res.data }))
-        if (localStorage.getItem('token')) {
-          localStorage.setItem('user', JSON.stringify(res.data))
-        } else {
-          sessionStorage.setItem('user', JSON.stringify(res.data))
-        }
-        return res.data
+        let mergedUser = null
+        setUser((prev) => {
+          mergedUser = normalizeUser({ ...(prev || {}), ...res.data })
+          if (localStorage.getItem('token')) {
+            localStorage.setItem('user', JSON.stringify(mergedUser))
+          } else {
+            sessionStorage.setItem('user', JSON.stringify(mergedUser))
+          }
+          return mergedUser
+        })
+        return mergedUser || normalizeUser(res.data)
       }
     } catch {
       // ignore

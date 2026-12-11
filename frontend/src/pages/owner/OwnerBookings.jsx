@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   Inbox,
   CalendarCheck,
@@ -14,6 +14,7 @@ import {
   XCircle,
   RotateCcw,
   ShieldCheck,
+  ClipboardCheck,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
 import bookingService from '../../services/bookingService'
@@ -487,6 +488,22 @@ export default function OwnerBookings() {
                           Accept
                         </button>
                       </div>
+                    )}
+
+                    {['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(b.status) && (
+                      <Link
+                        to={`/owner/inspections/${id}`}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f0fdf4] hover:bg-emerald-100 text-[#166534] border border-green-200 rounded-xl text-xs font-bold transition-colors"
+                      >
+                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <span>
+                          {b.status === 'CONFIRMED'
+                            ? 'Handover'
+                            : b.status === 'IN_PROGRESS'
+                            ? 'Return'
+                            : 'Inspections'}
+                        </span>
+                      </Link>
                     )}
                   </div>
                 </div>

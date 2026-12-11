@@ -1,3 +1,4 @@
+import { Link } from 'react-router-dom'
 import {
   X,
   Calendar,
@@ -6,6 +7,7 @@ import {
   Phone,
   CheckCircle2,
   AlertCircle,
+  ClipboardCheck,
 } from 'lucide-react'
 
 export default function OwnerBookingDetailsModal({
@@ -231,6 +233,23 @@ export default function OwnerBookingDetailsModal({
                   Accept Request
                 </button>
               </div>
+            )}
+
+            {['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(booking.status) && (
+              <Link
+                to={`/owner/inspections/${booking.booking_id || booking.id}`}
+                onClick={onClose}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold transition-colors"
+              >
+                <ClipboardCheck className="w-3.5 h-3.5" />
+                <span>
+                  {booking.status === 'CONFIRMED'
+                    ? 'Start Initial Inspection'
+                    : booking.status === 'IN_PROGRESS'
+                    ? 'Final Return Inspection'
+                    : 'View Inspection Dossier'}
+                </span>
+              </Link>
             )}
           </div>
 

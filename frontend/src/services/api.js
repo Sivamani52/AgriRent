@@ -43,9 +43,21 @@ api.interceptors.response.use(
       error.message ||
       'Unable to connect to AgriRent server. Please check your network.'
 
+    const status = error.response?.status || 500
+    const reqUrl = String(error.config?.url || '')
+    const isCredentialRequest =
+      reqUrl.includes('/auth/login') ||
+      reqUrl.includes('/auth/change-password') ||
+      reqUrl.includes('/auth/password-reset') ||
+      reqUrl.includes('/auth/otp')
+
+    if (status === 401 && !isCredentialRequest && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('agrirent:unauthorized'))
+    }
+
     // Format error object for clean UI display
     const normalizedError = {
-      status: error.response?.status || 500,
+      status,
       message,
       data: error.response?.data || null,
       originalError: error,

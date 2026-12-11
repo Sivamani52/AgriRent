@@ -1,5 +1,5 @@
 import express from "express";
-import upload from "../middleware/uploadMiddleware.js";
+import { uploadDocument } from "../middleware/uploadMiddleware.js";
 import {
     getRefundDisputes,
     getSuperAdminDisputesDashboard,
@@ -36,12 +36,12 @@ router.put(
     updateDisputeInvestigation
 );
 
-// Upload supporting evidence files (images/documents) to dispute
+// Upload supporting evidence files (images/videos/PDFs) to dispute
 router.post(
     "/admin/disputes/:disputeId/evidence",
     authenticateUser,
     authorizeRoles("AREA_ADMIN", "SUPER_ADMIN", "OWNER", "FARMER"),
-    upload.array("evidence", 5),
+    uploadDocument.array("evidence", 5),
     uploadDisputeEvidence
 );
 

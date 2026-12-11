@@ -1,140 +1,647 @@
-import { useNavigate } from 'react-router-dom'
-import { Shield, LogOut, CheckCircle2, Users, MapPin, Settings, BarChart3, User } from 'lucide-react'
-import { toast } from 'react-hot-toast'
+import { useState, useEffect, useMemo } from 'react'
+import { Link } from 'react-router-dom'
+import {
+  Shield,
+  Users,
+  Tractor,
+  UserCog,
+  ShieldCheck,
+  CalendarCheck,
+  AlertCircle,
+  ArrowUpRight,
+  Clock,
+  CheckCircle2,
+  RotateCcw,
+  AlertTriangle,
+  ChevronRight,
+  Activity,
+} from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
-import Button from '../../components/common/Button'
+import superAdminService from '../../services/superAdminService'
+import LoadingSpinner from '../../components/common/LoadingSpinner'
 import Badge from '../../components/common/Badge'
 
-function SuperAdminDashboard() {
-  const { user, logout } = useAuth()
-  const navigate = useNavigate()
+export default function SuperAdminDashboard() {
+  const { user } = useAuth()
 
-  const handleLogout = async () => {
-    try {
-      await logout()
-      toast.success('Logged out successfully')
-      navigate('/', { replace: true })
-    } catch {
-      navigate('/login', { replace: true })
+  const [loading, setLoading] = useState(true)
+  const [refreshTrigger, setRefreshTrigger] = useState(0)
+  const [error, setError] = useState(null)
+
+  const [stats, setStats] = useState({
+    totalUsers: 0,
+    totalFarmers: 0,
+    totalOwners: 0,
+    totalAreaAdmins: 0,
+    totalEquipment: 0,
+    pendingVerification: 0,
+    totalBookings: 0,
+    pendingBookings: 0,
+    activeRentals: 0,
+    completedRentals: 0,
+    pendingComplaints: 0,
+    unresolvedEscalations: 0,
+  })
+
+  const [recentUsers, setRecentUsers] = useState([])
+  const [recentBookings, setRecentBookings] = useState([])
+  const [pendingEquipmentList, setPendingEquipmentList] = useState([])
+  const [disputes, setDisputes] = useState([])
+
+  useEffect(() => {
+    let isMounted = true
+
+    Promise.all([
+      superAdminService.getUsers({ limit: 6 }).catch(() => null),
+      superAdminService.getUsers({ role: 'FARMER', limit: 1 }).catch(() => null),
+      superAdminService.getUsers({ role: 'OWNER', limit: 1 }).catch(() => null),
+      superAdminService.getAreaAdmins().catch(() => null),
+      superAdminService.getAllPlatformEquipment().catch(() => []),
+      superAdminService.getPendingEquipment().catch(() => null),
+      superAdminService.getBookings({ limit: 6 }).catch(() => null),
+      superAdminService.getBookings({ status: 'PENDING', limit: 1 }).catch(() => null),
+      superAdminService.getBookings({ status: 'CONFIRMED', limit: 1 }).catch(() => null),
+      superAdminService.getBookings({ status: 'IN_PROGRESS', limit: 1 }).catch(() => null),
+      superAdminService.getBookings({ status: 'COMPLETED', limit: 1 }).catch(() => null),
+      superAdminService.getDisputesDashboard().catch(() => null),
+    ])
+      .then(([
+        usersRes,
+        farmersRes,
+        ownersRes,
+        areaAdminsRes,
+        allEq,
+        pendingEqRes,
+        bookingsRes,
+        pendingBRes,
+        confirmedBRes,
+        inProgressBRes,
+        completedBRes,
+        disputesRes,
+      ]) => {
+        if (!isMounted) return
+
+        const usersList = Array.isArray(usersRes?.data) ? usersRes.data : []
+        const pendingEq = Array.isArray(pendingEqRes?.data) ? pendingEqRes.data : []
+        const bookingsList = Array.isArray(bookingsRes?.data) ? bookingsRes.data : []
+        const disputesList = Array.isArray(disputesRes?.data) ? disputesRes.data : []
+        const areaAdminsList = Array.isArray(areaAdminsRes?.data) ? areaAdminsRes.data : []
+
+        const pendingComplaints = disputesList.filter((d) =>
+          ['OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED'].includes(d.status)
+        ).length
+        const unresolvedEscalations = disputesList.filter(
+          (d) => d.status === 'ESCALATED_TO_SUPER_ADMIN'
+        ).length
+
+        setStats({
+          totalUsers: usersRes?.pagination?.total ?? usersList.length,
+          totalFarmers: farmersRes?.pagination?.total ?? 0,
+          totalOwners: ownersRes?.pagination?.total ?? 0,
+          totalAreaAdmins: areaAdminsRes?.count ?? areaAdminsList.length,
+          totalEquipment: Array.isArray(allEq) ? allEq.length : 0,
+          pendingVerification: pendingEqRes?.count ?? pendingEq.length,
+          totalBookings: bookingsRes?.pagination?.total ?? bookingsList.length,
+          pendingBookings: pendingBRes?.pagination?.total ?? 0,
+          activeRentals:
+            (confirmedBRes?.pagination?.total ?? 0) + (inProgressBRes?.pagination?.total ?? 0),
+          completedRentals: completedBRes?.pagination?.total ?? 0,
+          pendingComplaints,
+          unresolvedEscalations,
+        })
+
+        setRecentUsers(usersList.slice(0, 5))
+        setRecentBookings(bookingsList.slice(0, 5))
+        setPendingEquipmentList(pendingEq.slice(0, 5))
+        setDisputes(disputesList)
+        setError(null)
+      })
+      .catch((err) => {
+        if (!isMounted) return
+        console.error('Failed to load Super Admin dashboard:', err)
+        setError(err?.message || 'Unable to load platform dashboard statistics.')
+      })
+      .finally(() => {
+        if (isMounted) setLoading(false)
+      })
+
+    return () => {
+      isMounted = false
     }
+  }, [refreshTrigger])
+
+  const handleRefresh = () => {
+    setLoading(true)
+    setError(null)
+    setRefreshTrigger((prev) => prev + 1)
   }
 
+  const recentActivities = useMemo(() => {
+    const items = []
+
+    recentUsers.forEach((u) => {
+      items.push({
+        id: `user-${u.id}`,
+        title: `New ${u.role} registered: ${u.full_name}`,
+        subtitle: u.email,
+        timestamp: u.created_at,
+        type: 'USER',
+        to: '/super-admin/users',
+      })
+    })
+
+    recentBookings.forEach((b) => {
+      items.push({
+        id: `booking-${b.booking_id}`,
+        title: `Booking #${b.booking_id} (${b.status}): ${b.equipment_name}`,
+        subtitle: `${b.farmer_name} → ${b.owner_name}`,
+        timestamp: b.created_at,
+        type: 'BOOKING',
+        to: '/super-admin/bookings',
+      })
+    })
+
+    disputes.slice(0, 5).forEach((d) => {
+      items.push({
+        id: `dispute-${d.disputeId}`,
+        title: `Dispute #${d.disputeId} (${d.status}): ${d.disputeCategory}`,
+        subtitle: `${d.equipment?.name || 'Machinery'} • Booking #${d.bookingId}`,
+        timestamp: d.escalatedAt || d.createdAt,
+        type: 'DISPUTE',
+        to: d.status === 'ESCALATED_TO_SUPER_ADMIN' ? '/super-admin/escalations' : '/super-admin/complaints',
+      })
+    })
+
+    return items
+      .filter((x) => x.timestamp)
+      .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+      .slice(0, 6)
+  }, [recentUsers, recentBookings, disputes])
+
+  const escalatedList = useMemo(
+    () => disputes.filter((d) => d.status === 'ESCALATED_TO_SUPER_ADMIN').slice(0, 4),
+    [disputes]
+  )
+
+  if (loading) {
+    return (
+      <div className="min-h-[60vh] flex flex-col items-center justify-center p-8">
+        <LoadingSpinner size="lg" label="Loading platform governance metrics..." />
+      </div>
+    )
+  }
+
+  if (error) {
+    return (
+      <div className="p-6 rounded-3xl bg-red-50 border border-red-200 text-red-900 max-w-2xl mx-auto my-12 text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-red-600 mx-auto" />
+        <h3 className="text-lg font-bold">Dashboard Load Error</h3>
+        <p className="text-sm text-red-700">{error}</p>
+        <button
+          type="button"
+          onClick={handleRefresh}
+          className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 transition-colors cursor-pointer"
+        >
+          <RotateCcw className="w-4 h-4" />
+          <span>Retry</span>
+        </button>
+      </div>
+    )
+  }
+
+  const statCards = [
+    {
+      label: 'Total Registered Users',
+      value: stats.totalUsers,
+      icon: Users,
+      tone: 'bg-[#f0fdf4] text-[#166534] border-green-200',
+      to: '/super-admin/users',
+    },
+    {
+      label: 'Total Farmers',
+      value: stats.totalFarmers,
+      icon: Users,
+      tone: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      to: '/super-admin/users?role=FARMER',
+    },
+    {
+      label: 'Equipment Owners',
+      value: stats.totalOwners,
+      icon: Tractor,
+      tone: 'bg-sky-50 text-sky-800 border-sky-200',
+      to: '/super-admin/users?role=OWNER',
+    },
+    {
+      label: 'Area Administrators',
+      value: stats.totalAreaAdmins,
+      icon: UserCog,
+      tone: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+      to: '/super-admin/area-admins',
+    },
+    {
+      label: 'Registered Equipment',
+      value: stats.totalEquipment,
+      icon: Tractor,
+      tone: 'bg-emerald-50 text-[#166534] border-green-200',
+      to: '/super-admin/equipment',
+    },
+    {
+      label: 'Pending Verification',
+      value: stats.pendingVerification,
+      icon: ShieldCheck,
+      tone: 'bg-amber-50 text-amber-800 border-amber-200',
+      to: '/super-admin/equipment-verification',
+    },
+    {
+      label: 'Total Bookings',
+      value: stats.totalBookings,
+      icon: CalendarCheck,
+      tone: 'bg-slate-100 text-[#1e293b] border-slate-200',
+      to: '/super-admin/bookings',
+    },
+    {
+      label: 'Pending Bookings',
+      value: stats.pendingBookings,
+      icon: Clock,
+      tone: 'bg-amber-50 text-amber-800 border-amber-200',
+      to: '/super-admin/bookings',
+    },
+    {
+      label: 'Active Rentals',
+      value: stats.activeRentals,
+      icon: CheckCircle2,
+      tone: 'bg-emerald-50 text-[#166534] border-green-200',
+      to: '/super-admin/bookings',
+    },
+    {
+      label: 'Completed Rentals',
+      value: stats.completedRentals,
+      icon: CheckCircle2,
+      tone: 'bg-teal-50 text-teal-800 border-teal-200',
+      to: '/super-admin/bookings',
+    },
+    {
+      label: 'Pending Complaints',
+      value: stats.pendingComplaints,
+      icon: AlertCircle,
+      tone: 'bg-orange-50 text-orange-800 border-orange-200',
+      to: '/super-admin/complaints',
+    },
+    {
+      label: 'Unresolved Escalations',
+      value: stats.unresolvedEscalations,
+      icon: ArrowUpRight,
+      tone: 'bg-red-50 text-red-700 border-red-200',
+      to: '/super-admin/escalations',
+    },
+  ]
+
   return (
-    <div className="min-h-screen bg-[#f8fafc] text-[#1e293b] p-4 sm:p-6 lg:p-10 space-y-6 sm:space-y-8">
-      {/* Header Bar */}
-      <div className="max-w-7xl mx-auto flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs">
-        <div className="flex items-center gap-3.5">
-          <div className="w-12 h-12 rounded-2xl bg-indigo-900 text-white flex items-center justify-center shadow-xs shrink-0">
-            <Shield className="w-6 h-6 text-indigo-400" />
-          </div>
-          <div className="min-w-0 text-left">
-            <div className="flex items-center gap-2">
-              <h1 className="text-lg sm:text-xl font-black text-[#1e293b] truncate">
-                {user?.fullName || 'Super Administrator'}
-              </h1>
-              <Badge variant="primary" size="sm">
-                SUPER_ADMIN
-              </Badge>
+    <div className="space-y-6 sm:space-y-8 text-left">
+      {/* Welcome Banner */}
+      <div className="rounded-3xl bg-[#166534] text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
+        <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
+          <div className="space-y-2">
+            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold text-[#f0fdf4]">
+              <Shield className="w-3.5 h-3.5 text-[#22c55e]" />
+              <span>Platform Governance &bull; SUPER_ADMIN</span>
             </div>
-            <p className="text-xs text-[#64748b] truncate">
-              {user?.email} &bull; System Governance
+            <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
+              Welcome, {user?.full_name || user?.fullName || 'Super Administrator'}
+            </h1>
+            <p className="text-xs sm:text-sm text-emerald-100 max-w-2xl leading-relaxed">
+              Full multi-region oversight of AgriRent users, Area Administrators, agricultural machinery fleet, rental operations, and binding dispute arbitration.
             </p>
           </div>
-        </div>
 
-        <div className="flex items-center gap-2.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => navigate('/profile')}
-            icon={User}
-            className="text-xs font-semibold text-[#166534] border-[#166534] hover:bg-[#f0fdf4]"
-          >
-            My Profile & Directory
-          </Button>
-
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => navigate('/')}
-            className="text-xs font-semibold"
-          >
-            Public Website
-          </Button>
-
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={handleLogout}
-            icon={LogOut}
-            className="text-xs font-semibold"
-          >
-            Sign Out
-          </Button>
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <button
+              type="button"
+              onClick={handleRefresh}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Refresh Metrics</span>
+            </button>
+            <Link
+              to="/super-admin/escalations"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#22c55e] hover:bg-green-400 text-[#14532d] text-xs font-black transition-colors shadow-xs"
+            >
+              <ArrowUpRight className="w-4 h-4" />
+              <span>Review Escalations ({stats.unresolvedEscalations})</span>
+            </Link>
+          </div>
         </div>
       </div>
 
-      {/* Main Content Area */}
-      <div className="max-w-7xl mx-auto space-y-6">
-        {/* Welcome Banner */}
-        <div className="rounded-3xl bg-gradient-to-r from-slate-900 via-indigo-950 to-slate-900 text-white p-6 sm:p-8 shadow-sm text-left space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/20 text-xs font-semibold">
-            <CheckCircle2 className="w-3.5 h-3.5 text-indigo-400" />
-            <span>Root Governance Authority</span>
+      {/* 12 Platform-Wide KPI Stat Cards */}
+      <div>
+        <h2 className="text-sm font-bold text-[#64748b] uppercase tracking-wider mb-3">
+          Live Platform Statistics
+        </h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
+          {statCards.map((card) => {
+            const Icon = card.icon
+            return (
+              <Link
+                key={card.label}
+                to={card.to}
+                className="bg-white p-4 sm:p-5 rounded-2xl border border-[#e2e8f0] hover:border-[#22c55e] shadow-2xs hover:shadow-sm transition-all flex items-center justify-between gap-3 group"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-[#64748b] truncate">{card.label}</p>
+                  <p className="text-2xl font-black text-[#1e293b] mt-1">{card.value}</p>
+                </div>
+                <div
+                  className={`w-11 h-11 rounded-2xl border flex items-center justify-center shrink-0 ${card.tone}`}
+                >
+                  <Icon className="w-5 h-5" />
+                </div>
+              </Link>
+            )
+          })}
+        </div>
+      </div>
+
+      {/* Main Activity Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Pending Administrative Tasks (6 cols) */}
+        <div className="lg:col-span-6 bg-white rounded-3xl border border-[#e2e8f0] shadow-xs p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-[#1e293b] flex items-center gap-2">
+              <ShieldCheck className="w-4 h-4 text-[#166534]" />
+              <span>Pending Administrative Tasks</span>
+            </h3>
+            <Link
+              to="/super-admin/equipment-verification"
+              className="text-xs font-bold text-[#166534] hover:underline flex items-center gap-1"
+            >
+              <span>All Queues</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
-          <h2 className="text-xl sm:text-2xl font-black">
-            System Governance Dashboard &bull; {user?.fullName || 'Root Admin'}
-          </h2>
-          <p className="text-xs sm:text-sm text-slate-300 max-w-2xl leading-relaxed">
-            Platform-wide management across all regional locations, user account status controls, area administrator assignments, and system audit logs.
-          </p>
+
+          <div className="space-y-3">
+            {/* Escalated Disputes Alert */}
+            <div className="p-3.5 rounded-2xl bg-red-50/70 border border-red-200 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-red-900">
+                  {stats.unresolvedEscalations} Escalated Disputes Requiring Final Ruling
+                </p>
+                <p className="text-[11px] text-red-700 mt-0.5">
+                  Cases escalated by Area Admins await Super Admin binding decision.
+                </p>
+              </div>
+              <Link
+                to="/super-admin/escalations"
+                className="px-3 py-1.5 rounded-xl bg-red-600 text-white text-xs font-bold hover:bg-red-700 shrink-0"
+              >
+                Adjudicate
+              </Link>
+            </div>
+
+            {/* Equipment Verification Alert */}
+            <div className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-amber-900">
+                  {stats.pendingVerification} Machinery Listings Awaiting Verification
+                </p>
+                <p className="text-[11px] text-amber-800 mt-0.5">
+                  Pending inspection & verification before farmers can book.
+                </p>
+              </div>
+              <Link
+                to="/super-admin/equipment-verification"
+                className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold hover:bg-amber-700 shrink-0"
+              >
+                Inspect Queue
+              </Link>
+            </div>
+
+            {/* Priority Escalated Cases List */}
+            {escalatedList.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] font-bold text-[#64748b] uppercase">
+                  Priority Escalations
+                </p>
+                {escalatedList.map((esc) => (
+                  <Link
+                    key={esc.disputeId}
+                    to={`/super-admin/escalations?dispute_id=${esc.disputeId}`}
+                    className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0] hover:border-[#166534] bg-[#f8fafc] transition-colors gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#1e293b] truncate">
+                        Case #{esc.disputeId}: {esc.disputeCategory}
+                      </p>
+                      <p className="text-[11px] text-[#64748b] truncate">
+                        {esc.equipment?.name} &bull; Farmer: {esc.farmer?.name}
+                      </p>
+                    </div>
+                    <Badge variant="danger" size="sm">
+                      ESCALATED
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            )}
+
+            {/* Pending Equipment Preview */}
+            {pendingEquipmentList.length > 0 && (
+              <div className="space-y-2 pt-1">
+                <p className="text-[11px] font-bold text-[#64748b] uppercase">
+                  Awaiting Verification
+                </p>
+                {pendingEquipmentList.slice(0, 3).map((eq) => (
+                  <Link
+                    key={eq.id}
+                    to="/super-admin/equipment-verification"
+                    className="flex items-center justify-between p-3 rounded-xl border border-[#e2e8f0] hover:border-[#166534] bg-[#f8fafc] transition-colors gap-3"
+                  >
+                    <div className="min-w-0">
+                      <p className="text-xs font-bold text-[#1e293b] truncate">{eq.name}</p>
+                      <p className="text-[11px] text-[#64748b] truncate">
+                        Owner: {eq.owner_name} &bull; {eq.district || 'Area N/A'}
+                      </p>
+                    </div>
+                    <Badge variant="warning" size="sm">
+                      PENDING
+                    </Badge>
+                  </Link>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* Feature Cards Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6 text-left">
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center">
-              <Users className="w-5 h-5" />
-            </div>
-            <h3 className="text-base font-bold text-[#1e293b]">User Management</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Manage accounts across Farmers, Owners, and Area Admins with status control (Active/Suspended/Blocked).
-            </p>
+        {/* Recent Platform Activities (6 cols) */}
+        <div className="lg:col-span-6 bg-white rounded-3xl border border-[#e2e8f0] shadow-xs p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-[#1e293b] flex items-center gap-2">
+              <Activity className="w-4 h-4 text-[#166534]" />
+              <span>Recent Platform Activity</span>
+            </h3>
+            <Link
+              to="/super-admin/activity"
+              className="text-xs font-bold text-[#166534] hover:underline flex items-center gap-1"
+            >
+              <span>View Stream</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center">
-              <MapPin className="w-5 h-5" />
-            </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Location Hierarchy</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Create, update, and manage state, district, mandal, panchayat, and village hierarchies.
+          {recentActivities.length === 0 ? (
+            <p className="text-xs text-[#64748b] py-6 text-center">
+              No recent platform activity recorded yet.
             </p>
+          ) : (
+            <div className="space-y-2.5">
+              {recentActivities.map((act) => (
+                <Link
+                  key={act.id}
+                  to={act.to}
+                  className="flex items-start justify-between gap-3 p-3 rounded-2xl border border-[#e2e8f0] hover:bg-[#f0fdf4]/50 transition-colors"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="text-xs font-bold text-[#1e293b] truncate">{act.title}</p>
+                    <p className="text-[11px] text-[#64748b] truncate">{act.subtitle}</p>
+                  </div>
+                  <span className="text-[10px] font-medium text-[#64748b] shrink-0 whitespace-nowrap">
+                    {new Date(act.timestamp).toLocaleDateString()}
+                  </span>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Row: Recently Registered Users + Recent Booking Activity */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+        {/* Recently Registered Users */}
+        <div className="lg:col-span-6 bg-white rounded-3xl border border-[#e2e8f0] shadow-xs p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-[#1e293b] flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#166534]" />
+              <span>Recently Registered Users</span>
+            </h3>
+            <Link
+              to="/super-admin/users"
+              className="text-xs font-bold text-[#166534] hover:underline flex items-center gap-1"
+            >
+              <span>Manage Users</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center">
-              <BarChart3 className="w-5 h-5" />
+          {recentUsers.length === 0 ? (
+            <p className="text-xs text-[#64748b] py-6 text-center">No users found.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
+                    <th className="py-2.5 pr-3">User</th>
+                    <th className="py-2.5 px-3">Role</th>
+                    <th className="py-2.5 pl-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e2e8f0]">
+                  {recentUsers.map((u) => (
+                    <tr key={u.id}>
+                      <td className="py-2.5 pr-3">
+                        <p className="font-bold text-[#1e293b]">{u.full_name}</p>
+                        <p className="text-[11px] text-[#64748b]">{u.email}</p>
+                      </td>
+                      <td className="py-2.5 px-3">
+                        <Badge variant="neutral" size="sm">
+                          {u.role}
+                        </Badge>
+                      </td>
+                      <td className="py-2.5 pl-3 text-right">
+                        <Badge
+                          variant={
+                            u.status === 'ACTIVE'
+                              ? 'success'
+                              : u.status === 'SUSPENDED'
+                              ? 'warning'
+                              : 'danger'
+                          }
+                          size="sm"
+                        >
+                          {u.status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <h3 className="text-base font-bold text-[#1e293b]">Platform Analytics</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Monitor rental volumes, advance payment velocity, and equipment utilization across districts.
-            </p>
+          )}
+        </div>
+
+        {/* Recent Booking Activities */}
+        <div className="lg:col-span-6 bg-white rounded-3xl border border-[#e2e8f0] shadow-xs p-5 sm:p-6 space-y-4">
+          <div className="flex items-center justify-between">
+            <h3 className="text-base font-bold text-[#1e293b] flex items-center gap-2">
+              <CalendarCheck className="w-4 h-4 text-[#166534]" />
+              <span>Recent Booking Activities</span>
+            </h3>
+            <Link
+              to="/super-admin/bookings"
+              className="text-xs font-bold text-[#166534] hover:underline flex items-center gap-1"
+            >
+              <span>All Bookings</span>
+              <ChevronRight className="w-3.5 h-3.5" />
+            </Link>
           </div>
 
-          <div className="bg-white p-5 rounded-3xl border border-[#e2e8f0] shadow-2xs space-y-3">
-            <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-800 flex items-center justify-center">
-              <Settings className="w-5 h-5" />
+          {recentBookings.length === 0 ? (
+            <p className="text-xs text-[#64748b] py-6 text-center">No bookings recorded yet.</p>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
+                    <th className="py-2.5 pr-3">Booking & Equipment</th>
+                    <th className="py-2.5 px-3">Farmer</th>
+                    <th className="py-2.5 pl-3 text-right">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#e2e8f0]">
+                  {recentBookings.map((b) => (
+                    <tr key={b.booking_id}>
+                      <td className="py-2.5 pr-3">
+                        <p className="font-bold text-[#1e293b]">
+                          #{b.booking_id} &bull; {b.equipment_name}
+                        </p>
+                        <p className="text-[11px] text-[#64748b]">
+                          ₹{Number(b.total_amount || 0).toLocaleString()}
+                        </p>
+                      </td>
+                      <td className="py-2.5 px-3 text-[#64748b]">{b.farmer_name}</td>
+                      <td className="py-2.5 pl-3 text-right">
+                        <Badge
+                          variant={
+                            b.status === 'COMPLETED' || b.status === 'CONFIRMED'
+                              ? 'success'
+                              : b.status === 'CANCELLED' || b.status === 'REJECTED' || b.status === 'DISPUTED'
+                              ? 'danger'
+                              : 'warning'
+                          }
+                          size="sm"
+                        >
+                          {b.status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
-            <h3 className="text-base font-bold text-[#1e293b]">System Policies</h3>
-            <p className="text-xs text-[#64748b] leading-relaxed">
-              Configure grace periods, category thresholds, media retention policies, and security parameters.
-            </p>
-          </div>
+          )}
         </div>
       </div>
     </div>
   )
 }
-
-export default SuperAdminDashboard

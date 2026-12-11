@@ -19,6 +19,7 @@ import { toast } from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
 import Button from '../common/Button'
 import Badge from '../common/Badge'
+import NotificationBell from '../notifications/NotificationBell'
 
 function Navbar() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
@@ -140,7 +141,7 @@ function Navbar() {
               <div className="flex items-center gap-2.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#1e293b] pl-2">
                   <span className="truncate max-w-[120px] font-bold">
-                    {user?.fullName?.split(' ')[0] || 'User'}
+                    {(user?.full_name || user?.fullName)?.split(' ')[0] || 'User'}
                   </span>
                   <Badge variant="success" size="sm">
                     {user?.role}
@@ -152,6 +153,8 @@ function Navbar() {
                     Dashboard
                   </Button>
                 </Link>
+
+                <NotificationBell />
 
                 <Link to="/profile">
                   <Button variant="ghost" size="sm" icon={User} className="text-[#166534] hover:bg-[#f0fdf4]">
@@ -185,8 +188,9 @@ function Navbar() {
             )}
           </div>
 
-          {/* Mobile Hamburger Button */}
-          <div className="flex lg:hidden shrink-0">
+          {/* Mobile Notification & Hamburger Button */}
+          <div className="flex lg:hidden items-center gap-2 shrink-0">
+            {isAuthenticated && <NotificationBell />}
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
@@ -234,7 +238,7 @@ function Navbar() {
                 <div className="flex items-center justify-between p-3 rounded-xl bg-slate-50 border border-slate-200">
                   <div className="min-w-0 text-left">
                     <p className="text-sm font-bold text-[#1e293b] truncate">
-                      {user?.fullName}
+                      {user?.full_name || user?.fullName || 'User'}
                     </p>
                     <p className="text-xs text-[#64748b] truncate">{user?.email}</p>
                   </div>

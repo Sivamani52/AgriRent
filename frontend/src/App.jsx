@@ -1,10 +1,13 @@
 import { AuthProvider } from './context/AuthProvider'
+import { NotificationProvider } from './context/NotificationProvider'
 import AppRoutes from './routes/AppRoutes'
 
 function App() {
   return (
     <AuthProvider>
-      <AppRoutes />
+      <NotificationProvider>
+        <AppRoutes />
+      </NotificationProvider>
     </AuthProvider>
   )
 }
