@@ -57,14 +57,17 @@ export default function DisputeInvestigation() {
         if (!isMounted) return
         if (res?.success && Array.isArray(res.data)) {
           setDisputes(res.data)
-          const targetId = selectedDisputeId || (res.data[0] ? String(res.data[0].dispute_id) : '')
-          if (!selectedDisputeId && targetId) {
-            setSelectedDisputeId(targetId)
-          }
-          const active = res.data.find((d) => String(d.dispute_id) === String(targetId))
-          if (active) {
-            setAdminNotes(active.admin_notes || '')
-          }
+          setSelectedDisputeId((prev) => {
+            const targetId = prev || (res.data[0] ? String(res.data[0].dispute_id) : '')
+            const active = res.data.find((d) => String(d.dispute_id) === String(targetId))
+            if (active) {
+              setFindings(active.investigation_findings || '')
+              setRecommendedAction(active.recommended_action || '')
+              setOwnerExplanation(active.owner_explanation || '')
+              setAdminNotes('')
+            }
+            return targetId
+          })
         } else {
           setDisputes([])
         }
@@ -81,7 +84,7 @@ export default function DisputeInvestigation() {
     return () => {
       isMounted = false
     }
-  }, [selectedDisputeId, refreshTrigger])
+  }, [refreshTrigger])
 
   const handleRefresh = () => {
     setLoading(true)
@@ -98,10 +101,10 @@ export default function DisputeInvestigation() {
     setSelectedDisputeId(disputeId)
     const d = disputes.find((x) => String(x.dispute_id) === String(disputeId))
     if (d) {
-      setAdminNotes(d.admin_notes || '')
-      setFindings('')
-      setRecommendedAction('')
-      setOwnerExplanation('')
+      setAdminNotes('')
+      setFindings(d.investigation_findings || '')
+      setRecommendedAction(d.recommended_action || '')
+      setOwnerExplanation(d.owner_explanation || '')
       if (d.booking_id) {
         setInspectionsLoading(true)
       } else {
@@ -496,14 +499,22 @@ export default function DisputeInvestigation() {
                   </div>
 
                   <div className="space-y-1">
+                    {activeDispute.admin_notes && (
+                      <div className="mb-2 p-3 rounded-xl bg-slate-50 border border-[#e2e8f0] text-[11px] text-[#64748b] whitespace-pre-wrap leading-relaxed">
+                        <span className="block font-bold text-[#1e293b] uppercase text-[10px] mb-1">
+                          Existing Administrative Notes Log
+                        </span>
+                        {activeDispute.admin_notes}
+                      </div>
+                    )}
                     <label className="text-xs font-bold text-[#1e293b]">
-                      Internal Administrative Notes
+                      Append New Administrative Note
                     </label>
                     <textarea
                       rows={2}
                       value={adminNotes}
                       onChange={(e) => setAdminNotes(e.target.value)}
-                      placeholder="Confidential administrative notes for this dispute..."
+                      placeholder="Add a new timestamped note (previous notes are preserved automatically)..."
                       className="w-full p-3 text-xs rounded-xl border border-[#e2e8f0] focus:ring-2 focus:ring-[#166534] focus:outline-none"
                     />
                   </div>

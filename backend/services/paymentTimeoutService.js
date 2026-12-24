@@ -164,7 +164,7 @@ export const checkBookingAcceptanceTimeouts = async () => {
                 const [otherActive] = await connection.query(
                     `SELECT id FROM bookings
                      WHERE equipment_id = ?
-                     AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+                     AND status IN ('CONFIRMED', 'IN_PROGRESS')
                      AND id != ?`,
                     [booking.equipment_id, booking.booking_id]
                 );
@@ -221,6 +221,80 @@ export const checkBookingAcceptanceTimeouts = async () => {
  */
 export const checkPaymentVerificationTimeouts = async () => {
     try {
+        // --- 0. Accepted Booking Payment Submission Deadline Timeout ---
+        // Cancel ACCEPTED bookings whose payment_deadline expired without an active payment
+        const [expiredAcceptedBookings] = await pool.query(
+            `SELECT
+                b.id AS booking_id,
+                b.equipment_id,
+                ou.email AS owner_email,
+                ou.full_name AS owner_name,
+                fu.email AS farmer_email,
+                fu.full_name AS farmer_name,
+                e.name AS equipment_name
+             FROM bookings b
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             JOIN users ou ON o.user_id = ou.id
+             JOIN farmers f ON b.farmer_id = f.id
+             JOIN users fu ON f.user_id = fu.id
+             WHERE b.status = 'ACCEPTED'
+               AND b.payment_deadline IS NOT NULL
+               AND b.payment_deadline <= NOW()
+               AND NOT EXISTS (
+                   SELECT 1 FROM booking_payments bp
+                   WHERE bp.booking_id = b.id
+                     AND bp.status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')
+               )`
+        );
+
+        for (const booking of expiredAcceptedBookings) {
+            const connection = await pool.getConnection();
+            try {
+                await connection.beginTransaction();
+
+                const [locked] = await connection.query(
+                    `SELECT id FROM bookings
+                     WHERE id = ? AND status = 'ACCEPTED' AND payment_deadline <= NOW()
+                     FOR UPDATE`,
+                    [booking.booking_id]
+                );
+
+                if (locked.length === 0) {
+                    await connection.rollback();
+                    continue;
+                }
+
+                const [activePay] = await connection.query(
+                    `SELECT id FROM booking_payments
+                     WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')
+                     FOR UPDATE`,
+                    [booking.booking_id]
+                );
+
+                if (activePay.length > 0) {
+                    await connection.rollback();
+                    continue;
+                }
+
+                await connection.query(
+                    `UPDATE bookings
+                     SET status = 'CANCELLED',
+                         cancellation_reason = 'Payment deadline expired',
+                         cancelled_at = NOW()
+                     WHERE id = ? AND status = 'ACCEPTED'`,
+                    [booking.booking_id]
+                );
+
+                await connection.commit();
+            } catch (err) {
+                await connection.rollback();
+                console.error(`Error auto-cancelling expired ACCEPTED booking ${booking.booking_id}:`, err);
+            } finally {
+                connection.release();
+            }
+        }
+
         // --- 1. Owner Payment Verification Grace Warning (12-hour grace period) ---
         const [warningPayments] = await pool.query(
             `SELECT 
@@ -330,11 +404,11 @@ export const checkPaymentVerificationTimeouts = async () => {
                     [payment.booking_id]
                 );
 
-                // Release equipment if no other active booking
+                // Release equipment if no other confirmed or in-progress booking
                 const [otherActive] = await connection.query(
                     `SELECT id FROM bookings
                      WHERE equipment_id = ?
-                     AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+                     AND status IN ('CONFIRMED', 'IN_PROGRESS')
                      AND id != ?`,
                     [payment.equipment_id, payment.booking_id]
                 );

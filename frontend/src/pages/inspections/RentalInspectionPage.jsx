@@ -82,10 +82,26 @@ export default function RentalInspectionPage() {
       } else if (role === 'OWNER') {
         const oid = user?.owner_id || user?.ownerId
         res = await bookingService.getOwnerBookings(oid)
-      } else if (role === 'AREA_ADMIN') {
-        res = await areaAdminService.getBookings({ limit: 100 })
-      } else if (role === 'SUPER_ADMIN') {
-        res = await superAdminService.getBookings({ limit: 100 })
+      } else if (role === 'AREA_ADMIN' || role === 'SUPER_ADMIN') {
+        const svc = role === 'AREA_ADMIN' ? areaAdminService : superAdminService
+        const perStatus = await Promise.all(
+          INSPECTABLE_STATUSES.map((st) =>
+            svc.getBookings({ status: st, limit: 100 }).catch(() => ({ data: [] }))
+          )
+        )
+        const merged = []
+        const seen = new Set()
+        perStatus.forEach((r) => {
+          const list = Array.isArray(r?.data) ? r.data : r?.data?.bookings || []
+          list.forEach((item) => {
+            const key = item.booking_id || item.id
+            if (!seen.has(key)) {
+              seen.add(key)
+              merged.push(item)
+            }
+          })
+        })
+        res = { success: true, data: merged.sort((a, b) => (b.booking_id || b.id) - (a.booking_id || a.id)) }
       }
 
       if (res?.success) {

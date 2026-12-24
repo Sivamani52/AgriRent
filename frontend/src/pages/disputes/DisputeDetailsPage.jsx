@@ -161,8 +161,8 @@ export default function DisputeDetailsPage() {
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <InvestigationNotes
                 disputeId={disputeId}
-                initialFindings={dossier?.investigationFindings}
-                initialRecommendation={dossier?.recommendedAction}
+                initialFindings={dossier?.investigationFindings || dossier?.investigation_findings}
+                initialRecommendation={dossier?.recommendedAction || dossier?.recommended_action}
                 existingAdminNotes={dossier?.adminNotes || dossier?.admin_notes}
                 disabled={isLockedForAreaAdmin}
                 onSaved={handleRefresh}

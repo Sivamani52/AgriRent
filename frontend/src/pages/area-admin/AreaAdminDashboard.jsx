@@ -18,8 +18,8 @@ import {
 import useAuth from '../../hooks/useAuth'
 import areaAdminService from '../../services/areaAdminService'
 import locationService from '../../services/locationService'
-import LoadingSpinner from '../../components/common/LoadingSpinner'
 import Badge from '../../components/common/Badge'
+import { DashboardSkeleton } from '../../components/common/Skeleton'
 
 export default function AreaAdminDashboard() {
   const { user } = useAuth()
@@ -33,6 +33,7 @@ export default function AreaAdminDashboard() {
   const [farmers, setFarmers] = useState([])
   const [pendingEquipment, setPendingEquipment] = useState([])
   const [bookings, setBookings] = useState([])
+  const [bookingTotals, setBookingTotals] = useState({ total: null, pending: 0, active: 0, completed: 0 })
   const [disputes, setDisputes] = useState([])
 
   const loadData = useCallback(() => {
@@ -41,16 +42,30 @@ export default function AreaAdminDashboard() {
       areaAdminService.getFarmers({ limit: 100 }).catch(() => ({ data: [] })),
       areaAdminService.getPendingEquipment().catch(() => ({ data: [] })),
       areaAdminService.getBookings({ limit: 100 }).catch(() => ({ data: [] })),
+      areaAdminService.getBookings({ status: 'PENDING', limit: 1 }).catch(() => null),
+      areaAdminService.getBookings({ status: 'CONFIRMED', limit: 1 }).catch(() => null),
+      areaAdminService.getBookings({ status: 'IN_PROGRESS', limit: 1 }).catch(() => null),
+      areaAdminService.getBookings({ status: 'COMPLETED', limit: 1 }).catch(() => null),
       areaAdminService.getRefundDisputes().catch(() => ({ data: [] })),
       adminLocationId
         ? locationService.getLocationById(adminLocationId).catch(() => null)
         : Promise.resolve(null),
     ])
-      .then(([farmersRes, pendingEqRes, bookingsRes, disputesRes, locRes]) => {
+      .then(([farmersRes, pendingEqRes, bookingsRes, pendingBRes, confBRes, progBRes, compBRes, disputesRes, locRes]) => {
         if (!isMounted) return
+        const bList = Array.isArray(bookingsRes?.data) ? bookingsRes.data : []
         setFarmers(Array.isArray(farmersRes?.data) ? farmersRes.data : [])
         setPendingEquipment(Array.isArray(pendingEqRes?.data) ? pendingEqRes.data : [])
-        setBookings(Array.isArray(bookingsRes?.data) ? bookingsRes.data : [])
+        setBookings(bList)
+        setBookingTotals({
+          total: bookingsRes?.pagination?.total ?? bList.length,
+          pending: pendingBRes?.pagination?.total ?? bList.filter((b) => b.status === 'PENDING').length,
+          active:
+            confBRes && progBRes
+              ? (confBRes?.pagination?.total ?? 0) + (progBRes?.pagination?.total ?? 0)
+              : bList.filter((b) => ['CONFIRMED', 'IN_PROGRESS', 'IN_USE'].includes(b.status)).length,
+          completed: compBRes?.pagination?.total ?? bList.filter((b) => b.status === 'COMPLETED').length,
+        })
         setDisputes(Array.isArray(disputesRes?.data) ? disputesRes.data : [])
         if (locRes?.success && locRes.data) {
           setJurisdiction(locRes.data)
@@ -90,11 +105,9 @@ export default function AreaAdminDashboard() {
       if (e.owner_id) ownerIds.add(e.owner_id)
     })
 
-    const pendingRequests = bookings.filter((b) => b.status === 'PENDING').length
-    const activeRentals = bookings.filter((b) =>
-      ['CONFIRMED', 'IN_PROGRESS', 'IN_USE'].includes(b.status)
-    ).length
-    const completedRentals = bookings.filter((b) => b.status === 'COMPLETED').length
+    const pendingRequests = bookingTotals.pending
+    const activeRentals = bookingTotals.active
+    const completedRentals = bookingTotals.completed
 
     const openDisputes = disputes.filter((d) =>
       ['OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED'].includes(d.case_status)
@@ -107,21 +120,17 @@ export default function AreaAdminDashboard() {
       totalFarmers: farmers.length,
       totalOwners: ownerIds.size,
       pendingEquipmentCount: pendingEquipment.length,
-      totalBookings: bookings.length,
+      totalBookings: bookingTotals.total ?? bookings.length,
       pendingRequests,
       activeRentals,
       completedRentals,
       openDisputes,
       escalatedDisputes,
     }
-  }, [farmers, pendingEquipment, bookings, disputes])
+  }, [farmers, pendingEquipment, bookings, bookingTotals, disputes])
 
   if (loading) {
-    return (
-      <div className="min-h-[60vh] flex flex-col items-center justify-center p-8 space-y-3">
-        <LoadingSpinner size="lg" label="Loading regional administration data..." />
-      </div>
-    )
+    return <DashboardSkeleton cards={8} />
   }
 
   if (error) {

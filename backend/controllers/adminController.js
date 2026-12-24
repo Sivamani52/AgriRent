@@ -44,6 +44,16 @@ export const getRefundDisputes = async (req, res) => {
                 rd.status AS case_status,
                 rd.assigned_area_admin_id,
                 rd.admin_notes,
+                rd.investigation_findings,
+                rd.recommended_action,
+                rd.owner_explanation,
+                rd.escalation_reason,
+                rd.escalated_at,
+                rd.super_admin_remarks,
+                rd.evidence_request_instructions,
+                rd.resolution_outcome,
+                rd.resolution_explanation,
+                rd.resolved_at,
                 COALESCE(bp.amount, b.total_amount, 0) AS payment_amount,
                 bp.refund_status,
                 bp.refund_transaction_id,
@@ -100,6 +110,16 @@ export const getRefundDisputes = async (req, res) => {
             case_status: row.case_status,
             assigned_area_admin_id: row.assigned_area_admin_id,
             admin_notes: row.admin_notes,
+            investigation_findings: row.investigation_findings,
+            recommended_action: row.recommended_action,
+            owner_explanation: row.owner_explanation,
+            escalation_reason: row.escalation_reason,
+            escalated_at: row.escalated_at,
+            super_admin_remarks: row.super_admin_remarks,
+            evidence_request_instructions: row.evidence_request_instructions,
+            resolution_outcome: row.resolution_outcome,
+            resolution_explanation: row.resolution_explanation,
+            resolved_at: row.resolved_at,
             payment_amount: Number(row.payment_amount),
             refund_status: row.refund_status,
             refund_transaction_id: row.refund_transaction_id,
@@ -1267,13 +1287,21 @@ export const uploadDisputeEvidence = async (req, res) => {
             }
         }
 
+        const VALID_EVIDENCE_TYPES = ["IMAGE", "DOCUMENT", "STATEMENT"];
         const uploadedItems = [];
 
         for (const file of req.files) {
             const isVideo = file.mimetype.startsWith("video/");
             const isImage = file.mimetype.startsWith("image/");
-            const resourceType = isVideo ? "video" : (isImage ? "image" : "auto");
-            const inferredType = evidence_type || (isImage ? "IMAGE" : (isVideo ? "VIDEO" : "DOCUMENT"));
+            const isPdf = file.mimetype === "application/pdf";
+            const resourceType = isVideo ? "video" : isImage ? "image" : isPdf ? "raw" : "auto";
+
+            const requestedType = evidence_type ? String(evidence_type).trim().toUpperCase() : "";
+            const inferredType = VALID_EVIDENCE_TYPES.includes(requestedType)
+                ? requestedType
+                : isImage
+                ? "IMAGE"
+                : "DOCUMENT";
 
             const uploadResult = await uploadDisputeBufferToCloudinary(file.buffer, resourceType);
 
@@ -1316,9 +1344,10 @@ export const uploadDisputeEvidence = async (req, res) => {
 
     } catch (error) {
         console.error("Upload dispute evidence error:", error);
-        return res.status(500).json({
+        const statusCode = error?.http_code === 400 ? 400 : (error?.statusCode || 500);
+        return res.status(statusCode).json({
             success: false,
-            message: "Failed to upload dispute evidence"
+            message: statusCode === 400 ? (error.message || "Invalid evidence file") : "Failed to upload dispute evidence"
         });
     }
 };

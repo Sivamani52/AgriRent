@@ -157,9 +157,21 @@ export default function EquipmentDetails() {
                   <Tag className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
                   {equipment.category_name || equipment.equipment_type}
                 </span>
-                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-emerald-600 text-white shadow-xs">
+                <span
+                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold text-white shadow-xs ${
+                    equipment.verification_status === 'VERIFIED'
+                      ? 'bg-emerald-600'
+                      : equipment.verification_status === 'REJECTED'
+                        ? 'bg-red-600'
+                        : 'bg-amber-600'
+                  }`}
+                >
                   <ShieldCheck className="w-3.5 h-3.5 mr-1" />
-                  Admin Verified
+                  {equipment.verification_status === 'VERIFIED'
+                    ? 'Admin Verified'
+                    : equipment.verification_status === 'REJECTED'
+                      ? 'Verification Rejected'
+                      : 'Pending Verification'}
                 </span>
               </div>
             </div>

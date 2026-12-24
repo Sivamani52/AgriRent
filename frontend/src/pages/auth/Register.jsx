@@ -295,7 +295,7 @@ function Register() {
             { value: '', label: isLoadingLocations ? 'Loading locations...' : 'Select your nearest location...' },
             ...locations.map((loc) => ({
               value: String(loc.id),
-              label: `${loc.village || loc.mandal} - ${loc.mandal}, ${loc.district} (${loc.pincode || ''})`,
+              label: `${loc.village || loc.mandal} - ${loc.mandal}, ${loc.district}${loc.panchayat ? ` (${loc.panchayat})` : ''}`,
             })),
           ]}
           error={errors.location_id}

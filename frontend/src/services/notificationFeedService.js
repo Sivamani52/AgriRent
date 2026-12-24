@@ -117,7 +117,7 @@ function buildFarmerNotifications(bookings = [], payments = [], refunds = []) {
         to: '/farmer/payments',
         priority: 'INFO',
       })
-    } else if (p.payment_status === 'VERIFIED') {
+    } else if (p.payment_status === 'PAYMENT_VERIFIED' || p.payment_status === 'VERIFIED') {
       items.push({
         id: `pay-ver-${pid}`,
         category: 'PAYMENT',
@@ -129,7 +129,11 @@ function buildFarmerNotifications(bookings = [], payments = [], refunds = []) {
         to: '/farmer/payments',
         priority: 'SUCCESS',
       })
-    } else if (p.payment_status === 'REJECTED' || p.payment_status === 'AUTO_REJECTED') {
+    } else if (
+      p.payment_status === 'PAYMENT_REJECTED' ||
+      p.payment_status === 'REJECTED' ||
+      p.payment_status === 'AUTO_REJECTED'
+    ) {
       items.push({
         id: `pay-rej-${pid}`,
         category: 'PAYMENT',
@@ -140,6 +144,18 @@ function buildFarmerNotifications(bookings = [], payments = [], refunds = []) {
         referenceId: pid,
         to: '/farmer/refunds',
         priority: 'WARNING',
+      })
+    } else if (p.payment_status === 'REFUNDED') {
+      items.push({
+        id: `pay-ref-${pid}`,
+        category: 'REFUND',
+        title: `Payment Refunded (Booking #${p.booking_id})`,
+        message: `Advance payment of ₹${Number(p.amount || 0).toLocaleString('en-IN')} has been refunded.`,
+        timestamp: p.refund_verified_at || ts,
+        referenceType: 'REFUND',
+        referenceId: pid,
+        to: '/farmer/refunds',
+        priority: 'SUCCESS',
       })
     }
   })
@@ -495,7 +511,7 @@ export async function fetchRoleNotificationsFeed(user) {
       ownerId ? bookingService.getOwnerBookings(ownerId).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
       paymentService.getOwnerPayments({ limit: 50 }).catch(() => ({ data: [] })),
       paymentService.getRefunds({ limit: 50 }).catch(() => ({ data: [] })),
-      ownerId ? equipmentService.getOwnerEquipment(ownerId).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
+      ownerId ? equipmentService.getEquipmentByOwner(ownerId).catch(() => ({ data: [] })) : Promise.resolve({ data: [] }),
     ])
     events = buildOwnerNotifications(
       bkRes?.data || [],

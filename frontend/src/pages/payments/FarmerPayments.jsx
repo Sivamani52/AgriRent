@@ -81,7 +81,8 @@ export default function FarmerPayments() {
         setBookings(bookList)
 
         // Preselect first payable accepted booking if none chosen
-        if (!selectedBookingId) {
+        setSelectedBookingId((prev) => {
+          if (prev) return prev
           const payable = bookList.find((b) => {
             if (b.status !== 'ACCEPTED') return false
             const bId = b.booking_id || b.id
@@ -92,10 +93,8 @@ export default function FarmerPayments() {
             )
             return !hasActivePay
           })
-          if (payable) {
-            setSelectedBookingId(String(payable.booking_id || payable.id))
-          }
-        }
+          return payable ? String(payable.booking_id || payable.id) : ''
+        })
         setError(null)
       })
       .catch((err) => {
@@ -110,7 +109,7 @@ export default function FarmerPayments() {
     return () => {
       isMounted = false
     }
-  }, [farmerId, refreshTrigger, selectedBookingId])
+  }, [farmerId, refreshTrigger])
 
   const handleRefresh = () => {
     setLoading(true)

@@ -17,7 +17,7 @@ export const submitPayment = async (req, res) => {
     try {
         const { booking_id, transaction_id, payment_method } = req.body;
 
-        if (!booking_id || !transaction_id || !payment_method) {
+        if (!booking_id || !transaction_id || String(transaction_id).trim() === "" || !payment_method) {
             connection.release();
             return res.status(400).json({
                 success: false,
@@ -77,6 +77,14 @@ export const submitPayment = async (req, res) => {
             });
         }
 
+        if (booking.status !== "ACCEPTED") {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "Payment can only be submitted for an accepted booking"
+            });
+        }
+
         if (!booking.payment_window_open) {
             await connection.query(
                 `UPDATE bookings
@@ -90,14 +98,6 @@ export const submitPayment = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Payment deadline has expired. Booking has been cancelled."
-            });
-        }
-
-        if (booking.status !== "ACCEPTED") {
-            await connection.rollback();
-            return res.status(400).json({
-                success: false,
-                message: "Payment can only be submitted for an accepted booking"
             });
         }
 
@@ -439,11 +439,11 @@ export const rejectPayment = async (req, res) => {
             [`Payment rejected: ${reason.trim()}`, payment.booking_id]
         );
 
-        // Release equipment if no other active booking
+        // Release equipment if no other confirmed or in-progress booking
         const [activeBookings] = await connection.query(
             `SELECT id FROM bookings
              WHERE equipment_id = ?
-             AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+             AND status IN ('CONFIRMED', 'IN_PROGRESS')
              AND id != ?`,
             [payment.equipment_id, payment.booking_id]
         );

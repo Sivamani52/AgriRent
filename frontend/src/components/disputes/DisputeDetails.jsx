@@ -148,16 +148,18 @@ export default function DisputeDetails({ dossier, inspectionHistoryOverride = nu
       </div>
 
       {/* Resolution Outcome Banner (if resolved/closed) */}
-      {(dossier.resolutionOutcome || dossier.resolvedAt) && (
+      {(dossier.resolutionOutcome || dossier.resolution_outcome || dossier.resolvedAt || dossier.resolved_at) && (
         <div className="p-5 rounded-3xl bg-emerald-50 border border-emerald-200 text-[#166534] space-y-1.5">
           <div className="flex items-center gap-2 font-bold text-sm">
             <CheckCircle2 className="w-5 h-5" />
-            <span>Final Ruling: {dossier.resolutionOutcome}</span>
+            <span>Final Ruling: {dossier.resolutionOutcome || dossier.resolution_outcome}</span>
           </div>
-          <p className="text-xs leading-relaxed">{dossier.resolutionExplanation}</p>
-          {dossier.resolvedAt && (
+          <p className="text-xs leading-relaxed">
+            {dossier.resolutionExplanation || dossier.resolution_explanation}
+          </p>
+          {(dossier.resolvedAt || dossier.resolved_at) && (
             <p className="text-[11px] opacity-80">
-              Finalized on {new Date(dossier.resolvedAt).toLocaleString()}
+              Finalized on {new Date(dossier.resolvedAt || dossier.resolved_at).toLocaleString()}
             </p>
           )}
         </div>
@@ -167,6 +169,7 @@ export default function DisputeDetails({ dossier, inspectionHistoryOverride = nu
       {(dossier.ownerExplanation ||
         dossier.owner_explanation ||
         dossier.investigationFindings ||
+        dossier.investigation_findings ||
         dossier.adminNotes ||
         dossier.admin_notes) && (
         <div className="bg-white rounded-3xl border border-[#e2e8f0] p-5 space-y-3">
@@ -179,13 +182,13 @@ export default function DisputeDetails({ dossier, inspectionHistoryOverride = nu
               <p className="mt-0.5">{dossier.ownerExplanation || dossier.owner_explanation}</p>
             </div>
           )}
-          {dossier.investigationFindings && (
+          {(dossier.investigationFindings || dossier.investigation_findings) && (
             <div className="p-3 rounded-2xl bg-slate-50 border border-[#e2e8f0]">
               <span className="text-[10px] font-bold uppercase text-[#64748b] block">
                 Area Admin Findings
               </span>
               <p className="mt-0.5 text-[#1e293b] whitespace-pre-wrap">
-                {dossier.investigationFindings}
+                {dossier.investigationFindings || dossier.investigation_findings}
               </p>
             </div>
           )}

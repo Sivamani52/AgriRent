@@ -44,6 +44,8 @@ const getAuthorizedBooking = async (bookingId, user) => {
             b.status AS booking_status,
             b.total_amount,
             b.advance_amount,
+            b.handover_completed_at,
+            b.return_completed_at,
             e.name AS equipment_name,
             e.status AS equipment_status,
             e.owner_id,
@@ -991,7 +993,7 @@ export const confirmFinalInspection = async (req, res) => {
                     const [otherBooked] = await connection.query(
                         `SELECT id FROM bookings
                          WHERE equipment_id = ?
-                         AND status IN ('ACCEPTED', 'CONFIRMED')
+                         AND status = 'CONFIRMED'
                          AND id != ?`,
                         [booking.equipment_id, bookingId]
                     );

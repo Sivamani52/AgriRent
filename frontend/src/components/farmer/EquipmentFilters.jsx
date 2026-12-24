@@ -1,4 +1,4 @@
-import { Search, RotateCcw, Tag, MapPin, IndianRupee } from 'lucide-react'
+import { Search, RotateCcw, Tag, MapPin, IndianRupee, ArrowUpDown } from 'lucide-react'
 
 export default function EquipmentFilters({
   categories = [],
@@ -18,7 +18,8 @@ export default function EquipmentFilters({
     filters.name ||
       filters.category_id ||
       filters.district ||
-      filters.max_price_per_day
+      filters.max_price_per_day ||
+      filters.sort_by
   )
 
   return (
@@ -49,7 +50,7 @@ export default function EquipmentFilters({
       </div>
 
       {/* Filter Options Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-100">
         {/* 1. Category Filter */}
         <div>
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1 flex items-center">
@@ -107,6 +108,24 @@ export default function EquipmentFilters({
             <option value="4000">Up to ₹4,000 / day</option>
             <option value="6000">Up to ₹6,000 / day</option>
             <option value="10000">Up to ₹10,000 / day</option>
+          </select>
+        </div>
+
+        {/* 4. Sort By */}
+        <div>
+          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1 flex items-center">
+            <ArrowUpDown className="w-3 h-3 mr-1 text-emerald-600" />
+            <span>Sort Results</span>
+          </label>
+          <select
+            value={filters.sort_by || ''}
+            onChange={(e) => handleChange('sort_by', e.target.value)}
+            className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl bg-white text-slate-800 focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+          >
+            <option value="">Default Order</option>
+            <option value="price_asc">Daily Rate: Low to High</option>
+            <option value="price_desc">Daily Rate: High to Low</option>
+            <option value="name_asc">Name: A to Z</option>
           </select>
         </div>
       </div>

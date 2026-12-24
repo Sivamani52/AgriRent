@@ -1,15 +1,19 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo } from 'react'
 import {
   Tractor,
-  Loader2,
   AlertCircle,
   RotateCcw,
   Sparkles,
+  ChevronLeft,
+  ChevronRight,
 } from 'lucide-react'
 import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
 import EquipmentCard from '../../components/farmer/EquipmentCard'
 import EquipmentFilters from '../../components/farmer/EquipmentFilters'
+import { CardGridSkeleton } from '../../components/common/Skeleton'
+
+const ITEMS_PER_PAGE = 12
 
 export default function FindEquipment() {
   const [equipmentList, setEquipmentList] = useState([])
@@ -23,7 +27,9 @@ export default function FindEquipment() {
     category_id: '',
     district: '',
     max_price_per_day: '',
+    sort_by: '',
   })
+  const [currentPage, setCurrentPage] = useState(1)
 
   // Load auxiliary filter data (categories and districts)
   useEffect(() => {
@@ -115,8 +121,34 @@ export default function FindEquipment() {
       category_id: '',
       district: '',
       max_price_per_day: '',
+      sort_by: '',
     })
+    setCurrentPage(1)
   }
+
+  const handleFilterChange = (newFilters) => {
+    setFilters(newFilters)
+    setCurrentPage(1)
+  }
+
+  const sortedEquipment = useMemo(() => {
+    const items = [...equipmentList]
+    if (filters.sort_by === 'price_asc') {
+      items.sort((a, b) => Number(a.price_per_day || 0) - Number(b.price_per_day || 0))
+    } else if (filters.sort_by === 'price_desc') {
+      items.sort((a, b) => Number(b.price_per_day || 0) - Number(a.price_per_day || 0))
+    } else if (filters.sort_by === 'name_asc') {
+      items.sort((a, b) => String(a.name || '').localeCompare(String(b.name || '')))
+    }
+    return items
+  }, [equipmentList, filters.sort_by])
+
+  const totalPages = Math.max(1, Math.ceil(sortedEquipment.length / ITEMS_PER_PAGE))
+  const safePage = Math.min(currentPage, totalPages)
+  const paginatedEquipment = useMemo(() => {
+    const start = (safePage - 1) * ITEMS_PER_PAGE
+    return sortedEquipment.slice(start, start + ITEMS_PER_PAGE)
+  }, [sortedEquipment, safePage])
 
   return (
     <div className="space-y-6">
@@ -138,7 +170,8 @@ export default function FindEquipment() {
         </div>
 
         <div className="text-xs text-slate-500 font-medium">
-          Showing <strong className="text-slate-900">{equipmentList.length}</strong> available items
+          Showing <strong className="text-slate-900">{paginatedEquipment.length}</strong> of{' '}
+          <strong className="text-slate-900">{sortedEquipment.length}</strong> available items
         </div>
       </div>
 
@@ -147,7 +180,7 @@ export default function FindEquipment() {
         categories={categories}
         districts={districts}
         filters={filters}
-        onChange={(newFilters) => setFilters(newFilters)}
+        onChange={handleFilterChange}
         onReset={handleResetFilters}
       />
 
@@ -171,15 +204,43 @@ export default function FindEquipment() {
 
       {/* Equipment Cards Grid */}
       {isLoading ? (
-        <div className="py-20 flex flex-col items-center justify-center text-slate-400">
-          <Loader2 className="w-10 h-10 animate-spin text-emerald-600 mb-3" />
-          <p className="text-sm font-semibold text-slate-600">Loading verified equipment...</p>
-        </div>
-      ) : equipmentList.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
-          {equipmentList.map((item) => (
-            <EquipmentCard key={item.id} equipment={item} />
-          ))}
+        <CardGridSkeleton count={8} />
+      ) : paginatedEquipment.length > 0 ? (
+        <div className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-5">
+            {paginatedEquipment.map((item) => (
+              <EquipmentCard key={item.id} equipment={item} />
+            ))}
+          </div>
+
+          {totalPages > 1 && (
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-3 text-xs text-slate-600">
+              <span>
+                Page <strong className="text-slate-900">{safePage}</strong> of{' '}
+                <strong className="text-slate-900">{totalPages}</strong>
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  disabled={safePage <= 1}
+                  onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <ChevronLeft className="w-3.5 h-3.5" />
+                  Previous
+                </button>
+                <button
+                  type="button"
+                  disabled={safePage >= totalPages}
+                  onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  Next
+                  <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         /* Empty State */

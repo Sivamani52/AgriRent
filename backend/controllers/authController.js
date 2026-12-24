@@ -263,6 +263,27 @@ export const sendOTP = async (req, res) => {
             [normalizedTarget, normalizedTarget]
         );
 
+        if (users.length > 0) {
+            if (users[0].status === "ACTIVE") {
+                return res.status(400).json({
+                    success: false,
+                    message: "This account is already verified and active. Please log in with your password."
+                });
+            }
+            if (users[0].status === "BLOCKED") {
+                return res.status(403).json({
+                    success: false,
+                    message: "Account has been permanently blocked."
+                });
+            }
+            if (users[0].status === "SUSPENDED") {
+                return res.status(403).json({
+                    success: false,
+                    message: "Account is currently suspended."
+                });
+            }
+        }
+
         const targetEmail = users.length > 0 ? users[0].email : (isEmail ? normalizedTarget : null);
         const targetPhone = users.length > 0 ? users[0].phone : (isPhone ? normalizedTarget : null);
         const targetName = users.length > 0 ? users[0].full_name : "AgriRent User";
@@ -380,33 +401,41 @@ export const verifyOTP = async (req, res) => {
             [otpRecord.id]
         );
 
-        // 5. Activate user if currently PENDING
-        await pool.query(
-            "UPDATE users SET status = 'ACTIVE' WHERE (phone = ? OR email = ?) AND status = 'PENDING'",
-            [target, target]
-        );
-
-        // 6. Fetch user profile
-        const [users] = await pool.query(
+        // 5. Fetch user profile BEFORE activation so only PENDING accounts receive a session token
+        const [existingUsers] = await pool.query(
             "SELECT id, full_name, phone, email, role, status FROM users WHERE phone = ? OR email = ?",
             [target, target]
         );
 
-        if (users.length === 0) {
+        if (existingUsers.length === 0) {
             return res.status(200).json({
                 success: true,
                 message: "OTP verified successfully"
             });
         }
 
-        const user = users[0];
+        const user = existingUsers[0];
 
-        if (user.status !== "ACTIVE") {
+        if (user.status === "ACTIVE") {
+            return res.status(400).json({
+                success: false,
+                message: "Account is already verified and active. Please log in with your password."
+            });
+        }
+
+        if (user.status !== "PENDING") {
             return res.status(403).json({
                 success: false,
                 message: `User account is ${user.status.toLowerCase()} and cannot be signed in`
             });
         }
+
+        // 6. Activate PENDING user
+        await pool.query(
+            "UPDATE users SET status = 'ACTIVE' WHERE id = ? AND status = 'PENDING'",
+            [user.id]
+        );
+        user.status = "ACTIVE";
 
         // 7. Dispatch registration confirmation email (non-blocking)
         if (user.email) {
@@ -783,7 +812,8 @@ export const changePassword = async (req, res) => {
         await pool.query(
             `UPDATE users
              SET password_hash = ?,
-                 password_changed_at = NOW(3)
+                 password_changed_at = CAST(DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s') AS DATETIME),
+                 token_invalidated_before = NOW(3)
              WHERE id = ?`,
             [newHash, user.id]
         );
@@ -1127,11 +1157,12 @@ export const resetPassword = async (req, res) => {
         // 3. Hash new password
         const passwordHash = await bcrypt.hash(new_password, 10);
 
-        // 4. Update user password and set password_changed_at
+        // 4. Update user password and invalidate prior tokens with exact millisecond precision
         await connection.query(
             `UPDATE users
              SET password_hash = ?,
-                 password_changed_at = NOW(3)
+                 password_changed_at = CAST(DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s') AS DATETIME),
+                 token_invalidated_before = NOW(3)
              WHERE id = ?`,
             [passwordHash, user.id]
         );

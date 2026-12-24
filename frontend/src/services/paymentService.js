@@ -102,15 +102,36 @@ export const paymentService = {
    * combined with GET /api/payments/refunds and dispute records.
    */
   async getAdminPaymentsSnapshot(role) {
-    const [bookingsRes, refundsRes, disputesRes] = await Promise.all([
-      api.get('/bookings', { params: { limit: 100 } }).catch(() => ({ data: { data: [] } })),
-      api.get('/payments/refunds', { params: { limit: 100 } }).catch(() => ({ data: { data: [] } })),
-      api
-        .get(role === 'SUPER_ADMIN' ? '/admin/super/disputes' : '/admin/refund-disputes')
-        .catch(() => ({ data: { data: [] } })),
-    ])
+    const [bookingsRes, confirmedRes, inProgressRes, disputedRes, refundsRes, disputesRes] =
+      await Promise.all([
+        api.get('/bookings', { params: { limit: 100 } }).catch(() => ({ data: { data: [] } })),
+        api
+          .get('/bookings', { params: { status: 'CONFIRMED', limit: 100 } })
+          .catch(() => ({ data: { data: [] } })),
+        api
+          .get('/bookings', { params: { status: 'IN_PROGRESS', limit: 100 } })
+          .catch(() => ({ data: { data: [] } })),
+        api
+          .get('/bookings', { params: { status: 'DISPUTED', limit: 100 } })
+          .catch(() => ({ data: { data: [] } })),
+        api.get('/payments/refunds', { params: { limit: 100 } }).catch(() => ({ data: { data: [] } })),
+        api
+          .get(role === 'SUPER_ADMIN' ? '/admin/super/disputes' : '/admin/refund-disputes')
+          .catch(() => ({ data: { data: [] } })),
+      ])
 
-    const bookingsList = Array.isArray(bookingsRes?.data?.data) ? bookingsRes.data.data : []
+    const bookingById = new Map()
+    ;[
+      ...(Array.isArray(bookingsRes?.data?.data) ? bookingsRes.data.data : []),
+      ...(Array.isArray(confirmedRes?.data?.data) ? confirmedRes.data.data : []),
+      ...(Array.isArray(inProgressRes?.data?.data) ? inProgressRes.data.data : []),
+      ...(Array.isArray(disputedRes?.data?.data) ? disputedRes.data.data : []),
+    ].forEach((b) => {
+      if (b?.booking_id && !bookingById.has(b.booking_id)) {
+        bookingById.set(b.booking_id, b)
+      }
+    })
+    const bookingsList = Array.from(bookingById.values())
     const refundsList = Array.isArray(refundsRes?.data?.data) ? refundsRes.data.data : []
     const disputesList = Array.isArray(disputesRes?.data?.data) ? disputesRes.data.data : []
 

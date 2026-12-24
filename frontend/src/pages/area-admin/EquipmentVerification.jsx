@@ -286,24 +286,37 @@ export default function EquipmentVerification() {
 
                   {itemDetails?.media && itemDetails.media.length > 0 ? (
                     <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
-                      {itemDetails.media.map((m) => (
-                        <a
-                          key={m.id}
-                          href={m.file_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="group relative rounded-2xl overflow-hidden border border-[#e2e8f0] bg-slate-100 block aspect-video hover:opacity-90"
-                        >
-                          <img
-                            src={m.file_url}
-                            alt="Equipment photo"
-                            className="w-full h-full object-cover"
-                          />
-                          <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
-                            View Full Photo
+                      {itemDetails.media.map((m) =>
+                        m.media_type === 'VIDEO' ? (
+                          <div
+                            key={m.id}
+                            className="relative rounded-2xl overflow-hidden border border-[#e2e8f0] bg-black aspect-video"
+                          >
+                            <video
+                              src={m.file_url}
+                              controls
+                              className="w-full h-full object-contain"
+                            />
                           </div>
-                        </a>
-                      ))}
+                        ) : (
+                          <a
+                            key={m.id}
+                            href={m.file_url}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="group relative rounded-2xl overflow-hidden border border-[#e2e8f0] bg-slate-100 block aspect-video hover:opacity-90"
+                          >
+                            <img
+                              src={m.file_url}
+                              alt="Equipment photo"
+                              className="w-full h-full object-cover"
+                            />
+                            <div className="absolute inset-0 bg-slate-900/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white text-[10px] font-bold">
+                              View Full Photo
+                            </div>
+                          </a>
+                        )
+                      )}
                     </div>
                   ) : (
                     <div className="p-6 bg-slate-50 rounded-2xl border border-[#e2e8f0] text-center text-[#64748b]">

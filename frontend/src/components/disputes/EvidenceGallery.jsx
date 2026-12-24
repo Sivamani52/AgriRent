@@ -30,7 +30,8 @@ export default function EvidenceGallery({
 
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
         {evidenceFiles.map((ev) => {
-          const isImage = ev.evidence_type === 'IMAGE' || /\.(png|jpe?g|webp)$/i.test(ev.file_url || '')
+          const isVideo = /\.(mp4|webm|mov)$/i.test(ev.file_url || '') || String(ev.file_url || '').includes('/video/upload/')
+          const isImage = !isVideo && (ev.evidence_type === 'IMAGE' || /\.(png|jpe?g|webp)$/i.test(ev.file_url || ''))
           return (
             <div
               key={ev.id}
@@ -44,6 +45,12 @@ export default function EvidenceGallery({
                     className="w-full h-full object-cover hover:scale-105 transition-transform duration-200"
                   />
                 </a>
+              )}
+
+              {isVideo && ev.file_url && (
+                <div className="aspect-video bg-slate-900 overflow-hidden">
+                  <video src={ev.file_url} controls className="w-full h-full object-contain" />
+                </div>
               )}
 
               <div className="p-3 space-y-1.5">

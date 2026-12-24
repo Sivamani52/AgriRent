@@ -33,36 +33,18 @@ function Table({
 
           <tbody className="divide-y divide-[#e2e8f0]">
             {isLoading ? (
-              <tr>
-                <td
-                  colSpan={columns.length}
-                  className="px-4 sm:px-5 py-12 text-center text-sm text-[#64748b]"
-                >
-                  <div className="flex items-center justify-center gap-2">
-                    <svg
-                      className="animate-spin h-5 w-5 text-[#166534]"
-                      xmlns="http://www.w3.org/2000/svg"
-                      fill="none"
-                      viewBox="0 0 24 24"
+              Array.from({ length: 5 }).map((_, rowIdx) => (
+                <tr key={`skeleton-${rowIdx}`} className="animate-pulse">
+                  {columns.map((col, colIdx) => (
+                    <td
+                      key={col.key || colIdx}
+                      className="px-4 sm:px-5 py-3.5 sm:py-4 whitespace-nowrap"
                     >
-                      <circle
-                        className="opacity-25"
-                        cx="12"
-                        cy="12"
-                        r="10"
-                        stroke="currentColor"
-                        strokeWidth="4"
-                      />
-                      <path
-                        className="opacity-75"
-                        fill="currentColor"
-                        d="M4 12a8 8 0 018-8v8H4z"
-                      />
-                    </svg>
-                    <span>Loading data...</span>
-                  </div>
-                </td>
-              </tr>
+                      <div className="h-4 bg-slate-200/80 rounded-md w-full max-w-[140px]" />
+                    </td>
+                  ))}
+                </tr>
+              ))
             ) : data.length === 0 ? (
               <tr>
                 <td

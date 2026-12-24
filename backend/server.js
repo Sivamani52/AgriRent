@@ -29,6 +29,7 @@ import {
 
 const app = express();
 
+app.set("trust proxy", 1);
 app.disable("x-powered-by");
 app.use(securityHeaders);
 app.use(createCorsMiddleware());
@@ -179,8 +180,10 @@ const runTimeoutChecks = async () => {
     }
 };
 
+let schedulerInterval = null;
+
 if (process.env.DISABLE_SCHEDULER !== "true") {
-    const schedulerInterval = setInterval(runTimeoutChecks, 60 * 1000);
+    schedulerInterval = setInterval(runTimeoutChecks, 60 * 1000);
     if (typeof schedulerInterval.unref === "function") {
         schedulerInterval.unref();
     }
@@ -190,5 +193,30 @@ if (process.env.DISABLE_SCHEDULER !== "true") {
 const server = app.listen(PORT, () => {
     console.log(`Server running on port ${PORT}`);
 });
+
+let isShuttingDown = false;
+const gracefulShutdown = async (signal) => {
+    if (isShuttingDown) {
+        return;
+    }
+    isShuttingDown = true;
+    console.log(`${signal} received. Closing AgriRent server...`);
+    if (schedulerInterval) {
+        clearInterval(schedulerInterval);
+        schedulerInterval = null;
+    }
+    server.close(async () => {
+        try {
+            await db.end();
+        } catch (err) {
+            console.error("Database pool close error:", err.message || err);
+        }
+        process.exit(0);
+    });
+    setTimeout(() => process.exit(1), 10000).unref();
+};
+
+process.on("SIGTERM", () => gracefulShutdown("SIGTERM"));
+process.on("SIGINT", () => gracefulShutdown("SIGINT"));
 
 export { app, server };

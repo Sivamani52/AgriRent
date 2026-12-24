@@ -1,86 +1,99 @@
+import { lazy, Suspense } from 'react'
 import { Routes, Route, Navigate } from 'react-router-dom'
+import LoadingSpinner from '../components/common/LoadingSpinner'
 import PublicLayout from '../layouts/PublicLayout'
 import AuthLayout from '../layouts/AuthLayout'
-import FarmerLayout from '../layouts/FarmerLayout'
-import OwnerLayout from '../layouts/OwnerLayout'
-import AreaAdminLayout from '../layouts/AreaAdminLayout'
-import SuperAdminLayout from '../layouts/SuperAdminLayout'
 import ProtectedRoute from './ProtectedRoute'
 import PublicOnlyRoute from './PublicOnlyRoute'
-
-// Public Pages
 import Home from '../pages/public/Home'
-import Help from '../pages/public/Help'
 import AccessDenied from '../pages/public/AccessDenied'
-import NotFound from '../pages/public/NotFound'
 
-// Authentication Pages
-import Login from '../pages/auth/Login'
-import Register from '../pages/auth/Register'
-import VerifyOTP from '../pages/auth/VerifyOTP'
-import ForgotPassword from '../pages/auth/ForgotPassword'
-import ResetPassword from '../pages/auth/ResetPassword'
+// Lazy-loaded Portal Layouts
+const FarmerLayout = lazy(() => import('../layouts/FarmerLayout'))
+const OwnerLayout = lazy(() => import('../layouts/OwnerLayout'))
+const AreaAdminLayout = lazy(() => import('../layouts/AreaAdminLayout'))
+const SuperAdminLayout = lazy(() => import('../layouts/SuperAdminLayout'))
 
-// Farmer Portal (Level 5)
-import FarmerDashboard from '../pages/farmer/FarmerDashboard'
-import FindEquipment from '../pages/farmer/FindEquipment'
-import EquipmentDetails from '../pages/farmer/EquipmentDetails'
-import FarmerBookings from '../pages/farmer/FarmerBookings'
+// Lazy-loaded Public Pages
+const Help = lazy(() => import('../pages/public/Help'))
+const NotFound = lazy(() => import('../pages/public/NotFound'))
 
-// Equipment Owner Portal (Level 6)
-import OwnerDashboard from '../pages/owner/OwnerDashboard'
-import MyEquipment from '../pages/owner/MyEquipment'
-import AddEquipment from '../pages/owner/AddEquipment'
-import EditEquipment from '../pages/owner/EditEquipment'
-import OwnerBookings from '../pages/owner/OwnerBookings'
+// Lazy-loaded Authentication Pages
+const Login = lazy(() => import('../pages/auth/Login'))
+const Register = lazy(() => import('../pages/auth/Register'))
+const VerifyOTP = lazy(() => import('../pages/auth/VerifyOTP'))
+const ForgotPassword = lazy(() => import('../pages/auth/ForgotPassword'))
+const ResetPassword = lazy(() => import('../pages/auth/ResetPassword'))
 
-// Area Administrator Portal (Level 7)
-import AreaAdminDashboard from '../pages/area-admin/AreaAdminDashboard'
-import FarmerManagement from '../pages/area-admin/FarmerManagement'
-import OwnerManagement from '../pages/area-admin/OwnerManagement'
-import EquipmentVerification from '../pages/area-admin/EquipmentVerification'
-import AssistedBookings from '../pages/area-admin/AssistedBookings'
-import BookingMonitoring from '../pages/area-admin/BookingMonitoring'
-import ComplaintsManagement from '../pages/area-admin/ComplaintsManagement'
-import DisputeInvestigation from '../pages/area-admin/DisputeInvestigation'
-import EscalationsManagement from '../pages/area-admin/EscalationsManagement'
+// Lazy-loaded Farmer Portal (Level 5)
+const FarmerDashboard = lazy(() => import('../pages/farmer/FarmerDashboard'))
+const FindEquipment = lazy(() => import('../pages/farmer/FindEquipment'))
+const EquipmentDetails = lazy(() => import('../pages/farmer/EquipmentDetails'))
+const FarmerBookings = lazy(() => import('../pages/farmer/FarmerBookings'))
 
-// Super Admin Portal (Level 8)
-import SuperAdminDashboard from '../pages/super-admin/SuperAdminDashboard'
-import UserManagement from '../pages/super-admin/UserManagement'
-import AreaAdminManagement from '../pages/super-admin/AreaAdminManagement'
-import SuperEquipmentManagement from '../pages/super-admin/EquipmentManagement'
-import SuperEquipmentVerification from '../pages/super-admin/EquipmentVerification'
-import BookingManagement from '../pages/super-admin/BookingManagement'
-import ComplaintManagement from '../pages/super-admin/ComplaintManagement'
-import EscalationManagement from '../pages/super-admin/EscalationManagement'
-import PlatformActivity from '../pages/super-admin/PlatformActivity'
+// Lazy-loaded Equipment Owner Portal (Level 6)
+const OwnerDashboard = lazy(() => import('../pages/owner/OwnerDashboard'))
+const MyEquipment = lazy(() => import('../pages/owner/MyEquipment'))
+const AddEquipment = lazy(() => import('../pages/owner/AddEquipment'))
+const EditEquipment = lazy(() => import('../pages/owner/EditEquipment'))
+const OwnerBookings = lazy(() => import('../pages/owner/OwnerBookings'))
 
-// Payment & Refund System (Level 9)
-import FarmerPayments from '../pages/payments/FarmerPayments'
-import FarmerRefunds from '../pages/payments/FarmerRefunds'
-import OwnerPayments from '../pages/payments/OwnerPayments'
-import OwnerRefunds from '../pages/payments/OwnerRefunds'
-import AreaAdminPayments from '../pages/payments/AreaAdminPayments'
-import SuperAdminPayments from '../pages/payments/SuperAdminPayments'
+// Lazy-loaded Area Administrator Portal (Level 7)
+const AreaAdminDashboard = lazy(() => import('../pages/area-admin/AreaAdminDashboard'))
+const FarmerManagement = lazy(() => import('../pages/area-admin/FarmerManagement'))
+const OwnerManagement = lazy(() => import('../pages/area-admin/OwnerManagement'))
+const EquipmentVerification = lazy(() => import('../pages/area-admin/EquipmentVerification'))
+const AssistedBookings = lazy(() => import('../pages/area-admin/AssistedBookings'))
+const BookingMonitoring = lazy(() => import('../pages/area-admin/BookingMonitoring'))
+const ComplaintsManagement = lazy(() => import('../pages/area-admin/ComplaintsManagement'))
+const DisputeInvestigation = lazy(() => import('../pages/area-admin/DisputeInvestigation'))
+const EscalationsManagement = lazy(() => import('../pages/area-admin/EscalationsManagement'))
 
-// Rental Inspection & Handover System (Level 10)
-import RentalInspectionPage from '../pages/inspections/RentalInspectionPage'
+// Lazy-loaded Super Admin Portal (Level 8)
+const SuperAdminDashboard = lazy(() => import('../pages/super-admin/SuperAdminDashboard'))
+const UserManagement = lazy(() => import('../pages/super-admin/UserManagement'))
+const AreaAdminManagement = lazy(() => import('../pages/super-admin/AreaAdminManagement'))
+const SuperEquipmentManagement = lazy(() => import('../pages/super-admin/EquipmentManagement'))
+const SuperEquipmentVerification = lazy(() => import('../pages/super-admin/EquipmentVerification'))
+const BookingManagement = lazy(() => import('../pages/super-admin/BookingManagement'))
+const ComplaintManagement = lazy(() => import('../pages/super-admin/ComplaintManagement'))
+const EscalationManagement = lazy(() => import('../pages/super-admin/EscalationManagement'))
+const PlatformActivity = lazy(() => import('../pages/super-admin/PlatformActivity'))
 
-// Complaints & Dispute Management System (Level 11)
-import DisputesHubPage from '../pages/disputes/DisputesHubPage'
-import DisputeDetailsPage from '../pages/disputes/DisputeDetailsPage'
+// Lazy-loaded Payment & Refund System (Level 9)
+const FarmerPayments = lazy(() => import('../pages/payments/FarmerPayments'))
+const FarmerRefunds = lazy(() => import('../pages/payments/FarmerRefunds'))
+const OwnerPayments = lazy(() => import('../pages/payments/OwnerPayments'))
+const OwnerRefunds = lazy(() => import('../pages/payments/OwnerRefunds'))
+const AreaAdminPayments = lazy(() => import('../pages/payments/AreaAdminPayments'))
+const SuperAdminPayments = lazy(() => import('../pages/payments/SuperAdminPayments'))
 
-// Notifications & Activity Tracking (Level 12)
-import NotificationCenter from '../pages/notifications/NotificationCenter'
-import ActivityLogPage from '../pages/notifications/ActivityLogPage'
+// Lazy-loaded Rental Inspection & Handover System (Level 10)
+const RentalInspectionPage = lazy(() => import('../pages/inspections/RentalInspectionPage'))
 
-// User Profile & Location Management
-import Profile from '../pages/profile/Profile'
+// Lazy-loaded Complaints & Dispute Management System (Level 11)
+const DisputesHubPage = lazy(() => import('../pages/disputes/DisputesHubPage'))
+const DisputeDetailsPage = lazy(() => import('../pages/disputes/DisputeDetailsPage'))
+
+// Lazy-loaded Notifications & Activity Tracking (Level 12)
+const NotificationCenter = lazy(() => import('../pages/notifications/NotificationCenter'))
+const ActivityLogPage = lazy(() => import('../pages/notifications/ActivityLogPage'))
+
+// Lazy-loaded User Profile & Location Management
+const Profile = lazy(() => import('../pages/profile/Profile'))
+
+function RouteFallback() {
+  return (
+    <div className="min-h-[60vh] flex items-center justify-center p-8">
+      <LoadingSpinner size="lg" label="Loading page..." />
+    </div>
+  )
+}
 
 function AppRoutes() {
   return (
-    <Routes>
+    <Suspense fallback={<RouteFallback />}>
+      <Routes>
       {/* 1. Public Pages with Standard Header & Footer */}
       <Route element={<PublicLayout />}>
         <Route path="/" element={<Home />} />
@@ -199,7 +212,8 @@ function AppRoutes() {
       <Route element={<PublicLayout />}>
         <Route path="*" element={<NotFound />} />
       </Route>
-    </Routes>
+      </Routes>
+    </Suspense>
   )
 }
 

@@ -1,3 +1,4 @@
+import jwt from "jsonwebtoken";
 import pool from "../db.js";
 import cloudinary from "../config/cloudinary.js";
 import { sendEquipmentStatusEmail } from "../services/notificationService.js";
@@ -204,11 +205,34 @@ export const getEquipmentById = async (req, res) => {
             [eqId]
         );
 
+        // Optionally resolve caller role from Bearer JWT without blocking public access
+        let callerRole = null;
+        let callerUserId = null;
+        const authHeader = req.headers.authorization;
+        if (authHeader && authHeader.startsWith("Bearer ") && process.env.JWT_SECRET) {
+            try {
+                const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+                callerRole = decoded?.role || null;
+                callerUserId = decoded?.id || decoded?.userId || null;
+            } catch {
+                callerRole = null;
+            }
+        }
+
+        const record = { ...equipment[0] };
+        const isPrivilegedRole = callerRole === "SUPER_ADMIN" || callerRole === "AREA_ADMIN" || callerRole === "OWNER";
+        if (!callerUserId) {
+            delete record.owner_phone;
+            delete record.owner_email;
+        } else if (!isPrivilegedRole) {
+            delete record.owner_email;
+        }
+
         return res.status(200).json({
             success: true,
             message: "Equipment details fetched successfully",
             data: {
-                ...equipment[0],
+                ...record,
                 media
             }
         });
@@ -290,7 +314,7 @@ export const updateEquipmentVerification = async (req, res) => {
         }
 
         const [equipment] = await pool.query(
-            `SELECT e.id, e.name, e.location_id, ou.email AS owner_email, ou.full_name AS owner_name
+            `SELECT e.id, e.name, e.status, e.location_id, ou.email AS owner_email, ou.full_name AS owner_name
              FROM equipment e
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
@@ -325,8 +349,14 @@ export const updateEquipmentVerification = async (req, res) => {
 
         const verifiedBy = user.id;
 
-        // If verified, set status to AVAILABLE; if rejected, keep UNDER_INSPECTION
-        const newStatus = verification_status === "VERIFIED" ? "AVAILABLE" : "UNDER_INSPECTION";
+        // If verified, set status to AVAILABLE (unless currently booked/in-use/damaged);
+        // if rejected, set UNDER_INSPECTION unless currently booked/in-use/damaged
+        const protectedOperationalStatuses = ["BOOKED", "IN_USE", "DAMAGED"];
+        const newStatus = protectedOperationalStatuses.includes(eq.status)
+            ? eq.status
+            : verification_status === "VERIFIED"
+            ? "AVAILABLE"
+            : "UNDER_INSPECTION";
 
         await pool.query(
             `UPDATE equipment
@@ -715,11 +745,19 @@ export const deleteEquipment = async (req, res) => {
     try {
         const { equipmentId } = req.params;
 
+        const eqId = parsePositiveInt(equipmentId);
+        if (!eqId) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid equipment ID"
+            });
+        }
+
         const [equipment] = await pool.query(
             `SELECT id, owner_id
              FROM equipment
              WHERE id = ?`,
-            [equipmentId]
+            [eqId]
         );
 
         if (equipment.length === 0) {
@@ -768,6 +806,19 @@ export const deleteEquipment = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: "Cannot delete equipment associated with an active unresolved dispute"
+            });
+        }
+
+        // Prevent deletion if historical bookings exist (FK integrity)
+        const [historicalBookings] = await pool.query(
+            `SELECT id FROM bookings WHERE equipment_id = ? LIMIT 1`,
+            [equipmentId]
+        );
+
+        if (historicalBookings.length > 0) {
+            return res.status(409).json({
+                success: false,
+                message: "Cannot delete equipment with existing booking history. Please mark it as MAINTENANCE instead."
             });
         }
 

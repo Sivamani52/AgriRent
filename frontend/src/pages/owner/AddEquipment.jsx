@@ -206,6 +206,7 @@ export default function AddEquipment() {
         const newEquipmentId = res.data.equipmentId
 
         // Upload media files if any were selected
+        let failedUploads = 0
         if (selectedFiles.length > 0) {
           setUploadStatus(`Uploading ${selectedFiles.length} media files to Cloudinary...`)
           for (let i = 0; i < selectedFiles.length; i++) {
@@ -213,12 +214,19 @@ export default function AddEquipment() {
               setUploadStatus(`Uploading media ${i + 1} of ${selectedFiles.length}...`)
               await equipmentService.uploadEquipmentMedia(newEquipmentId, selectedFiles[i])
             } catch (mediaErr) {
+              failedUploads += 1
               console.warn('Media upload warning:', mediaErr)
             }
           }
         }
 
-        toast.success('Equipment listed successfully! Sent for admin verification.')
+        if (failedUploads > 0) {
+          toast.error(
+            `Equipment listed, but ${failedUploads} of ${selectedFiles.length} media file(s) failed to upload. You can retry from My Equipment.`
+          )
+        } else {
+          toast.success('Equipment listed successfully! Sent for admin verification.')
+        }
         navigate('/owner/equipment')
       } else {
         toast.error(res?.message || 'Failed to list equipment')

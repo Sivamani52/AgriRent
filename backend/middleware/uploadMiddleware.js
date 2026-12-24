@@ -18,11 +18,18 @@ const documentMimeTypes = [
     "application/pdf"
 ];
 
+const createValidationError = (message) => {
+    const err = new Error(message);
+    err.statusCode = 400;
+    err.expose = true;
+    return err;
+};
+
 const mediaFileFilter = (req, file, cb) => {
     if (mediaMimeTypes.includes(file.mimetype)) {
         cb(null, true);
     } else {
-        cb(new Error("Only JPG, JPEG, PNG, WEBP, MP4, and WEBM media files are allowed"), false);
+        cb(createValidationError("Only JPG, JPEG, PNG, WEBP, MP4, and WEBM media files are allowed"), false);
     }
 };
 
@@ -30,7 +37,7 @@ const documentFileFilter = (req, file, cb) => {
     if (documentMimeTypes.includes(file.mimetype)) {
         cb(null, true);
     } else {
-        cb(new Error("Only JPG, JPEG, PNG, WEBP, MP4, WEBM, and PDF files are allowed"), false);
+        cb(createValidationError("Only JPG, JPEG, PNG, WEBP, MP4, WEBM, and PDF files are allowed"), false);
     }
 };
 

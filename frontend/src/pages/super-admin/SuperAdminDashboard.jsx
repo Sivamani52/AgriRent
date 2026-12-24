@@ -18,8 +18,8 @@ import {
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
 import superAdminService from '../../services/superAdminService'
-import LoadingSpinner from '../../components/common/LoadingSpinner'
 import Badge from '../../components/common/Badge'
+import { DashboardSkeleton } from '../../components/common/Skeleton'
 
 export default function SuperAdminDashboard() {
   const { user } = useAuth()
@@ -184,11 +184,7 @@ export default function SuperAdminDashboard() {
   )
 
   if (loading) {
-    return (
-      <div className="min-h-[60vh] flex flex-col items-center justify-center p-8">
-        <LoadingSpinner size="lg" label="Loading platform governance metrics..." />
-      </div>
-    )
+    return <DashboardSkeleton cards={12} />
   }
 
   if (error) {

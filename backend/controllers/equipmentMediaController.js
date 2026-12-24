@@ -133,10 +133,10 @@ export const uploadEquipmentMedia = async (req, res) => {
 
     } catch (error) {
         console.error("Upload equipment media error:", error.message || error);
-
-        return res.status(500).json({
+        const statusCode = error?.http_code === 400 ? 400 : (error?.statusCode || 500);
+        return res.status(statusCode).json({
             success: false,
-            message: "Failed to upload media"
+            message: statusCode === 400 ? (error.message || "Invalid media file") : "Failed to upload media"
         });
     }
 };

@@ -147,13 +147,13 @@ export default function AssistedBookings() {
     const start = new Date(startDate)
     const end = new Date(endDate)
 
-    if (end < start) {
+    if (end <= start) {
       return { rentalDays: 0, totalAmount: 0, advanceAmount: 0, error: 'End date must be after start date' }
     }
 
-    const diffTime = Math.abs(end.getTime() - start.getTime())
-    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1
-    const total = diffDays * Number(selectedEquipment.price_per_day || 0)
+    const diffTime = end.getTime() - start.getTime()
+    const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24))
+    const total = Number((diffDays * Number(selectedEquipment.price_per_day || 0)).toFixed(2))
     const advance = Number((total * 0.2).toFixed(2))
 
     return { rentalDays: diffDays, totalAmount: total, advanceAmount: advance }
