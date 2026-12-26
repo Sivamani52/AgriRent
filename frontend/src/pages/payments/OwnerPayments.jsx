@@ -259,7 +259,58 @@ export default function OwnerPayments() {
         </div>
       ) : (
         <div className="bg-white rounded-3xl border border-[#e2e8f0] shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-[#e2e8f0]">
+            {filteredPayments.map((p) => (
+              <div key={`om-${p.payment_id}`} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-[#1e293b]">
+                    Payment #{p.payment_id} &bull; #BK-{p.booking_id}
+                  </span>
+                  <PaymentStatusBadge status={p.payment_status} />
+                </div>
+                <p className="font-bold text-[#1e293b]">{p.equipment_name}</p>
+                <p className="text-[#64748b]">{p.farmer_name} ({p.farmer_phone})</p>
+                <div className="flex items-center justify-between bg-slate-50 p-2.5 rounded-xl border border-slate-200">
+                  <span className="font-mono text-[11px] text-[#166534] font-bold truncate max-w-[170px]">
+                    {p.payment_method}: {p.transaction_id}
+                  </span>
+                  <span className="font-black text-sm text-[#166534]">
+                    ₹{Number(p.amount || 0).toLocaleString('en-IN')}
+                  </span>
+                </div>
+                {p.payment_status === 'PAYMENT_PENDING' && (
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionTarget(p)
+                        setActionMode('VERIFY')
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2.5 rounded-xl bg-[#166534] text-white font-bold hover:bg-[#14532d]"
+                    >
+                      <Check className="w-4 h-4" />
+                      <span>Verify</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActionTarget(p)
+                        setActionMode('REJECT')
+                        setRejectReason('')
+                      }}
+                      className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold hover:bg-red-100"
+                    >
+                      <X className="w-4 h-4" />
+                      <span>Reject</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-[#e2e8f0] bg-slate-50/70 text-[#64748b] font-bold">

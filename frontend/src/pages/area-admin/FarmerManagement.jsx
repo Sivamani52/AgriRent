@@ -168,7 +168,47 @@ export default function FarmerManagement() {
         </div>
       ) : (
         <div className="bg-white rounded-3xl border border-[#e2e8f0] shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-[#f1f5f9]">
+            {farmers.map((f) => (
+              <div key={`mf-${f.farmer_id}`} className="p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-emerald-100 text-[#166534] flex items-center justify-center font-bold text-xs shrink-0">
+                      {f.full_name?.charAt(0) || 'F'}
+                    </div>
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#1e293b] truncate">{f.full_name}</p>
+                      <span className="text-[10px] text-[#64748b] font-mono">#{f.farmer_id}</span>
+                    </div>
+                  </div>
+                  <Badge variant="success" size="sm">ACTIVE</Badge>
+                </div>
+                <p className="text-[#1e293b] font-medium">{f.phone}{f.email ? ` • ${f.email}` : ''}</p>
+                <p className="text-[#64748b]">
+                  {f.village ? `${f.village}, ` : ''}{f.mandal || f.district || 'Assigned Area'}
+                </p>
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenDetails(f)}
+                    className="flex-1 px-3 py-2 rounded-xl border border-[#e2e8f0] font-semibold text-[#1e293b]"
+                  >
+                    View Details
+                  </button>
+                  <Link
+                    to={`/area-admin/assisted-bookings?farmer_id=${f.farmer_id}`}
+                    className="flex-1 inline-flex items-center justify-center gap-1 px-3 py-2 rounded-xl bg-[#166534] text-white font-bold"
+                  >
+                    <PhoneCall className="w-3.5 h-3.5" />
+                    <span>Assist</span>
+                  </Link>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-[#e2e8f0] bg-slate-50/70 text-[#64748b] font-bold">

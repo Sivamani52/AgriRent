@@ -15,6 +15,7 @@ import useAuth from '../../hooks/useAuth'
 import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
 import EquipmentMediaModal from '../../components/owner/EquipmentMediaModal'
+import PickupLocationPicker from '../../components/owner/PickupLocationPicker'
 
 export default function EditEquipment() {
   const { equipmentId } = useParams()
@@ -37,6 +38,14 @@ export default function EditEquipment() {
     price_per_hour: '',
     location_id: '',
     description: '',
+    pickup_address: '',
+    pickup_village: '',
+    pickup_mandal: '',
+    pickup_district: '',
+    pickup_pin_code: '',
+    pickup_latitude: '',
+    pickup_longitude: '',
+    pickup_location_source: 'MANUAL',
   })
 
   const ownerId = user?.owner_id || user?.ownerId
@@ -73,6 +82,14 @@ export default function EditEquipment() {
               price_per_hour: eq.price_per_hour ? String(eq.price_per_hour) : '',
               location_id: eq.location_id ? String(eq.location_id) : '',
               description: eq.description || '',
+              pickup_address: eq.pickup_address || '',
+              pickup_village: eq.pickup_village || eq.village || '',
+              pickup_mandal: eq.pickup_mandal || eq.mandal || '',
+              pickup_district: eq.pickup_district || eq.district || '',
+              pickup_pin_code: eq.pickup_pin_code || eq.pin_code || '',
+              pickup_latitude: eq.pickup_latitude != null ? String(eq.pickup_latitude) : '',
+              pickup_longitude: eq.pickup_longitude != null ? String(eq.pickup_longitude) : '',
+              pickup_location_source: eq.pickup_location_source || 'MANUAL',
             })
           } else {
             toast.error('Equipment not found')
@@ -123,6 +140,26 @@ export default function EditEquipment() {
       }
     }
 
+    if (formData.pickup_address && formData.pickup_address.trim().length < 3) {
+      newErrors.pickup_address = 'Pickup address must be at least 3 characters'
+    }
+
+    if (formData.pickup_pin_code && !/^\d{6}$/.test(formData.pickup_pin_code.trim())) {
+      newErrors.pickup_pin_code = 'PIN code must be a 6-digit number'
+    }
+
+    const hasLat = String(formData.pickup_latitude || '').trim() !== ''
+    const hasLng = String(formData.pickup_longitude || '').trim() !== ''
+    if (hasLat !== hasLng) {
+      newErrors.pickup_coordinates = 'Both latitude and longitude must be provided together'
+    } else if (hasLat && hasLng) {
+      const lat = Number(formData.pickup_latitude)
+      const lng = Number(formData.pickup_longitude)
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        newErrors.pickup_coordinates = 'Enter valid latitude (-90..90) and longitude (-180..180)'
+      }
+    }
+
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -144,11 +181,21 @@ export default function EditEquipment() {
         price_per_day: Number(formData.price_per_day),
         price_per_hour: formData.price_per_hour ? Number(formData.price_per_hour) : null,
         description: formData.description.trim() || null,
+        pickup_address: formData.pickup_address.trim() || null,
+        pickup_village: formData.pickup_village.trim() || null,
+        pickup_mandal: formData.pickup_mandal.trim() || null,
+        pickup_district: formData.pickup_district.trim() || null,
+        pickup_pin_code: formData.pickup_pin_code.trim() || null,
+        pickup_latitude:
+          String(formData.pickup_latitude).trim() !== '' ? Number(formData.pickup_latitude) : null,
+        pickup_longitude:
+          String(formData.pickup_longitude).trim() !== '' ? Number(formData.pickup_longitude) : null,
+        pickup_location_source: formData.pickup_location_source || 'MANUAL',
       }
 
       const res = await equipmentService.updateEquipment(equipmentId, payload)
       if (res?.success) {
-        toast.success('Equipment details updated successfully')
+        toast.success(res.message || 'Equipment details updated successfully')
         navigate('/owner/equipment')
       } else {
         toast.error(res?.message || 'Failed to update equipment')
@@ -331,26 +378,34 @@ export default function EditEquipment() {
             </div>
           </div>
 
-          {/* 4. Location Area */}
-          <div className="space-y-1">
-            <label htmlFor="edit-location" className="block text-xs font-bold text-slate-800">
-              Operating Location <span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-              <select
-                id="edit-location"
-                value={formData.location_id}
-                onChange={(e) => setFormData({ ...formData, location_id: e.target.value })}
-                className="w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
-              >
-                {locations.map((loc) => (
-                  <option key={loc.id} value={loc.id}>
-                    {loc.village ? `${loc.village}, ` : ''}{loc.mandal ? `${loc.mandal}, ` : ''}{loc.district} ({loc.state})
-                  </option>
-                ))}
-              </select>
+          {/* 4. Location Area & Exact Pickup Location */}
+          <div className="space-y-4">
+            <div className="space-y-1">
+              <label htmlFor="edit-location" className="block text-xs font-bold text-slate-800">
+                Operating Location <span className="text-red-500">*</span>
+              </label>
+              <div className="relative">
+                <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <select
+                  id="edit-location"
+                  value={formData.location_id}
+                  onChange={(e) => setFormData({ ...formData, location_id: e.target.value })}
+                  className="w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+                >
+                  {locations.map((loc) => (
+                    <option key={loc.id} value={loc.id}>
+                      {loc.village ? `${loc.village}, ` : ''}{loc.mandal ? `${loc.mandal}, ` : ''}{loc.district} ({loc.state})
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
+
+            <PickupLocationPicker
+              values={formData}
+              onChange={(next) => setFormData(next)}
+              errors={errors}
+            />
           </div>
 
           {/* 5. Description */}

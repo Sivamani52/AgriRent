@@ -13,11 +13,15 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
+import SpeakButton from '../../components/common/SpeakButton'
 import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
+import PickupLocationPicker from '../../components/owner/PickupLocationPicker'
 
 export default function AddEquipment() {
   const { user } = useAuth()
+  const { language, t } = useLanguage()
   const navigate = useNavigate()
   const fileInputRef = useRef(null)
 
@@ -34,6 +38,14 @@ export default function AddEquipment() {
     price_per_hour: '',
     location_id: user?.location_id ? String(user.location_id) : '',
     description: '',
+    pickup_address: '',
+    pickup_village: '',
+    pickup_mandal: '',
+    pickup_district: '',
+    pickup_pin_code: '',
+    pickup_latitude: '',
+    pickup_longitude: '',
+    pickup_location_source: 'MANUAL',
   })
 
   // Selected media files to upload after creation
@@ -67,10 +79,22 @@ export default function AddEquipment() {
           if (locRes?.success && Array.isArray(locRes.data)) {
             setLocations(locRes.data)
             if (locRes.data.length > 0) {
-              setFormData((prev) => ({
-                ...prev,
-                location_id: prev.location_id || String(locRes.data[0].id),
-              }))
+              setFormData((prev) => {
+                const chosenId = prev.location_id || String(locRes.data[0].id)
+                const locMatch = locRes.data.find((l) => String(l.id) === String(chosenId)) || locRes.data[0]
+                return {
+                  ...prev,
+                  location_id: chosenId,
+                  pickup_village: prev.pickup_village || locMatch?.village || '',
+                  pickup_mandal: prev.pickup_mandal || locMatch?.mandal || '',
+                  pickup_district: prev.pickup_district || locMatch?.district || '',
+                  pickup_pin_code: prev.pickup_pin_code || locMatch?.pin_code || '',
+                  pickup_latitude:
+                    prev.pickup_latitude || (locMatch?.latitude != null ? String(locMatch.latitude) : ''),
+                  pickup_longitude:
+                    prev.pickup_longitude || (locMatch?.longitude != null ? String(locMatch.longitude) : ''),
+                }
+              })
             }
           }
           setIsInitializing(false)
@@ -172,6 +196,30 @@ export default function AddEquipment() {
       }
     }
 
+    if (!formData.pickup_address || formData.pickup_address.trim().length < 3) {
+      newErrors.pickup_address =
+        language === 'te'
+          ? 'యంత్రం తీసుకునే చిరునామా కనీసం 3 అక్షరాలు ఉండాలి'
+          : 'Pickup address / landmark is required (minimum 3 characters)'
+    }
+
+    if (formData.pickup_pin_code && !/^\d{6}$/.test(formData.pickup_pin_code.trim())) {
+      newErrors.pickup_pin_code =
+        language === 'te' ? 'పిన్ కోడ్ 6 అంకెలుగా ఉండాలి' : 'PIN code must be a 6-digit number'
+    }
+
+    const hasLat = String(formData.pickup_latitude || '').trim() !== ''
+    const hasLng = String(formData.pickup_longitude || '').trim() !== ''
+    if (hasLat !== hasLng) {
+      newErrors.pickup_coordinates = 'Both latitude and longitude must be entered together'
+    } else if (hasLat && hasLng) {
+      const lat = Number(formData.pickup_latitude)
+      const lng = Number(formData.pickup_longitude)
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        newErrors.pickup_coordinates = 'Enter valid latitude (-90..90) and longitude (-180..180)'
+      }
+    }
+
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -194,6 +242,17 @@ export default function AddEquipment() {
         location_id: Number(formData.location_id),
         price_per_day: Number(formData.price_per_day),
         description: formData.description.trim() || undefined,
+        pickup_address: formData.pickup_address.trim(),
+        pickup_village: formData.pickup_village.trim() || undefined,
+        pickup_mandal: formData.pickup_mandal.trim() || undefined,
+        pickup_district: formData.pickup_district.trim() || undefined,
+        pickup_pin_code: formData.pickup_pin_code.trim() || undefined,
+        pickup_location_source: formData.pickup_location_source || 'MANUAL',
+      }
+
+      if (String(formData.pickup_latitude).trim() !== '' && String(formData.pickup_longitude).trim() !== '') {
+        payload.pickup_latitude = Number(formData.pickup_latitude)
+        payload.pickup_longitude = Number(formData.pickup_longitude)
       }
 
       if (formData.price_per_hour) {
@@ -225,7 +284,7 @@ export default function AddEquipment() {
             `Equipment listed, but ${failedUploads} of ${selectedFiles.length} media file(s) failed to upload. You can retry from My Equipment.`
           )
         } else {
-          toast.success('Equipment listed successfully! Sent for admin verification.')
+          toast.success(t('owner.add.submittedSuccess'))
         }
         navigate('/owner/equipment')
       } else {
@@ -265,143 +324,186 @@ export default function AddEquipment() {
       </div>
 
       <div className="bg-white rounded-3xl border border-slate-200 p-6 sm:p-8 shadow-2xs space-y-6">
-        <div>
-          <div className="flex items-center space-x-2.5">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-700 text-white flex items-center justify-center shadow-xs">
-              <Tractor className="w-5 h-5 text-emerald-200" />
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex items-center space-x-3">
+            <div className="w-11 h-11 rounded-2xl bg-[#166534] text-white flex items-center justify-center shadow-xs shrink-0">
+              <Tractor className="w-6 h-6 text-emerald-200" />
             </div>
             <div>
-              <h1 className="text-xl font-black text-slate-900 tracking-tight">
-                Add Machinery Listing
+              <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+                {t('owner.add.title')}
               </h1>
-              <p className="text-xs text-slate-500">
-                List your agricultural machinery for verified farmers to rent.
+              <p className="text-sm text-slate-600 mt-0.5">
+                {language === 'te'
+                  ? 'రైతులకు అద్దెకు ఇవ్వడానికి ఈ 6 సులభ దశల్లో మీ యంత్రం వివరాలు చేర్చండి.'
+                  : 'Follow these 6 simple steps to list your farm equipment for local farmers.'}
               </p>
             </div>
           </div>
+          <SpeakButton
+            text={`${t('owner.add.title')}. ${t('owner.add.step1')}. ${t('owner.add.step2')}. ${t('owner.add.step3')}. ${t('owner.add.step4')}. ${t('owner.add.step5')}. ${t('owner.add.step6')}.`}
+            size="sm"
+          />
         </div>
 
         {errors.general && (
-          <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-xs text-red-800 flex items-center space-x-2">
+          <div className="p-3 bg-red-50 border border-red-200 rounded-2xl text-sm text-red-800 flex items-center space-x-2">
             <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
             <span>{errors.general}</span>
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-5">
-          {/* 1. Name */}
-          <div className="space-y-1">
-            <label htmlFor="equip-name" className="block text-xs font-bold text-slate-800">
-              Machinery Name & Model <span className="text-red-500">*</span>
+        <form onSubmit={handleSubmit} className="space-y-6">
+          {/* Step 1: Name */}
+          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-2">
+            <label htmlFor="equip-name" className="block text-sm font-extrabold text-slate-900">
+              {t('owner.add.step1')} <span className="text-red-500">*</span>
             </label>
+            <p className="text-xs text-slate-600">{t('owner.add.step1Hint')}</p>
             <input
               id="equip-name"
               type="text"
               required
-              placeholder="e.g. Mahindra 575 DI 45 HP Tractor with Trolley"
+              placeholder="e.g. Mahindra 575 DI 45 HP Tractor"
               value={formData.name}
               onChange={(e) => setFormData({ ...formData, name: e.target.value })}
-              className={`w-full p-2.5 text-xs bg-slate-50 border rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 transition-colors ${
-                errors.name ? 'border-red-500' : 'border-slate-200 focus:border-emerald-600'
+              className={`w-full p-3 text-sm bg-white border rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 transition-colors ${
+                errors.name ? 'border-red-500' : 'border-slate-300 focus:border-emerald-600'
               }`}
             />
-            {errors.name && <p className="text-[11px] text-red-600 font-semibold">{errors.name}</p>}
+            {errors.name && <p className="text-xs text-red-600 font-semibold">{errors.name}</p>}
           </div>
 
-          {/* 2. Category & Equipment Type Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1">
-              <label htmlFor="equip-category" className="block text-xs font-bold text-slate-800">
-                Equipment Category <span className="text-red-500">*</span>
-              </label>
-              <select
-                id="equip-category"
-                value={formData.category_id}
-                onChange={handleCategoryChange}
-                className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
-              >
-                {categories.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-              </select>
+          {/* Step 2: Category & Equipment Type Grid */}
+          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900">{t('owner.add.step2')}</h2>
+              <p className="text-xs text-slate-600">{t('owner.add.step2Hint')}</p>
             </div>
-
-            <div className="space-y-1">
-              <label htmlFor="equip-type" className="block text-xs font-bold text-slate-800">
-                Sub-Type or Specific Model
-              </label>
-              <input
-                id="equip-type"
-                type="text"
-                placeholder="e.g. Rotavator / Combine / Disc Plough"
-                value={formData.equipment_type}
-                onChange={(e) => setFormData({ ...formData, equipment_type: e.target.value })}
-                className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
-              />
-            </div>
-          </div>
-
-          {/* 3. Pricing Grid */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="space-y-1">
-              <label htmlFor="equip-price-day" className="block text-xs font-bold text-slate-800">
-                Daily Rental Rate (₹ / Day) <span className="text-red-500">*</span>
-              </label>
-              <div className="relative">
-                <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  id="equip-price-day"
-                  type="number"
-                  min="1"
-                  step="1"
-                  required
-                  placeholder="e.g. 1500"
-                  value={formData.price_per_day}
-                  onChange={(e) => setFormData({ ...formData, price_per_day: e.target.value })}
-                  className={`w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 transition-colors ${
-                    errors.price_per_day ? 'border-red-500' : 'border-slate-200 focus:border-emerald-600'
-                  }`}
-                />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label htmlFor="equip-category" className="block text-xs font-bold text-slate-800">
+                  {language === 'te' ? 'యంత్రం విభాగం' : 'Category'} <span className="text-red-500">*</span>
+                </label>
+                <select
+                  id="equip-category"
+                  value={formData.category_id}
+                  onChange={handleCategoryChange}
+                  className="w-full p-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+                >
+                  {categories.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                    </option>
+                  ))}
+                </select>
               </div>
-              {errors.price_per_day && (
-                <p className="text-[11px] text-red-600 font-semibold">{errors.price_per_day}</p>
-              )}
-            </div>
 
-            <div className="space-y-1">
-              <label htmlFor="equip-price-hour" className="block text-xs font-bold text-slate-800">
-                Hourly Rental Rate (₹ / Hour, Optional)
-              </label>
-              <div className="relative">
-                <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <div className="space-y-1">
+                <label htmlFor="equip-type" className="block text-xs font-bold text-slate-800">
+                  {language === 'te' ? 'మోడల్ / ఉప-రకం (ఐచ్ఛికం)' : 'Model or Type (Optional)'}
+                </label>
                 <input
-                  id="equip-price-hour"
-                  type="number"
-                  min="1"
-                  step="1"
-                  placeholder="e.g. 350"
-                  value={formData.price_per_hour}
-                  onChange={(e) => setFormData({ ...formData, price_per_hour: e.target.value })}
-                  className="w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+                  id="equip-type"
+                  type="text"
+                  placeholder="e.g. Rotavator / Combine / 4WD"
+                  value={formData.equipment_type}
+                  onChange={(e) => setFormData({ ...formData, equipment_type: e.target.value })}
+                  className="w-full p-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
                 />
               </div>
             </div>
           </div>
 
-          {/* 4. Machinery Location Area */}
-          <div className="space-y-1">
-            <label htmlFor="equip-location" className="block text-xs font-bold text-slate-800">
-              Equipment Operating Location <span className="text-red-500">*</span>
+          {/* Step 3: Rental Price */}
+          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
+            <div>
+              <h2 className="text-sm font-extrabold text-slate-900">{t('owner.add.step3')}</h2>
+              <p className="text-xs text-slate-600">{t('owner.add.step3Hint')}</p>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div className="space-y-1">
+                <label htmlFor="equip-price-day" className="block text-xs font-bold text-slate-800">
+                  {language === 'te' ? 'రోజుకు అద్దె (₹)' : 'Price per Day (₹)'} <span className="text-red-500">*</span>
+                </label>
+                <div className="relative">
+                  <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="equip-price-day"
+                    type="number"
+                    min="1"
+                    step="1"
+                    required
+                    placeholder="e.g. 1500"
+                    value={formData.price_per_day}
+                    onChange={(e) => setFormData({ ...formData, price_per_day: e.target.value })}
+                    className={`w-full pl-9 pr-3 py-3 text-sm bg-white border rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 transition-colors ${
+                      errors.price_per_day ? 'border-red-500' : 'border-slate-300 focus:border-emerald-600'
+                    }`}
+                  />
+                </div>
+                {errors.price_per_day && (
+                  <p className="text-xs text-red-600 font-semibold">{errors.price_per_day}</p>
+                )}
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="equip-price-hour" className="block text-xs font-bold text-slate-800">
+                  {language === 'te' ? 'గంటకు అద్దె (₹, ఐచ్ఛికం)' : 'Price per Hour (₹, Optional)'}
+                </label>
+                <div className="relative">
+                  <IndianRupee className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    id="equip-price-hour"
+                    type="number"
+                    min="1"
+                    step="1"
+                    placeholder="e.g. 350"
+                    value={formData.price_per_hour}
+                    onChange={(e) => setFormData({ ...formData, price_per_hour: e.target.value })}
+                    className="w-full pl-9 pr-3 py-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+                  />
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Step 4: Machinery Location Area */}
+          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-2">
+            <label htmlFor="equip-location" className="block text-sm font-extrabold text-slate-900">
+              {t('owner.add.step4')} <span className="text-red-500">*</span>
             </label>
+            <p className="text-xs text-slate-600">{t('owner.add.step4Hint')}</p>
             <div className="relative">
               <MapPin className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <select
                 id="equip-location"
                 value={formData.location_id}
-                onChange={(e) => setFormData({ ...formData, location_id: e.target.value })}
-                className="w-full pl-9 pr-3 py-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+                onChange={(e) => {
+                  const nextId = e.target.value
+                  const locMatch = locations.find((l) => String(l.id) === String(nextId))
+                  setFormData((prev) => ({
+                    ...prev,
+                    location_id: nextId,
+                    pickup_village: locMatch?.village || prev.pickup_village,
+                    pickup_mandal: locMatch?.mandal || prev.pickup_mandal,
+                    pickup_district: locMatch?.district || prev.pickup_district,
+                    pickup_pin_code: locMatch?.pin_code || prev.pickup_pin_code,
+                    pickup_latitude:
+                      prev.pickup_location_source === 'GPS'
+                        ? prev.pickup_latitude
+                        : locMatch?.latitude != null
+                        ? String(locMatch.latitude)
+                        : prev.pickup_latitude,
+                    pickup_longitude:
+                      prev.pickup_location_source === 'GPS'
+                        ? prev.pickup_longitude
+                        : locMatch?.longitude != null
+                        ? String(locMatch.longitude)
+                        : prev.pickup_longitude,
+                  }))
+                }}
+                className="w-full pl-9 pr-3 py-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
               >
                 {locations.map((loc) => (
                   <option key={loc.id} value={loc.id}>
@@ -410,30 +512,37 @@ export default function AddEquipment() {
                 ))}
               </select>
             </div>
+            <div className="pt-2">
+              <PickupLocationPicker
+                values={formData}
+                onChange={(next) => setFormData(next)}
+                errors={errors}
+              />
+            </div>
+            <div className="pt-2">
+              <label htmlFor="equip-desc" className="block text-xs font-bold text-slate-800 mb-1">
+                {language === 'te' ? 'అదనపు వివరాలు (ఐచ్ఛికం)' : 'Extra Notes for Farmers (Optional)'}
+              </label>
+              <textarea
+                id="equip-desc"
+                rows={2}
+                placeholder={
+                  language === 'te'
+                    ? 'హార్స్‌పవర్, డ్రైవర్ అందుబాటులో ఉన్నారా, ఇతర వివరాలు...'
+                    : 'Horsepower, attachments, driver availability...'
+                }
+                value={formData.description}
+                onChange={(e) => setFormData({ ...formData, description: e.target.value })}
+                className="w-full p-3 text-sm bg-white border border-slate-300 rounded-xl focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
+              />
+            </div>
           </div>
 
-          {/* 5. Description */}
-          <div className="space-y-1">
-            <label htmlFor="equip-desc" className="block text-xs font-bold text-slate-800">
-              Description & Specifications (Optional)
-            </label>
-            <textarea
-              id="equip-desc"
-              rows={3}
-              placeholder="Mention tractor horsepower, fuel condition, driver availability, attachments included, or specific operating conditions..."
-              value={formData.description}
-              onChange={(e) => setFormData({ ...formData, description: e.target.value })}
-              className="w-full p-2.5 text-xs bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-hidden focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600 transition-colors"
-            />
-          </div>
-
-          {/* 6. Media Upload Section */}
-          <div className="pt-2 border-t border-slate-100 space-y-3">
+          {/* Step 5: Media Upload Section */}
+          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
             <div>
-              <div className="text-xs font-bold text-slate-800">Machinery Photos & Video</div>
-              <p className="text-[11px] text-slate-500">
-                Add photos now or manage them anytime from My Equipment.
-              </p>
+              <div className="text-sm font-extrabold text-slate-900">{t('owner.add.step5')}</div>
+              <p className="text-xs text-slate-600">{t('owner.add.step5Hint')}</p>
             </div>
 
             <input
@@ -499,34 +608,44 @@ export default function AddEquipment() {
             </div>
           )}
 
-          {/* Form Actions */}
-          <div className="pt-4 border-t border-slate-100 flex items-center justify-end space-x-3">
-            <button
-              type="button"
-              disabled={isSubmitting}
-              onClick={() => navigate('/owner/equipment')}
-              className="px-4 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition-colors"
-            >
-              Cancel
-            </button>
+          {/* Step 6: Submit for Approval */}
+          <div className="p-4 rounded-2xl bg-[#f0fdf4] border border-green-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <p className="text-sm font-extrabold text-[#166534]">{t('owner.add.step6')}</p>
+              <p className="text-xs text-slate-600">
+                {language === 'te'
+                  ? 'సమర్పించిన తర్వాత ఏరియా అడ్మిన్ తనిఖీ చేసి ఆమోదిస్తారు.'
+                  : 'Once submitted, your Area Admin reviews and approves the listing.'}
+              </p>
+            </div>
+            <div className="flex items-center space-x-3 shrink-0">
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={() => navigate('/owner/equipment')}
+                className="px-4 py-3 bg-white border border-slate-300 hover:bg-slate-100 text-slate-700 rounded-xl text-sm font-bold transition-colors"
+              >
+                {t('common.cancel')}
+              </button>
 
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="px-6 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs flex items-center space-x-1.5 transition-colors"
-            >
-              {isSubmitting ? (
-                <>
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Submitting...</span>
-                </>
-              ) : (
-                <>
-                  <CheckCircle2 className="w-4 h-4" />
-                  <span>List Machinery</span>
-                </>
-              )}
-            </button>
+              <button
+                type="submit"
+                disabled={isSubmitting}
+                className="px-6 py-3 bg-[#166534] hover:bg-emerald-900 text-white rounded-xl text-sm font-bold shadow-xs flex items-center space-x-2 transition-colors"
+              >
+                {isSubmitting ? (
+                  <>
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                    <span>{language === 'te' ? 'పంపబడుతోంది...' : 'Submitting...'}</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>{t('owner.add.submitBtn')}</span>
+                  </>
+                )}
+              </button>
+            </div>
           </div>
         </form>
       </div>

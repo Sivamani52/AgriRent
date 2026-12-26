@@ -29,15 +29,15 @@ function NotFound() {
             </Button>
           </Link>
 
-          <button
-            type="button"
+          <Button
+            variant="outline"
+            size="md"
+            className="w-full sm:w-auto font-semibold"
+            icon={ArrowLeft}
             onClick={() => window.history.back()}
-            className="w-full sm:w-auto"
           >
-            <Button variant="outline" size="md" className="w-full sm:w-auto font-semibold" icon={ArrowLeft}>
-              Go Back
-            </Button>
-          </button>
+            Go Back
+          </Button>
         </div>
       </div>
     </div>

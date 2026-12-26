@@ -1,6 +1,48 @@
 import pool from "../db.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
+const PIN_REGEX = /^\d{6}$/;
+
+function validateLocationGeo(pin_code, latitude, longitude) {
+    let cleanPin;
+    if (pin_code !== undefined) {
+        const p = pin_code === null ? "" : String(pin_code).trim();
+        if (p && !PIN_REGEX.test(p)) {
+            return { error: "PIN code must be a valid 6-digit number" };
+        }
+        cleanPin = p || null;
+    }
+
+    const hasLat = latitude !== undefined && latitude !== null && latitude !== "";
+    const hasLng = longitude !== undefined && longitude !== null && longitude !== "";
+
+    if (hasLat !== hasLng) {
+        return { error: "Both latitude and longitude must be provided together" };
+    }
+
+    let cleanLat;
+    let cleanLng;
+    if (latitude !== undefined || longitude !== undefined) {
+        if (!hasLat && !hasLng) {
+            cleanLat = null;
+            cleanLng = null;
+        } else {
+            const lat = Number(latitude);
+            const lng = Number(longitude);
+            if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+                return { error: "Latitude must be a valid number between -90 and 90" };
+            }
+            if (!Number.isFinite(lng) || lng < -180 || lng > 180) {
+                return { error: "Longitude must be a valid number between -180 and 180" };
+            }
+            cleanLat = Number(lat.toFixed(7));
+            cleanLng = Number(lng.toFixed(7));
+        }
+    }
+
+    return { cleanPin, cleanLat, cleanLng };
+}
+
 /**
  * List locations with optional hierarchical filters and pagination.
  * GET /api/locations
@@ -35,8 +77,8 @@ export const getLocations = async (req, res) => {
         }
         if (search && search.trim()) {
             const pattern = `%${search.trim()}%`;
-            whereSql += " AND (state LIKE ? OR district LIKE ? OR mandal LIKE ? OR panchayat LIKE ? OR village LIKE ?)";
-            values.push(pattern, pattern, pattern, pattern, pattern);
+            whereSql += " AND (state LIKE ? OR district LIKE ? OR mandal LIKE ? OR panchayat LIKE ? OR village LIKE ? OR pin_code LIKE ?)";
+            values.push(pattern, pattern, pattern, pattern, pattern, pattern);
         }
 
         const pageNum = Math.max(Number(page) || 1, 1);
@@ -50,7 +92,7 @@ export const getLocations = async (req, res) => {
         const total = countRows[0].total;
 
         const [locations] = await pool.query(
-            `SELECT id, state, district, mandal, panchayat, village, created_at
+            `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude, created_at
              FROM locations${whereSql}
              ORDER BY state ASC, district ASC, mandal ASC, village ASC
              LIMIT ? OFFSET ?`,
@@ -93,7 +135,7 @@ export const getLocationById = async (req, res) => {
         }
 
         const [rows] = await pool.query(
-            "SELECT id, state, district, mandal, panchayat, village, created_at FROM locations WHERE id = ?",
+            "SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude, created_at FROM locations WHERE id = ?",
             [locationId]
         );
 
@@ -125,7 +167,7 @@ export const getLocationById = async (req, res) => {
  */
 export const createLocation = async (req, res) => {
     try {
-        const { state, district, mandal, panchayat, village } = req.body;
+        const { state, district, mandal, panchayat, village, pin_code, latitude, longitude } = req.body;
 
         const fields = { state, district, mandal, panchayat, village };
         for (const [key, val] of Object.entries(fields)) {
@@ -141,6 +183,11 @@ export const createLocation = async (req, res) => {
                     message: `${key} must not exceed 100 characters`
                 });
             }
+        }
+
+        const geo = validateLocationGeo(pin_code, latitude, longitude);
+        if (geo.error) {
+            return res.status(400).json({ success: false, message: geo.error });
         }
 
         const cleanState = state.trim();
@@ -165,9 +212,9 @@ export const createLocation = async (req, res) => {
         }
 
         const [result] = await pool.query(
-            `INSERT INTO locations (state, district, mandal, panchayat, village)
-             VALUES (?, ?, ?, ?, ?)`,
-            [cleanState, cleanDistrict, cleanMandal, cleanPanchayat, cleanVillage]
+            `INSERT INTO locations (state, district, mandal, panchayat, village, pin_code, latitude, longitude)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [cleanState, cleanDistrict, cleanMandal, cleanPanchayat, cleanVillage, geo.cleanPin ?? null, geo.cleanLat ?? null, geo.cleanLng ?? null]
         );
 
         return res.status(201).json({
@@ -179,7 +226,10 @@ export const createLocation = async (req, res) => {
                 district: cleanDistrict,
                 mandal: cleanMandal,
                 panchayat: cleanPanchayat,
-                village: cleanVillage
+                village: cleanVillage,
+                pin_code: geo.cleanPin ?? null,
+                latitude: geo.cleanLat ?? null,
+                longitude: geo.cleanLng ?? null
             }
         });
     } catch (error) {
@@ -218,14 +268,17 @@ export const updateLocation = async (req, res) => {
         }
 
         const current = existingRows[0];
-        const { state, district, mandal, panchayat, village } = req.body;
+        const { state, district, mandal, panchayat, village, pin_code, latitude, longitude } = req.body;
 
         if (
             state === undefined &&
             district === undefined &&
             mandal === undefined &&
             panchayat === undefined &&
-            village === undefined
+            village === undefined &&
+            pin_code === undefined &&
+            latitude === undefined &&
+            longitude === undefined
         ) {
             return res.status(400).json({
                 success: false,
@@ -233,15 +286,33 @@ export const updateLocation = async (req, res) => {
             });
         }
 
+        const geo = validateLocationGeo(
+            pin_code !== undefined ? pin_code : current.pin_code,
+            latitude !== undefined ? latitude : current.latitude,
+            longitude !== undefined ? longitude : current.longitude
+        );
+        if (geo.error) {
+            return res.status(400).json({ success: false, message: geo.error });
+        }
+
         const next = {
             state: state !== undefined ? String(state).trim() : current.state,
             district: district !== undefined ? String(district).trim() : current.district,
             mandal: mandal !== undefined ? String(mandal).trim() : current.mandal,
             panchayat: panchayat !== undefined ? String(panchayat).trim() : current.panchayat,
-            village: village !== undefined ? String(village).trim() : current.village
+            village: village !== undefined ? String(village).trim() : current.village,
+            pin_code: geo.cleanPin ?? null,
+            latitude: geo.cleanLat ?? null,
+            longitude: geo.cleanLng ?? null
         };
 
-        for (const [key, val] of Object.entries(next)) {
+        for (const [key, val] of Object.entries({
+            state: next.state,
+            district: next.district,
+            mandal: next.mandal,
+            panchayat: next.panchayat,
+            village: next.village
+        })) {
             if (!val || val.length > 100) {
                 return res.status(400).json({
                     success: false,
@@ -267,9 +338,9 @@ export const updateLocation = async (req, res) => {
 
         await pool.query(
             `UPDATE locations
-             SET state = ?, district = ?, mandal = ?, panchayat = ?, village = ?
+             SET state = ?, district = ?, mandal = ?, panchayat = ?, village = ?, pin_code = ?, latitude = ?, longitude = ?
              WHERE id = ?`,
-            [next.state, next.district, next.mandal, next.panchayat, next.village, locationId]
+            [next.state, next.district, next.mandal, next.panchayat, next.village, next.pin_code, next.latitude, next.longitude, locationId]
         );
 
         return res.status(200).json({

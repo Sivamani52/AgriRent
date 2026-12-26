@@ -45,7 +45,7 @@ function Modal({
     >
       {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs transition-opacity"
+        className="fixed inset-0 bg-slate-900/50 backdrop-blur-xs animate-fade-in"
         onClick={onClose}
         aria-hidden="true"
       />
@@ -54,7 +54,7 @@ function Modal({
       <div
         className={`relative w-full ${
           sizeStyles[size] || sizeStyles.md
-        } max-h-[calc(100dvh-2rem)] flex flex-col bg-white rounded-3xl border border-[#e2e8f0] shadow-xl overflow-hidden z-10 transition-all ${className}`}
+        } max-h-[calc(100dvh-2rem)] flex flex-col bg-white rounded-3xl border border-[#e2e8f0] shadow-xl overflow-hidden z-10 animate-scale-in ${className}`}
       >
         {/* Header */}
         <div className="flex items-center justify-between px-5 sm:px-6 py-4 sm:py-5 border-b border-[#e2e8f0] shrink-0">

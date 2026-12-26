@@ -12,6 +12,9 @@ out/
 .env
 .env.*
 !.env.example
+backend/private/
+private/
+all_users_credentials.txt
 
 # Logs and debug output
 logs/

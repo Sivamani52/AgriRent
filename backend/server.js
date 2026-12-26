@@ -12,6 +12,8 @@ import bookingRoutes from "./routes/bookingRoutes.js";
 import paymentRoutes from "./routes/paymentRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import inspectionRoutes from "./routes/inspectionRoutes.js";
+import contactRoutes from "./routes/contactRoutes.js";
+import notificationRoutes from "./routes/notificationRoutes.js";
 import {
     createCorsMiddleware,
     securityHeaders,
@@ -49,11 +51,26 @@ const otpRateLimiter = createRateLimiter({
     message: "Too many OTP or password reset requests. Please try again later."
 });
 
+const contactRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 10,
+    message: "Too many contact inquiries submitted. Please wait a few minutes before trying again."
+});
+
+const bookingPaymentRateLimiter = createRateLimiter({
+    windowMs: 15 * 60 * 1000,
+    max: 60,
+    message: "Too many booking or payment requests. Please wait a moment before trying again."
+});
+
 app.use("/api/auth/login", authRateLimiter);
 app.use("/api/auth/register", authRateLimiter);
 app.use("/api/auth/change-password", authRateLimiter);
 app.use("/api/auth/otp", otpRateLimiter);
 app.use("/api/auth/password-reset", otpRateLimiter);
+app.use("/api/contact", contactRateLimiter);
+app.use("/api/bookings", bookingPaymentRateLimiter);
+app.use("/api/payments", bookingPaymentRateLimiter);
 
 app.use("/api", authRoutes);
 app.use("/api", locationRoutes);
@@ -65,6 +82,8 @@ app.use("/api", bookingRoutes);
 app.use("/api", paymentRoutes);
 app.use("/api", adminRoutes);
 app.use("/api", inspectionRoutes);
+app.use("/api", contactRoutes);
+app.use("/api", notificationRoutes);
 
 app.get("/", (req, res) => {
     res.status(200).json({

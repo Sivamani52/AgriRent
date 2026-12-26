@@ -1,8 +1,11 @@
 import { Link } from 'react-router-dom'
 import { Tractor, ShieldCheck, CheckCircle, Clock, Users, ArrowRight, Sparkles } from 'lucide-react'
 import Button from '../common/Button'
+import useLanguage from '../../hooks/useLanguage'
 
 function HeroSection() {
+  const { language } = useLanguage()
+  const isTe = language === 'te'
   const scrollToSection = (id) => {
     const el = document.getElementById(id)
     if (el) {
@@ -27,15 +30,28 @@ function HeroSection() {
 
             {/* Main Heading */}
             <h1 className="text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-black text-[#1e293b] tracking-tight leading-[1.15]">
-              Rent the Right Equipment.{' '}
-              <span className="text-[#166534] block sm:inline">
-                Grow Your Farm.
-              </span>
+              {isTe ? (
+                <>
+                  సరైన వ్యవసాయ యంత్రాన్ని అద్దెకు తీసుకోండి.{' '}
+                  <span className="text-[#166534] block sm:inline">
+                    మీ వ్యవసాయాన్ని సులభం చేసుకోండి.
+                  </span>
+                </>
+              ) : (
+                <>
+                  Rent the Right Equipment.{' '}
+                  <span className="text-[#166534] block sm:inline">
+                    Grow Your Farm.
+                  </span>
+                </>
+              )}
             </h1>
 
             {/* Description */}
             <p className="text-sm sm:text-base lg:text-lg text-[#64748b] leading-relaxed max-w-2xl mx-auto lg:mx-0">
-              Find reliable agricultural equipment near you. Connect with equipment owners and make farming easier with AgriRent.
+              {isTe
+                ? 'మీ ఊరి దగ్గరలో నమ్మకమైన ట్రాక్టర్లు మరియు వ్యవసాయ యంత్రాలను కనుగొనండి. యజమానులతో నేరుగా కనెక్ట్ అయ్యి అగ్రిరెంట్‌తో సులభంగా సాగు చేయండి.'
+                : 'Find reliable agricultural equipment near you. Connect with equipment owners and make farming easier with AgriRent.'}
             </p>
 
             {/* CTA Action Buttons */}
@@ -47,7 +63,7 @@ function HeroSection() {
                 className="w-full sm:w-auto px-7 py-3.5 text-sm sm:text-base font-bold shadow-sm"
                 icon={Tractor}
               >
-                Find Equipment
+                {isTe ? 'యంత్రాలు వెతకండి' : 'Find Equipment'}
               </Button>
 
               <Link to="/register?role=OWNER" className="w-full sm:w-auto">
@@ -58,7 +74,7 @@ function HeroSection() {
                   icon={ArrowRight}
                   iconPosition="right"
                 >
-                  List Your Equipment
+                  {isTe ? 'మీ యంత్రాన్ని చేర్చండి' : 'List Your Equipment'}
                 </Button>
               </Link>
             </div>

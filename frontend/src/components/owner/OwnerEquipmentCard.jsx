@@ -36,6 +36,7 @@ export default function OwnerEquipmentCard({
     price_per_hour,
     status,
     verification_status,
+    verification_remarks,
     thumbnail_url,
     location_id,
   } = equipment
@@ -215,6 +216,15 @@ export default function OwnerEquipmentCard({
               {category_name || equipment_type || 'Machinery'}
             </span>
           </div>
+
+          {verification_status === 'REJECTED' && (
+            <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-[11px] text-red-900 space-y-0.5">
+              <span className="font-bold block text-red-800">Rejection Reason:</span>
+              <p className="leading-snug">
+                {verification_remarks || 'Rejected by administrator. Please review listing details and contact Area Admin.'}
+              </p>
+            </div>
+          )}
 
           {/* Title & Ref */}
           <div>

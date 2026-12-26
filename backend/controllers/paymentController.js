@@ -7,6 +7,8 @@ import {
     sendRefundDisputeEmail,
     sendAreaAdminDisputeEmail
 } from "../services/notificationService.js";
+import { createNotification, notifyLocationAreaAdmins, notifySuperAdmins } from "../services/inAppNotificationService.js";
+import { extractClientIp, logSecurityEvent } from "../services/securityAuditService.js";
 
 /**
  * Farmer submits advance payment for an accepted booking.
@@ -44,6 +46,7 @@ export const submitPayment = async (req, res) => {
                 b.payment_deadline,
                 (b.payment_deadline > NOW()) AS payment_window_open,
                 f.user_id AS farmer_user_id,
+                o.user_id AS owner_user_id,
                 ou.email AS owner_email,
                 ou.phone AS owner_phone,
                 ou.full_name AS owner_name,
@@ -125,6 +128,31 @@ export const submitPayment = async (req, res) => {
 
         if (existingTxn.length > 0) {
             await connection.rollback();
+            await Promise.allSettled([
+                logSecurityEvent({
+                    userId: req.user.id,
+                    actorRole: req.user.role,
+                    eventType: "DUPLICATE_TRANSACTION_ID",
+                    severity: "WARNING",
+                    entityType: "BOOKING",
+                    entityId: Number(booking_id),
+                    ipAddress: extractClientIp(req),
+                    details: `Attempted reuse of transaction reference for booking #${booking_id}`
+                }),
+                notifySuperAdmins({
+                    title: "Payment Safeguard: Duplicate Transaction Reference Blocked",
+                    titleTe: "చెల్లింపు రక్షణ: నకిలీ ట్రాన్సాక్షన్ ఐడి నిరోధించబడింది",
+                    message: `A duplicate transaction ID attempt on Booking #${booking_id} was rejected automatically.`,
+                    messageTe: `బుకింగ్ #${booking_id} పై నకిలీ ట్రాన్సాక్షన్ ఐడి ప్రయత్నం నిరోధించబడింది.`,
+                    notificationType: "FRAUD_MONITOR_DUPLICATE_TXN",
+                    category: "PAYMENT",
+                    priority: "WARNING",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: Number(booking_id),
+                    actionUrl: "/super-admin/payments",
+                    dedupKey: `sec-dup-txn-${req.user.id}-${booking_id}`
+                })
+            ]);
             return res.status(400).json({
                 success: false,
                 message: "This transaction ID has already been recorded"
@@ -160,6 +188,52 @@ export const submitPayment = async (req, res) => {
             transactionId: transaction_id.trim(),
             equipmentName: booking.equipment_name
         }).catch(err => console.error("Payment submitted email error:", err));
+
+        const advText = Number(booking.advance_amount || 0).toLocaleString("en-IN");
+        const paySubNotifs = [];
+        if (booking.farmer_user_id) {
+            paySubNotifs.push(createNotification({
+                userId: booking.farmer_user_id,
+                title: `Advance Payment Sent (#${result.insertId})`,
+                titleTe: `అడ్వాన్స్ చెల్లింపు వివరాలు పంపబడ్డాయి (#${result.insertId})`,
+                message: `Your advance payment of ₹${advText} for ${booking.equipment_name} was sent and is waiting for owner check.`,
+                messageTe: `${booking.equipment_name} కోసం ₹${advText} అడ్వాన్స్ చెల్లింపు వివరాలు పంపబడ్డాయి. యజమాని నిర్ధారణ కోసం వేచి ఉంది.`,
+                notificationType: "PAYMENT_SUBMITTED",
+                category: "PAYMENT",
+                priority: "INFO",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: result.insertId,
+                actionUrl: "/farmer/payments",
+                dedupKey: `pay-sub-frm-${result.insertId}`
+            }));
+        }
+        if (booking.owner_user_id) {
+            paySubNotifs.push(createNotification({
+                userId: booking.owner_user_id,
+                title: `Payment Needs Verification (#${result.insertId})`,
+                titleTe: `చెల్లింపు నిర్ధారణ అవసరం (#${result.insertId})`,
+                message: `Farmer sent ₹${advText} advance payment details for ${booking.equipment_name}. Please check and verify.`,
+                messageTe: `రైతు ${booking.equipment_name} కోసం ₹${advText} అడ్వాన్స్ చెల్లింపు వివరాలు పంపారు. దయచేసి సరిచూసి ఆమోదించండి.`,
+                notificationType: "PAYMENT_VERIFICATION_NEEDED",
+                category: "PAYMENT",
+                priority: "ACTION",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: result.insertId,
+                actionUrl: "/owner/payments",
+                dedupKey: `pay-sub-own-${result.insertId}`
+            }));
+        }
+        if (paySubNotifs.length > 0) await Promise.allSettled(paySubNotifs);
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "PAYMENT_STATUS_CHANGED",
+            severity: "INFO",
+            entityType: "PAYMENT",
+            entityId: result.insertId,
+            ipAddress: extractClientIp(req),
+            details: `Advance payment #${result.insertId} (${payment_method}) submitted for booking #${booking_id}`
+        });
 
         return res.status(201).json({
             success: true,
@@ -210,6 +284,7 @@ export const verifyPayment = async (req, res) => {
                 b.status AS booking_status,
                 b.equipment_id,
                 o.user_id AS owner_user_id,
+                f.user_id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name,
@@ -310,6 +385,51 @@ export const verifyPayment = async (req, res) => {
             equipmentName: payment.equipment_name
         }).catch(err => console.error("Payment verified email error:", err));
 
+        const payVerNotifs = [];
+        if (payment.farmer_user_id) {
+            payVerNotifs.push(createNotification({
+                userId: payment.farmer_user_id,
+                title: `Payment Verified — Ready for Handover (#${payment.booking_id})`,
+                titleTe: `చెల్లింపు నిర్ధారించబడింది — యంత్రం తీసుకోవడానికి సిద్ధం (#${payment.booking_id})`,
+                message: `Your advance payment for ${payment.equipment_name} is verified! Next step: confirm equipment collection check.`,
+                messageTe: `${payment.equipment_name} కోసం మీ అడ్వాన్స్ చెల్లింపు నిర్ధారించబడింది! తదుపరి: యంత్రం తీసుకునే పరిశీలన పూర్తి చేయండి.`,
+                notificationType: "PAYMENT_VERIFIED",
+                category: "PAYMENT",
+                priority: "SUCCESS",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: payment.booking_id,
+                actionUrl: `/farmer/inspections/${payment.booking_id}`,
+                dedupKey: `pay-ver-frm-${paymentId}`
+            }));
+        }
+        if (payment.owner_user_id) {
+            payVerNotifs.push(createNotification({
+                userId: payment.owner_user_id,
+                title: `Payment Confirmed — Start Handover (#${payment.booking_id})`,
+                titleTe: `చెల్లింపు ఖరారైంది — యంత్రం అప్పగింత ప్రారంభించండి (#${payment.booking_id})`,
+                message: `Booking #${payment.booking_id} (${payment.equipment_name}) is confirmed. Complete the handover check before giving equipment.`,
+                messageTe: `${payment.equipment_name} బుకింగ్ #${payment.booking_id} ఖరారైంది. యంత్రం ఇచ్చే ముందు పరిశీలన పూర్తి చేయండి.`,
+                notificationType: "BOOKING_CONFIRMED_OWNER",
+                category: "INSPECTION",
+                priority: "ACTION",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: payment.booking_id,
+                actionUrl: `/owner/inspections/${payment.booking_id}`,
+                dedupKey: `pay-ver-own-${paymentId}`
+            }));
+        }
+        if (payVerNotifs.length > 0) await Promise.allSettled(payVerNotifs);
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "PAYMENT_STATUS_CHANGED",
+            severity: "INFO",
+            entityType: "PAYMENT",
+            entityId: Number(paymentId),
+            ipAddress: extractClientIp(req),
+            details: `Payment #${paymentId} verified by owner for booking #${payment.booking_id}`
+        });
+
         return res.status(200).json({
             success: true,
             message: "Payment verified successfully. Booking confirmed.",
@@ -364,6 +484,7 @@ export const rejectPayment = async (req, res) => {
                 b.status AS booking_status,
                 b.equipment_id,
                 o.user_id AS owner_user_id,
+                f.user_id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name
@@ -468,6 +589,39 @@ export const rejectPayment = async (req, res) => {
             reason: reason.trim()
         }).catch(err => console.error("Payment rejected email error:", err));
 
+        if (payment.farmer_user_id) {
+            createNotification({
+                userId: payment.farmer_user_id,
+                title: `Payment Not Accepted — Refund Due (#${payment.booking_id})`,
+                titleTe: `చెల్లింపు తిరస్కరించబడింది — రీఫండ్ అందుతుంది (#${payment.booking_id})`,
+                message: `Your payment was declined (${reason.trim()}). The owner is required to refund the amount within 24 hours.`,
+                messageTe: `మీ చెల్లింపు తిరస్కరించబడింది (${reason.trim()}). యజమాని 24 గంటల్లో రీఫండ్ పంపాలి.`,
+                notificationType: "PAYMENT_REJECTED",
+                category: "REFUND",
+                priority: "WARNING",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: Number(paymentId),
+                actionUrl: "/farmer/refunds",
+                dedupKey: `pay-rej-frm-${paymentId}`
+            });
+        }
+        if (payment.owner_user_id) {
+            createNotification({
+                userId: payment.owner_user_id,
+                title: `Payment Rejected — Refund Required (#${payment.booking_id})`,
+                titleTe: `చెల్లింపు తిరస్కరించారు — రీఫండ్ అవసరం (#${payment.booking_id})`,
+                message: `Please return the advance payment for Booking #${payment.booking_id} within 24 hours.`,
+                messageTe: `బుకింగ్ #${payment.booking_id} కోసం అడ్వాన్స్ రీఫండ్ 24 గంటల్లో పంపండి.`,
+                notificationType: "REFUND_REQUIRED_OWNER",
+                category: "REFUND",
+                priority: "ACTION",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: Number(paymentId),
+                actionUrl: "/owner/refunds",
+                dedupKey: `pay-rej-own-${paymentId}`
+            });
+        }
+
         return res.status(200).json({
             success: true,
             message: "Payment rejected successfully. Refund required within 24 hours.",
@@ -522,6 +676,7 @@ export const submitRefund = async (req, res) => {
                 bp.refund_deadline,
                 (bp.refund_deadline > NOW()) AS refund_window_open,
                 o.user_id AS owner_user_id,
+                f.user_id AS farmer_user_id,
                 e.location_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
@@ -650,6 +805,23 @@ export const submitRefund = async (req, res) => {
             refundTransactionId: refund_transaction_id.trim()
         }).catch(err => console.error("Refund initiated email error:", err));
 
+        if (payment.farmer_user_id) {
+            createNotification({
+                userId: payment.farmer_user_id,
+                title: `Refund Sent — Confirm Receipt (#${payment.booking_id})`,
+                titleTe: `రీఫండ్ పంపబడింది — నిర్ధారించండి (#${payment.booking_id})`,
+                message: `₹${Number(payment.amount || 0).toLocaleString("en-IN")} refund submitted (Ref: ${refund_transaction_id.trim()}). Please confirm once received.`,
+                messageTe: `₹${Number(payment.amount || 0).toLocaleString("en-IN")} రీఫండ్ పంపబడింది (Ref: ${refund_transaction_id.trim()}). అందిన తర్వాత నిర్ధారించండి.`,
+                notificationType: "REFUND_SUBMITTED",
+                category: "REFUND",
+                priority: "ACTION",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: Number(paymentId),
+                actionUrl: "/farmer/refunds",
+                dedupKey: `ref-sub-frm-${paymentId}-${refund_transaction_id.trim()}`
+            });
+        }
+
         const updatedPayment = updatedRows[0];
 
         return res.status(200).json({
@@ -699,6 +871,7 @@ export const confirmRefund = async (req, res) => {
                 bp.refund_submitted_at,
                 bp.farmer_refund_response_deadline,
                 f.user_id AS farmer_user_id,
+                o.user_id AS owner_user_id,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name,
                 ou.phone AS owner_phone,
@@ -826,6 +999,39 @@ export const confirmRefund = async (req, res) => {
 
         await connection.commit();
 
+        if (payment.farmer_user_id) {
+            createNotification({
+                userId: payment.farmer_user_id,
+                title: `Refund Completed (#${payment.booking_id})`,
+                titleTe: `రీఫండ్ పూర్తయింది (#${payment.booking_id})`,
+                message: `Your refund of ₹${Number(payment.amount || 0).toLocaleString("en-IN")} has been confirmed and completed.`,
+                messageTe: `₹${Number(payment.amount || 0).toLocaleString("en-IN")} రీఫండ్ పూర్తయింది.`,
+                notificationType: "REFUND_COMPLETED",
+                category: "REFUND",
+                priority: "SUCCESS",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: Number(paymentId),
+                actionUrl: "/farmer/refunds",
+                dedupKey: `ref-comp-frm-${paymentId}`
+            });
+        }
+        if (payment.owner_user_id) {
+            createNotification({
+                userId: payment.owner_user_id,
+                title: `Farmer Confirmed Refund (#${payment.booking_id})`,
+                titleTe: `రైతు రీఫండ్ నిర్ధారించారు (#${payment.booking_id})`,
+                message: `Farmer confirmed receiving the ₹${Number(payment.amount || 0).toLocaleString("en-IN")} refund for Booking #${payment.booking_id}.`,
+                messageTe: `బుకింగ్ #${payment.booking_id} కోసం ₹${Number(payment.amount || 0).toLocaleString("en-IN")} రీఫండ్ అందినట్లు రైతు నిర్ధారించారు.`,
+                notificationType: "REFUND_CONFIRMED_OWNER",
+                category: "REFUND",
+                priority: "SUCCESS",
+                relatedEntityType: "PAYMENT",
+                relatedEntityId: Number(paymentId),
+                actionUrl: "/owner/refunds",
+                dedupKey: `ref-comp-own-${paymentId}`
+            });
+        }
+
         const updatedPayment = updatedRows[0];
 
         return res.status(200).json({
@@ -881,6 +1087,7 @@ export const disputeRefund = async (req, res) => {
                 bp.refund_status,
                 bp.refund_submitted_at,
                 f.user_id AS farmer_user_id,
+                o.user_id AS owner_user_id,
                 e.location_id,
                 ou.email AS owner_email,
                 ou.phone AS owner_phone,
@@ -1015,6 +1222,54 @@ export const disputeRefund = async (req, res) => {
                 disputeId,
                 disputeReason: reason.trim()
             }).catch(err => console.error("Dispute area admin email error:", err));
+        }
+
+        if (payment.farmer_user_id) {
+            createNotification({
+                userId: payment.farmer_user_id,
+                title: `Refund Dispute Created (#${disputeId})`,
+                titleTe: `రీఫండ్ ఫిర్యాదు నమోదైంది (#${disputeId})`,
+                message: `Your refund dispute for Booking #${payment.booking_id} has been assigned to your Area Admin.`,
+                messageTe: `బుకింగ్ #${payment.booking_id} రీఫండ్ ఫిర్యాదు ఏరియా అడ్మిన్‌కు పంపబడింది.`,
+                notificationType: "DISPUTE_CREATED",
+                category: "DISPUTE",
+                priority: "WARNING",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: disputeId,
+                actionUrl: "/farmer/disputes",
+                dedupKey: `disp-ref-frm-${disputeId}`
+            });
+        }
+        if (payment.owner_user_id) {
+            createNotification({
+                userId: payment.owner_user_id,
+                title: `Refund Dispute Raised (#${disputeId})`,
+                titleTe: `రీఫండ్ ఫిర్యాదు వచ్చింది (#${disputeId})`,
+                message: `Farmer raised a refund dispute for Booking #${payment.booking_id}: ${reason.trim()}`,
+                messageTe: `బుకింగ్ #${payment.booking_id} పై రైతు రీఫండ్ ఫిర్యాదు చేశారు: ${reason.trim()}`,
+                notificationType: "DISPUTE_RAISED_OWNER",
+                category: "DISPUTE",
+                priority: "WARNING",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: disputeId,
+                actionUrl: "/owner/disputes",
+                dedupKey: `disp-ref-own-${disputeId}`
+            });
+        }
+        if (payment.location_id) {
+            notifyLocationAreaAdmins(payment.location_id, {
+                title: `Dispute Requires Attention (#${disputeId})`,
+                titleTe: `పరిశీలన అవసరమైన ఫిర్యాదు (#${disputeId})`,
+                message: `Refund dispute raised for Booking #${payment.booking_id}. Please investigate.`,
+                messageTe: `బుకింగ్ #${payment.booking_id} పై రీఫండ్ ఫిర్యాదు ఉంది. దయచేసి పరిశీలించండి.`,
+                notificationType: "DISPUTE_ASSIGNED_AA",
+                category: "DISPUTE",
+                priority: "ACTION",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: disputeId,
+                actionUrl: "/area-admin/complaints",
+                dedupKey: `disp-ref-aa-${disputeId}`
+            });
         }
 
         return res.status(200).json({

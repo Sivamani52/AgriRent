@@ -379,7 +379,64 @@ export default function UserManagement() {
         </div>
       ) : (
         <div className="bg-white rounded-3xl border border-[#e2e8f0] shadow-xs overflow-hidden">
-          <div className="overflow-x-auto">
+          {/* Mobile Cards */}
+          <div className="md:hidden divide-y divide-[#e2e8f0]">
+            {visibleUsers.map((u) => {
+              const isProtected =
+                u.role === 'SUPER_ADMIN' || Number(u.id) === Number(currentUser?.id)
+              return (
+                <div key={`mu-${u.id}`} className="p-4 space-y-2.5 text-xs">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <p className="font-bold text-[#1e293b] truncate">{u.full_name}</p>
+                      <p className="text-[11px] text-[#64748b]">User #{u.id} &bull; {u.role}</p>
+                    </div>
+                    <Badge variant={statusBadgeVariant(u.status)} size="sm">{u.status}</Badge>
+                  </div>
+                  <p className="text-[#1e293b] truncate">{u.email}</p>
+                  <p className="text-[#64748b]">{u.phone || 'N/A'} &bull; {formatLocation(u.location_id)}</p>
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDetails(u)}
+                      className="px-3 py-2 rounded-xl border border-[#e2e8f0] text-[#1e293b] font-semibold"
+                    >
+                      Details
+                    </button>
+                    {!isProtected && u.status !== 'ACTIVE' && (
+                      <button
+                        type="button"
+                        onClick={() => openActionModal(u, 'REACTIVATE')}
+                        className="px-3 py-2 rounded-xl bg-[#f0fdf4] border border-green-200 text-[#166534] font-bold"
+                      >
+                        Reactivate
+                      </button>
+                    )}
+                    {!isProtected && u.status !== 'SUSPENDED' && u.status !== 'BLOCKED' && (
+                      <button
+                        type="button"
+                        onClick={() => openActionModal(u, 'SUSPEND')}
+                        className="px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 font-bold"
+                      >
+                        Suspend
+                      </button>
+                    )}
+                    {!isProtected && u.status !== 'BLOCKED' && (
+                      <button
+                        type="button"
+                        onClick={() => openActionModal(u, 'BLOCK')}
+                        className="px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-700 font-bold"
+                      >
+                        Block
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-left text-xs border-collapse">
               <thead>
                 <tr className="border-b border-[#e2e8f0] bg-slate-50/70 text-[#64748b] font-bold">

@@ -1,4 +1,5 @@
 import axios from 'axios'
+import { getFriendlyErrorMessage } from '../i18n/errorMessages'
 
 // Resolve API base URL from Vite environment variable with safe fallback
 const rawBaseURL =
@@ -17,6 +18,15 @@ const api = axios.create({
   },
 })
 
+function getCurrentLanguage() {
+  try {
+    const lang = localStorage.getItem('agrirent_language')
+    return lang === 'te' ? 'te' : 'en'
+  } catch {
+    return 'en'
+  }
+}
+
 // Request Interceptor: Attach JWT authorization header if present
 api.interceptors.request.use(
   (config) => {
@@ -31,14 +41,23 @@ api.interceptors.request.use(
   }
 )
 
-// Response Interceptor: Normalize responses and error messages
+// Response Interceptor: Normalize responses, refresh notifications after state changes, and humanize error messages
 api.interceptors.response.use(
   (response) => {
+    const method = String(response.config?.method || 'get').toLowerCase()
+    const url = String(response.config?.url || '')
+    if (
+      typeof window !== 'undefined' &&
+      ['post', 'put', 'patch', 'delete'].includes(method) &&
+      !url.includes('/notifications') &&
+      !url.includes('/auth/login')
+    ) {
+      window.dispatchEvent(new CustomEvent('agrirent:refresh-notifications'))
+    }
     return response
   },
   (error) => {
-    // Extract server message or fallback
-    const message =
+    const rawMessage =
       error.response?.data?.message ||
       error.message ||
       'Unable to connect to AgriRent server. Please check your network.'
@@ -55,10 +74,12 @@ api.interceptors.response.use(
       window.dispatchEvent(new CustomEvent('agrirent:unauthorized'))
     }
 
-    // Format error object for clean UI display
+    const message = getFriendlyErrorMessage(rawMessage, status, getCurrentLanguage())
+
     const normalizedError = {
       status,
       message,
+      rawMessage,
       data: error.response?.data || null,
       originalError: error,
     }

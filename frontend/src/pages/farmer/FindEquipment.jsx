@@ -1,21 +1,26 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Tractor,
   AlertCircle,
   RotateCcw,
-  Sparkles,
   ChevronLeft,
   ChevronRight,
+  Navigation,
+  MapPin,
 } from 'lucide-react'
+import useLanguage from '../../hooks/useLanguage'
 import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
 import EquipmentCard from '../../components/farmer/EquipmentCard'
 import EquipmentFilters from '../../components/farmer/EquipmentFilters'
+import SpeakButton from '../../components/common/SpeakButton'
 import { CardGridSkeleton } from '../../components/common/Skeleton'
 
 const ITEMS_PER_PAGE = 12
 
 export default function FindEquipment() {
+  const { language, t } = useLanguage()
   const [equipmentList, setEquipmentList] = useState([])
   const [categories, setCategories] = useState([])
   const [districts, setDistricts] = useState([])
@@ -27,11 +32,11 @@ export default function FindEquipment() {
     category_id: '',
     district: '',
     max_price_per_day: '',
-    sort_by: '',
+    sort_by: 'nearest',
   })
+  const [searchMeta, setSearchMeta] = useState(null)
   const [currentPage, setCurrentPage] = useState(1)
 
-  // Load auxiliary filter data (categories and districts)
   useEffect(() => {
     let isMounted = true
 
@@ -54,7 +59,7 @@ export default function FindEquipment() {
           }
         }
       } catch {
-        // non-blocking for auxiliary filter lists
+        // non-blocking
       }
     }
 
@@ -64,48 +69,38 @@ export default function FindEquipment() {
     }
   }, [])
 
-  // Fetch equipment based on active filters
   const fetchEquipment = useCallback(async (activeFilters) => {
     try {
       setIsLoading(true)
       setError(null)
 
-      const hasFilters = Boolean(
-        activeFilters.name ||
-          activeFilters.category_id ||
-          activeFilters.district ||
-          activeFilters.max_price_per_day
-      )
-
-      let res
-      if (hasFilters) {
-        const params = {
-          limit: 60,
-        }
-        if (activeFilters.name) params.name = activeFilters.name
-        if (activeFilters.category_id) params.category_id = activeFilters.category_id
-        if (activeFilters.district) params.district = activeFilters.district
-        if (activeFilters.max_price_per_day) {
-          params.max_price_per_day = activeFilters.max_price_per_day
-        }
-
-        res = await equipmentService.searchEquipment(params)
-      } else {
-        res = await equipmentService.getAvailableEquipment()
+      const params = {
+        limit: 100,
+        sort_by: activeFilters.sort_by || 'nearest',
       }
+      if (activeFilters.name) params.name = activeFilters.name
+      if (activeFilters.category_id) params.category_id = activeFilters.category_id
+      if (activeFilters.district) params.district = activeFilters.district
+      if (activeFilters.max_price_per_day) {
+        params.max_price_per_day = activeFilters.max_price_per_day
+      }
+
+      const res = await equipmentService.searchEquipment(params)
 
       if (res.success && Array.isArray(res.data)) {
         setEquipmentList(res.data)
+        setSearchMeta(res.searchMeta || null)
       } else {
         setEquipmentList([])
+        setSearchMeta(null)
       }
     } catch (err) {
-      setError(err.message || 'Failed to load equipment. Please check your connection.')
+      setError(err.message || t('common.retry'))
       setEquipmentList([])
     } finally {
       setIsLoading(false)
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -121,7 +116,7 @@ export default function FindEquipment() {
       category_id: '',
       district: '',
       max_price_per_day: '',
-      sort_by: '',
+      sort_by: 'nearest',
     })
     setCurrentPage(1)
   }
@@ -151,58 +146,81 @@ export default function FindEquipment() {
   }, [sortedEquipment, safePage])
 
   return (
-    <div className="space-y-6">
-      {/* Page Title & Intro */}
+    <div className="space-y-6 text-left">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <div className="flex items-center space-x-2">
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-slate-900 tracking-tight">
-              Find Agricultural Equipment
-            </h1>
-            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-              <Sparkles className="w-3 h-3 mr-1" />
-              Verified Only
-            </span>
-          </div>
-          <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Browse verified tractors, harvesters, rotavators, and farm machinery available for rent.
-          </p>
+          <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+            {t('farmer.search.heading')}
+          </h1>
+          <p className="text-sm text-slate-600 mt-1">{t('farmer.search.subheading')}</p>
         </div>
 
-        <div className="text-xs text-slate-500 font-medium">
-          Showing <strong className="text-slate-900">{paginatedEquipment.length}</strong> of{' '}
-          <strong className="text-slate-900">{sortedEquipment.length}</strong> available items
+        <div className="flex items-center gap-3 shrink-0">
+          <SpeakButton text={`${t('farmer.search.heading')} ${t('farmer.search.subheading')}`} />
+          <span className="text-xs sm:text-sm text-slate-600 font-bold">
+            {t('farmer.search.availableNear')}: <strong className="text-[#166534]">{sortedEquipment.length}</strong>
+          </span>
         </div>
       </div>
 
-      {/* Filter Component */}
       <EquipmentFilters
         categories={categories}
         districts={districts}
         filters={filters}
         onChange={handleFilterChange}
         onReset={handleResetFilters}
+        onSearchSubmit={() => fetchEquipment(filters)}
       />
 
-      {/* Error Alert */}
+      {!isLoading && !error && (
+        searchMeta?.hasReferenceCoordinates ? (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-[#f0fdf4] border border-green-300 text-xs sm:text-sm text-[#14532d]">
+            <div className="flex items-center gap-2">
+              <Navigation className="w-4 h-4 text-[#166534] shrink-0" />
+              <span>
+                <strong>{t('farmer.search.nearestLabel')}</strong> &mdash;{' '}
+                {language === 'te'
+                  ? `${searchMeta.referenceLocation} నుండి దూరం ప్రకారం`
+                  : `Sorted by distance from ${searchMeta.referenceLocation}`}
+              </span>
+            </div>
+            <Link to="/profile" className="text-xs font-bold text-[#166534] underline">
+              {language === 'te' ? 'ఊరు మార్చండి' : 'Change Location'}
+            </Link>
+          </div>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 rounded-2xl bg-slate-100 border border-slate-200 text-xs sm:text-sm text-slate-700">
+            <div className="flex items-center gap-2">
+              <MapPin className="w-4 h-4 text-slate-500 shrink-0" />
+              <span>
+                {language === 'te'
+                  ? 'దూరం లెక్కింపు కోసం మీ ప్రొఫైల్‌లో ఊరు ఎంచుకోండి.'
+                  : 'Set your village location in Profile to sort machines nearest to you.'}
+              </span>
+            </div>
+            <Link to="/profile" className="text-xs font-bold text-[#166534] underline">
+              {t('common.myProfile')}
+            </Link>
+          </div>
+        )
+      )}
+
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-start space-x-3 text-red-800 text-sm">
-          <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
-          <div className="flex-1">
-            <span className="font-bold block">Unable to load equipment</span>
-            <span>{error}</span>
+        <div className="p-4 bg-red-50 border border-red-200 rounded-2xl flex items-center justify-between gap-3 text-red-800 text-sm">
+          <div className="flex items-center gap-2.5">
+            <AlertCircle className="w-5 h-5 text-red-600 shrink-0" />
+            <span className="font-semibold">{error}</span>
           </div>
           <button
             type="button"
             onClick={() => fetchEquipment(filters)}
-            className="text-xs font-bold underline hover:text-red-950 shrink-0"
+            className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer shrink-0"
           >
-            Retry
+            {t('common.retry')}
           </button>
         </div>
       )}
 
-      {/* Equipment Cards Grid */}
       {isLoading ? (
         <CardGridSkeleton count={8} />
       ) : paginatedEquipment.length > 0 ? (
@@ -214,54 +232,47 @@ export default function FindEquipment() {
           </div>
 
           {totalPages > 1 && (
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-3 text-xs text-slate-600">
+            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 bg-white rounded-2xl border border-slate-200 px-4 py-3 text-xs sm:text-sm text-slate-600">
               <span>
-                Page <strong className="text-slate-900">{safePage}</strong> of{' '}
-                <strong className="text-slate-900">{totalPages}</strong>
+                Page <strong className="text-slate-900">{safePage}</strong> / <strong>{totalPages}</strong>
               </span>
-              <div className="flex items-center gap-2">
+              <div className="flex items-center space-x-2">
                 <button
                   type="button"
                   disabled={safePage <= 1}
                   onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center px-4 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 disabled:opacity-40 cursor-pointer min-h-[40px]"
                 >
-                  <ChevronLeft className="w-3.5 h-3.5" />
-                  Previous
+                  <ChevronLeft className="w-4 h-4 mr-1" />
+                  <span>{language === 'te' ? 'వెనుకకు' : 'Previous'}</span>
                 </button>
                 <button
                   type="button"
                   disabled={safePage >= totalPages}
                   onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl border border-slate-200 font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                  className="inline-flex items-center px-4 py-2 rounded-xl border border-slate-200 bg-white font-bold text-slate-700 disabled:opacity-40 cursor-pointer min-h-[40px]"
                 >
-                  Next
-                  <ChevronRight className="w-3.5 h-3.5" />
+                  <span>{language === 'te' ? 'తర్వాత' : 'Next'}</span>
+                  <ChevronRight className="w-4 h-4 ml-1" />
                 </button>
               </div>
             </div>
           )}
         </div>
       ) : (
-        /* Empty State */
-        <div className="bg-white rounded-3xl border border-slate-200 p-8 sm:p-12 text-center shadow-2xs space-y-3">
-          <div className="w-16 h-16 rounded-3xl bg-slate-100 text-slate-400 flex items-center justify-center mx-auto">
+        <div className="bg-white rounded-3xl p-10 border border-slate-200 text-center space-y-4">
+          <div className="w-16 h-16 bg-slate-100 text-slate-400 rounded-full flex items-center justify-center mx-auto">
             <Tractor className="w-8 h-8" />
           </div>
-          <h3 className="text-lg font-bold text-slate-900">No Equipment Matches Your Criteria</h3>
-          <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-            We couldn&apos;t find any verified machinery matching your current filters. Try resetting the price range or selecting all categories.
-          </p>
-          <div className="pt-2">
-            <button
-              type="button"
-              onClick={handleResetFilters}
-              className="inline-flex items-center px-4 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-bold shadow-xs transition-colors"
-            >
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-              <span>Reset All Filters</span>
-            </button>
-          </div>
+          <h3 className="text-lg font-bold text-slate-900">{t('farmer.search.noResults')}</h3>
+          <button
+            type="button"
+            onClick={handleResetFilters}
+            className="inline-flex items-center px-5 py-2.5 bg-[#166534] text-white rounded-2xl text-sm font-bold hover:bg-[#14532d] cursor-pointer"
+          >
+            <RotateCcw className="w-4 h-4 mr-2" />
+            <span>{t('common.reset')}</span>
+          </button>
         </div>
       )}
     </div>

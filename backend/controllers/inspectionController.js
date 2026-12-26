@@ -7,6 +7,7 @@ import {
     sendReturnDamageDisputeEmail,
     sendAreaAdminDisputeEmail
 } from "../services/notificationService.js";
+import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
 
 /**
  * Uploads a file buffer directly to Cloudinary
@@ -283,6 +284,33 @@ export const submitInitialInspection = async (req, res) => {
             inspectorRole: role
         }).catch(err => console.error("Inspection submitted email error:", err));
 
+        const targetUserId = role === "OWNER" ? booking.farmer_user_id : booking.owner_user_id;
+        const targetUrl = role === "OWNER" ? `/farmer/inspections/${bookingId}` : `/owner/inspections/${bookingId}`;
+        if (targetUserId) {
+            createNotification({
+                userId: targetUserId,
+                title: role === "OWNER"
+                    ? `Equipment Ready for Collection Check (#${bookingId})`
+                    : `Farmer Submitted Collection Check (#${bookingId})`,
+                titleTe: role === "OWNER"
+                    ? `యంత్రం తీసుకునే పరిశీలన సిద్ధంగా ఉంది (#${bookingId})`
+                    : `రైతు తీసుకునే పరిశీలన పంపారు (#${bookingId})`,
+                message: role === "OWNER"
+                    ? `Owner recorded condition of ${booking.equipment_name}. Please review and confirm collection.`
+                    : `Farmer recorded initial check for ${booking.equipment_name}. Please review and confirm.`,
+                messageTe: role === "OWNER"
+                    ? `యజమాని ${booking.equipment_name} స్థితిని నమోదు చేశారు. దయచేసి సరిచూసి నిర్ధారించండి.`
+                    : `రైతు ${booking.equipment_name} పరిశీలన పంపారు. దయచేసి నిర్ధారించండి.`,
+                notificationType: "INITIAL_INSPECTION_SUBMITTED",
+                category: "INSPECTION",
+                priority: "ACTION",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: targetUrl,
+                dedupKey: `insp-init-sub-${bookingId}-${role}`
+            });
+        }
+
         return res.status(200).json({
             success: true,
             message: "Initial inspection recorded successfully. Please confirm to finalize handover.",
@@ -466,6 +494,39 @@ export const confirmInitialInspection = async (req, res) => {
                 bookingId,
                 equipmentName: booking.equipment_name
             }).catch(err => console.error("Handover email error:", err));
+
+            if (booking.farmer_user_id) {
+                createNotification({
+                    userId: booking.farmer_user_id,
+                    title: `Equipment Collected — Rental Active (#${bookingId})`,
+                    titleTe: `యంత్రం అప్పగించబడింది — అద్దె ప్రారంభమైంది (#${bookingId})`,
+                    message: `Handover completed for ${booking.equipment_name}. Submit return inspection when you finish work.`,
+                    messageTe: `${booking.equipment_name} అప్పగింత పూర్తయింది. పని పూర్తయ్యాక రిటర్న్ పరిశీలన పంపండి.`,
+                    notificationType: "HANDOVER_COMPLETED",
+                    category: "INSPECTION",
+                    priority: "SUCCESS",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: Number(bookingId),
+                    actionUrl: `/farmer/inspections/${bookingId}`,
+                    dedupKey: `handover-frm-${bookingId}`
+                });
+            }
+            if (booking.owner_user_id) {
+                createNotification({
+                    userId: booking.owner_user_id,
+                    title: `Handover Completed — Rental Active (#${bookingId})`,
+                    titleTe: `యంత్రం అప్పగింత పూర్తయింది (#${bookingId})`,
+                    message: `${booking.equipment_name} is now handed over and active with the farmer.`,
+                    messageTe: `${booking.equipment_name} రైతుకు అప్పగించబడింది. అద్దె కాలం ప్రారంభమైంది.`,
+                    notificationType: "HANDOVER_COMPLETED",
+                    category: "INSPECTION",
+                    priority: "SUCCESS",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: Number(bookingId),
+                    actionUrl: `/owner/inspections/${bookingId}`,
+                    dedupKey: `handover-own-${bookingId}`
+                });
+            }
         }
 
         return res.status(200).json({
@@ -745,6 +806,33 @@ export const submitFinalInspection = async (req, res) => {
             stage: "FINAL",
             inspectorRole: role
         }).catch(err => console.error("Final inspection email error:", err));
+
+        const targetUserId = role === "OWNER" ? booking.farmer_user_id : booking.owner_user_id;
+        const targetUrl = role === "OWNER" ? `/farmer/inspections/${bookingId}` : `/owner/inspections/${bookingId}`;
+        if (targetUserId) {
+            createNotification({
+                userId: targetUserId,
+                title: role === "OWNER"
+                    ? `Return Inspection Ready for Confirmation (#${bookingId})`
+                    : `Equipment Return Requested (#${bookingId})`,
+                titleTe: role === "OWNER"
+                    ? `యంత్రం రిటర్న్ పరిశీలన నిర్ధారించండి (#${bookingId})`
+                    : `యంత్రం వాపసు అభ్యర్థన (#${bookingId})`,
+                message: role === "OWNER"
+                    ? `Owner submitted return check for ${booking.equipment_name}. Please review and confirm return.`
+                    : `Farmer submitted return condition for ${booking.equipment_name}. Please inspect and confirm.`,
+                messageTe: role === "OWNER"
+                    ? `యజమాని ${booking.equipment_name} రిటర్న్ పరిశీలన పంపారు. దయచేసి నిర్ధారించండి.`
+                    : `రైతు ${booking.equipment_name} తిరిగి ఇస్తున్నారు. పరిశీలించి నిర్ధారించండి.`,
+                notificationType: "FINAL_INSPECTION_SUBMITTED",
+                category: "INSPECTION",
+                priority: "ACTION",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: targetUrl,
+                dedupKey: `insp-fin-sub-${bookingId}-${role}`
+            });
+        }
 
         return res.status(200).json({
             success: true,
@@ -1042,6 +1130,54 @@ export const confirmFinalInspection = async (req, res) => {
                     equipmentName: booking.equipment_name,
                     damageDescription: damageNotes
                 }).catch(err => console.error("Damage email error:", err));
+
+                if (booking.farmer_user_id) {
+                    createNotification({
+                        userId: booking.farmer_user_id,
+                        title: `Return Damage Dispute Created (#${bookingId})`,
+                        titleTe: `నష్టం పై ఫిర్యాదు నమోదైంది (#${bookingId})`,
+                        message: `Damage was flagged on ${booking.equipment_name} return. Local Area Admin will review the evidence.`,
+                        messageTe: `${booking.equipment_name} వాపసులో నష్టం గుర్తించబడింది. ఏరియా అడ్మిన్ పరిశీలిస్తారు.`,
+                        notificationType: "DAMAGE_DISPUTE_CREATED",
+                        category: "DISPUTE",
+                        priority: "WARNING",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(bookingId),
+                        actionUrl: "/farmer/disputes",
+                        dedupKey: `dmg-disp-frm-${bookingId}`
+                    });
+                }
+                if (booking.owner_user_id) {
+                    createNotification({
+                        userId: booking.owner_user_id,
+                        title: `Damage Dispute Created (#${bookingId})`,
+                        titleTe: `నష్టం ఫిర్యాదు నమోదైంది (#${bookingId})`,
+                        message: `Damage dispute opened for ${booking.equipment_name} return. Area Admin will investigate.`,
+                        messageTe: `${booking.equipment_name} వాపసులో నష్టం ఫిర్యాదు తెరవబడింది. ఏరియా అడ్మిన్ పరిశీలిస్తారు.`,
+                        notificationType: "DAMAGE_DISPUTE_CREATED",
+                        category: "DISPUTE",
+                        priority: "WARNING",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(bookingId),
+                        actionUrl: "/owner/disputes",
+                        dedupKey: `dmg-disp-own-${bookingId}`
+                    });
+                }
+                if (booking.location_id) {
+                    notifyLocationAreaAdmins(booking.location_id, {
+                        title: `Return Damage Dispute Needs Review (#${bookingId})`,
+                        titleTe: `నష్టం ఫిర్యాదు పరిశీలన అవసరం (#${bookingId})`,
+                        message: `Damage was reported during return of ${booking.equipment_name}. Please investigate.`,
+                        messageTe: `${booking.equipment_name} వాపసులో నష్టం నమోదైంది. దయచేసి పరిశీలించండి.`,
+                        notificationType: "DAMAGE_DISPUTE_AA",
+                        category: "DISPUTE",
+                        priority: "ACTION",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(bookingId),
+                        actionUrl: "/area-admin/complaints",
+                        dedupKey: `dmg-disp-aa-${bookingId}`
+                    });
+                }
             } else {
                 sendReturnCompletedEmail({
                     recipientEmail: booking.owner_email,
@@ -1056,6 +1192,39 @@ export const confirmFinalInspection = async (req, res) => {
                     bookingId,
                     equipmentName: booking.equipment_name
                 }).catch(err => console.error("Return complete email error:", err));
+
+                if (booking.farmer_user_id) {
+                    createNotification({
+                        userId: booking.farmer_user_id,
+                        title: `Booking Completed (#${bookingId})`,
+                        titleTe: `బుకింగ్ పూర్తయింది (#${bookingId})`,
+                        message: `Thank you! Your rental for ${booking.equipment_name} is now completed.`,
+                        messageTe: `ధన్యవాదాలు! ${booking.equipment_name} మీ అద్దె పూర్తయింది.`,
+                        notificationType: "RENTAL_COMPLETED",
+                        category: "BOOKING",
+                        priority: "SUCCESS",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(bookingId),
+                        actionUrl: "/farmer/bookings",
+                        dedupKey: `ret-comp-frm-${bookingId}`
+                    });
+                }
+                if (booking.owner_user_id) {
+                    createNotification({
+                        userId: booking.owner_user_id,
+                        title: `Rental Completed (#${bookingId})`,
+                        titleTe: `అద్దె పూర్తయింది (#${bookingId})`,
+                        message: `${booking.equipment_name} was returned cleanly and booking #${bookingId} is completed.`,
+                        messageTe: `${booking.equipment_name} సురక్షితంగా తిరిగి వచ్చింది. బుకింగ్ #${bookingId} పూర్తయింది.`,
+                        notificationType: "RENTAL_COMPLETED",
+                        category: "BOOKING",
+                        priority: "SUCCESS",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(bookingId),
+                        actionUrl: "/owner/bookings",
+                        dedupKey: `ret-comp-own-${bookingId}`
+                    });
+                }
             }
         }
 

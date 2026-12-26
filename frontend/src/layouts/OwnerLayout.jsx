@@ -24,10 +24,13 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
+import useLanguage from '../hooks/useLanguage'
+import LanguageToggle from '../components/common/LanguageToggle'
 import NotificationBell from '../components/notifications/NotificationBell'
 
 export default function OwnerLayout() {
   const { user, logout } = useAuth()
+  const { language, t } = useLanguage()
   const navigate = useNavigate()
   const location = useLocation()
   const [isMobileOpen, setIsMobileOpen] = useState(false)
@@ -42,69 +45,69 @@ export default function OwnerLayout() {
     }
   }
 
-  // Active navigation items for Level 6
+  // Active navigation items for Level 6 (EN / TE)
   const navItems = [
     {
       to: '/owner/dashboard',
-      label: 'Dashboard',
+      label: t('nav.owner.dashboard'),
       icon: LayoutDashboard,
       exact: true,
     },
     {
       to: '/owner/equipment',
-      label: 'My Equipment',
+      label: t('nav.owner.myEquipment'),
       icon: Layers,
       exact: true,
     },
     {
       to: '/owner/equipment/new',
-      label: 'Add Equipment',
+      label: t('nav.owner.addEquipment'),
       icon: PlusCircle,
     },
     {
       to: '/owner/bookings?tab=requests',
-      label: 'Booking Requests',
+      label: t('nav.owner.requests'),
       icon: Inbox,
     },
     {
       to: '/owner/bookings',
-      label: 'My Bookings',
+      label: t('nav.owner.myBookings'),
       icon: CalendarCheck,
       exact: true,
     },
     {
       to: '/owner/bookings?tab=completed',
-      label: 'Rental History',
+      label: t('nav.owner.history'),
       icon: History,
     },
     {
       to: '/owner/inspections',
-      label: 'Inspections',
+      label: t('nav.owner.inspections'),
       icon: ClipboardCheck,
     },
     {
       to: '/owner/payments',
-      label: 'Payments',
+      label: t('nav.owner.payments'),
       icon: CreditCard,
     },
     {
       to: '/owner/refunds',
-      label: 'Refunds',
+      label: t('nav.owner.refunds'),
       icon: Scale,
     },
     {
       to: '/owner/disputes',
-      label: 'Complaints & Disputes',
+      label: t('nav.owner.disputes'),
       icon: AlertCircle,
     },
     {
       to: '/owner/notifications',
-      label: 'Notifications',
+      label: t('nav.owner.notifications'),
       icon: Bell,
     },
     {
       to: '/owner/activity',
-      label: 'Activity History',
+      label: t('nav.owner.activity'),
       icon: Activity,
     },
   ]
@@ -139,12 +142,12 @@ export default function OwnerLayout() {
             <div className="w-10 h-10 rounded-2xl bg-emerald-800 text-white flex items-center justify-center shadow-xs group-hover:bg-emerald-900 transition-colors">
               <Tractor className="w-5 h-5 text-emerald-400" />
             </div>
-            <div>
+            <div className="hidden sm:block">
               <div className="text-xl font-extrabold text-slate-900 tracking-tight leading-none">
                 Agri<span className="text-emerald-700">Rent</span>
               </div>
               <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded mt-0.5 inline-block">
-                Owner Portal
+                {language === 'te' ? 'యజమాని పోర్టల్' : 'Owner Portal'}
               </span>
             </div>
           </Link>
@@ -152,6 +155,7 @@ export default function OwnerLayout() {
 
         {/* Right Actions */}
         <div className="flex items-center space-x-2 sm:space-x-3">
+          <LanguageToggle compact />
           <NotificationBell />
 
           <Link
@@ -164,7 +168,7 @@ export default function OwnerLayout() {
 
           <Link
             to="/profile"
-            className="flex items-center space-x-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors"
+            className="hidden sm:flex items-center space-x-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors"
           >
             <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-700 to-slate-900 text-white font-bold text-xs flex items-center justify-center shadow-xs">
               {getInitials(ownerName)}
@@ -183,10 +187,11 @@ export default function OwnerLayout() {
             type="button"
             onClick={handleLogout}
             className="p-2 sm:px-3 sm:py-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl text-xs font-semibold flex items-center transition-colors"
-            title="Sign out"
+            title={t('common.signOut')}
+            aria-label={t('common.signOut')}
           >
             <LogOut className="w-4 h-4" />
-            <span className="hidden sm:inline-block ml-1.5">Sign Out</span>
+            <span className="hidden sm:inline-block ml-1.5">{t('common.signOut')}</span>
           </button>
         </div>
       </header>

@@ -10,14 +10,23 @@ import {
   Loader2,
   Trash2,
   ClipboardCheck,
+  MapPin,
+  Navigation,
+  ExternalLink,
+  CheckCircle2,
+  ShieldCheck,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
+import useLanguage from '../../hooks/useLanguage'
 import bookingService from '../../services/bookingService'
 
 export default function BookingDetailsModal({ booking, isOpen, onClose, onBookingUpdated }) {
+  const { language } = useLanguage()
+  const isTe = language === 'te'
   const [isCancelling, setIsCancelling] = useState(false)
   const [showCancelPrompt, setShowCancelPrompt] = useState(false)
   const [cancelReason, setCancelReason] = useState('')
+  const [confirmingPickup, setConfirmingPickup] = useState(false)
 
   if (!isOpen || !booking) return null
 
@@ -105,6 +114,63 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
     })
   }
 
+  const canSeePickup = ['ACCEPTED', 'CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(
+    String(booking.status || '').toUpperCase()
+  )
+  const hasPickupCoords =
+    booking.pickup_latitude !== null &&
+    booking.pickup_latitude !== undefined &&
+    booking.pickup_latitude !== '' &&
+    booking.pickup_longitude !== null &&
+    booking.pickup_longitude !== undefined &&
+    booking.pickup_longitude !== ''
+
+  const formattedPickupLine = [
+    booking.pickup_address,
+    booking.pickup_village,
+    booking.pickup_mandal,
+    booking.pickup_district,
+    booking.pickup_pin_code,
+  ]
+    .filter(Boolean)
+    .join(', ')
+
+  const directionsUrl = hasPickupCoords
+    ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+        `${booking.pickup_latitude},${booking.pickup_longitude}`
+      )}`
+    : formattedPickupLine
+    ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(formattedPickupLine)}`
+    : null
+
+  const mapEmbedUrl = hasPickupCoords
+    ? `https://maps.google.com/maps?q=${encodeURIComponent(
+        `${booking.pickup_latitude},${booking.pickup_longitude}`
+      )}&z=15&output=embed`
+    : null
+
+  const handleConfirmNewPickup = async () => {
+    try {
+      setConfirmingPickup(true)
+      const id = booking.booking_id || booking.id
+      const res = await bookingService.confirmPickupLocation(id)
+      if (res?.success) {
+        toast.success(
+          isTe ? 'కొత్త పికప్ చిరునామా నిర్ధారించబడింది!' : 'New pickup location confirmed!'
+        )
+        if (onBookingUpdated) {
+          onBookingUpdated(id, booking.status, res.data)
+        }
+      } else {
+        toast.error(res?.message || 'Failed to confirm pickup location')
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to confirm pickup location')
+    } finally {
+      setConfirmingPickup(false)
+    }
+  }
+
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative my-8 animate-in fade-in zoom-in-95 duration-150">
@@ -165,6 +231,139 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
               </div>
             )}
           </div>
+
+          {/* Pickup Location Card (Shown ONLY after owner accepts booking) */}
+          {canSeePickup ? (
+            <div className="p-4 rounded-2xl bg-[#f0fdf4] border-2 border-emerald-200 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h4 className="text-sm font-extrabold text-[#166534] flex items-center gap-2">
+                  <MapPin className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isTe ? 'యంత్రం తీసుకునే చిరునామా (పికప్)' : 'Equipment Pickup Location'}
+                  </span>
+                </h4>
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-white text-[#166534] border border-green-200 text-[10px] font-bold">
+                  <ShieldCheck className="w-3 h-3" />
+                  {isTe ? 'ఆమోదించిన చిరునామా' : 'Verified Booking Pickup'}
+                </span>
+              </div>
+
+              {booking.pickup_address && (
+                <p className="text-sm font-bold text-slate-900 leading-snug">
+                  {booking.pickup_address}
+                </p>
+              )}
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700 bg-white/80 p-3 rounded-xl border border-green-100">
+                <div>
+                  <span className="text-slate-500 block text-[11px]">
+                    {isTe ? 'గ్రామం, మండలం, జిల్లా' : 'Village, Mandal & District'}
+                  </span>
+                  <span className="font-semibold text-slate-900">
+                    {[booking.pickup_village, booking.pickup_mandal, booking.pickup_district]
+                      .filter(Boolean)
+                      .join(', ') || '—'}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block text-[11px]">
+                    {isTe ? 'పిన్ కోడ్' : 'PIN Code'}
+                  </span>
+                  <span className="font-semibold text-slate-900 font-mono">
+                    {booking.pickup_pin_code || '—'}
+                  </span>
+                </div>
+                {hasPickupCoords && (
+                  <div className="sm:col-span-2 pt-1 border-t border-slate-100 text-[11px] text-slate-600 font-mono">
+                    {isTe ? 'కోఆర్డినేట్లు' : 'Coordinates'}: {booking.pickup_latitude}, {booking.pickup_longitude}
+                  </div>
+                )}
+              </div>
+
+              {/* Owner Updated Pickup Location Confirmation Banner */}
+              {booking.pickup_change_pending && (
+                <div className="p-3.5 rounded-xl bg-amber-50 border-2 border-amber-300 space-y-2.5">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="text-xs font-extrabold text-amber-950">
+                        {isTe
+                          ? 'యజమాని కొత్త పికప్ చిరునామాను ప్రతిపాదించారు'
+                          : 'Owner Proposed a New Pickup Location'}
+                      </p>
+                      <p className="text-[11px] text-amber-900">
+                        {isTe
+                          ? 'మీరు నిర్ధారించే వరకు పాత చిరునామా అలాగే ఉంటుంది:'
+                          : 'Your original pickup address stays locked until you confirm this new location:'}
+                      </p>
+                      <p className="text-xs font-bold text-slate-900 bg-white/90 p-2 rounded-lg border border-amber-200">
+                        {[
+                          booking.pending_pickup_address,
+                          booking.pending_pickup_village,
+                          booking.pending_pickup_mandal,
+                          booking.pending_pickup_district,
+                          booking.pending_pickup_pin_code,
+                        ]
+                          .filter(Boolean)
+                          .join(', ')}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={confirmingPickup}
+                    onClick={handleConfirmNewPickup}
+                    className="w-full py-2.5 px-4 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                  >
+                    {confirmingPickup ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <CheckCircle2 className="w-4 h-4" />
+                    )}
+                    <span>
+                      {isTe ? 'కొత్త చిరునామాను నిర్ధారించండి' : 'Confirm New Pickup Location'}
+                    </span>
+                  </button>
+                </div>
+              )}
+
+              {/* Compact Map Preview */}
+              {mapEmbedUrl && (
+                <div className="rounded-xl overflow-hidden border border-green-200 bg-white h-36">
+                  <iframe
+                    title="Equipment Pickup Location Map Preview"
+                    src={mapEmbedUrl}
+                    className="w-full h-full border-0"
+                    loading="lazy"
+                    referrerPolicy="no-referrer-when-downgrade"
+                  />
+                </div>
+              )}
+
+              {/* Large Get Directions CTA */}
+              {directionsUrl && (
+                <a
+                  href={directionsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full py-3.5 px-4 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-sm font-black flex items-center justify-center gap-2 shadow-sm transition-colors"
+                >
+                  <Navigation className="w-4 h-4" />
+                  <span>{isTe ? 'గూగుల్ మ్యాప్స్‌లో దిశలు చూడండి (Get Directions)' : 'Get Directions'}</span>
+                  <ExternalLink className="w-4 h-4" />
+                </a>
+              )}
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 text-slate-600">
+              <MapPin className="w-4 h-4 text-slate-400 shrink-0" />
+              <span>
+                {isTe
+                  ? 'యజమాని బుకింగ్‌ను ఆమోదించిన తర్వాత యంత్రం తీసుకునే పూర్తి చిరునామా ఇక్కడ కనిపిస్తుంది.'
+                  : 'Exact pickup location and Google Maps directions unlock automatically once the owner accepts your booking.'}
+              </span>
+            </div>
+          )}
 
           {/* Schedule */}
           <div className="grid grid-cols-2 gap-3 p-3.5 bg-emerald-50/50 rounded-2xl border border-emerald-100">

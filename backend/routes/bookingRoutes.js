@@ -8,7 +8,8 @@ import {
     getOwnerBookings,
     acceptBooking,
     rejectBooking,
-    cancelBooking
+    cancelBooking,
+    confirmBookingPickupLocation
 } from "../controllers/bookingController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
 
@@ -47,6 +48,13 @@ router.patch(
     authenticateUser,
     authorizeRoles("FARMER", "AREA_ADMIN", "SUPER_ADMIN"),
     cancelBooking
+);
+
+router.patch(
+    "/bookings/:bookingId/confirm-pickup-location",
+    authenticateUser,
+    authorizeRoles("FARMER"),
+    confirmBookingPickupLocation
 );
 
 router.get(

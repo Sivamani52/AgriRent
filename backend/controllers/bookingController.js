@@ -5,6 +5,65 @@ import {
     sendBookingRejectedEmail,
     sendBookingCancelledEmail
 } from "../services/notificationService.js";
+import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
+import { extractClientIp, logSecurityEvent, monitorBookingBurst } from "../services/securityAuditService.js";
+import { applyBookingPickupPrivacy } from "../utils/pickupLocationHelper.js";
+
+function maskBankAccount(acc) {
+    if (!acc) return null;
+    const str = String(acc);
+    if (str.length <= 4) return "XXXX";
+    return "X".repeat(Math.max(4, str.length - 4)) + str.slice(-4);
+}
+
+function maskUpiId(upi) {
+    if (!upi) return null;
+    const str = String(upi);
+    const atIdx = str.indexOf("@");
+    if (atIdx <= 1) return str;
+    const prefix = str.slice(0, Math.min(2, atIdx));
+    return `${prefix}***${str.slice(atIdx)}`;
+}
+
+function applyOwnerPayoutScoping(row, callerRole) {
+    const rawUpi = row.owner_upi_id || null;
+    const rawHolder = row.owner_account_holder_name || null;
+    const rawAcc = row.owner_bank_account_number || null;
+    const rawIfsc = row.owner_ifsc_code || null;
+    const rawBank = row.owner_bank_name || null;
+
+    const clean = { ...row };
+    delete clean.owner_upi_id;
+    delete clean.owner_account_holder_name;
+    delete clean.owner_bank_account_number;
+    delete clean.owner_ifsc_code;
+    delete clean.owner_bank_name;
+
+    const allowedRole = callerRole === "FARMER" || callerRole === "OWNER" || callerRole === "SUPER_ADMIN";
+    if (!allowedRole) {
+        return clean;
+    }
+
+    if (row.status === "ACCEPTED") {
+        if (rawUpi) clean.owner_upi_id = rawUpi;
+        if (rawHolder) clean.owner_account_holder_name = rawHolder;
+        if (rawAcc) clean.owner_bank_account_number = rawAcc;
+        if (rawIfsc) clean.owner_ifsc_code = rawIfsc;
+        if (rawBank) clean.owner_bank_name = rawBank;
+        return clean;
+    }
+
+    if (["CONFIRMED", "IN_PROGRESS", "COMPLETED", "DISPUTED"].includes(row.status)) {
+        if (rawUpi) clean.owner_upi_id = maskUpiId(rawUpi);
+        if (rawHolder) clean.owner_account_holder_name = rawHolder;
+        if (rawAcc) clean.owner_bank_account_number = maskBankAccount(rawAcc);
+        if (rawIfsc) clean.owner_ifsc_code = rawIfsc;
+        if (rawBank) clean.owner_bank_name = rawBank;
+        if (rawUpi || rawAcc) clean.owner_payout_masked = true;
+    }
+
+    return clean;
+}
 
 export const createBooking = async (req, res) => {
     try {
@@ -69,6 +128,7 @@ export const createBooking = async (req, res) => {
         }
 
         let effectiveFarmerId;
+        let effectiveFarmerUserId;
         let assistedByUserId = null;
 
         // Role-based farmer resolution and ownership check
@@ -88,6 +148,7 @@ export const createBooking = async (req, res) => {
             }
 
             effectiveFarmerId = farmerRows[0].id;
+            effectiveFarmerUserId = req.user.id;
             assistedByUserId = null;
 
             // Reject if farmer attempts to specify a different farmer's ID
@@ -100,7 +161,7 @@ export const createBooking = async (req, res) => {
         } else if (req.user.role === "AREA_ADMIN") {
             // Assisted booking: Area Admin booking on behalf of a farmer
             const [farmerRows] = await pool.query(
-                `SELECT id, location_id
+                `SELECT id, user_id, location_id
                  FROM farmers
                  WHERE id = ?`,
                 [farmer_id]
@@ -115,6 +176,7 @@ export const createBooking = async (req, res) => {
 
             const assistedFarmer = farmerRows[0];
             effectiveFarmerId = assistedFarmer.id;
+            effectiveFarmerUserId = assistedFarmer.user_id;
             assistedByUserId = req.user.id;
 
             // Restrict Area Admin to assigned area
@@ -147,6 +209,7 @@ export const createBooking = async (req, res) => {
                     e.verification_status,
                     e.location_id,
                     e.owner_id,
+                    ou.id AS owner_user_id,
                     ou.email AS owner_email,
                     ou.phone AS owner_phone,
                     ou.full_name AS owner_name
@@ -282,6 +345,67 @@ export const createBooking = async (req, res) => {
                 advanceAmount
             }).catch(err => console.error("Booking request email error:", err));
 
+            // Persistent notifications for Farmer, Owner, and Area Admin (if assisted booking)
+            const notifTasks = [];
+            if (effectiveFarmerUserId) {
+                notifTasks.push(createNotification({
+                    userId: effectiveFarmerUserId,
+                    title: `Booking Request Sent (#${result.insertId})`,
+                    titleTe: `బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`,
+                    message: `Your request for ${selectedEquipment.name} (${start_date} to ${end_date}) has been sent to the owner.`,
+                    messageTe: `${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) కోసం మీ అభ్యర్థన యజమానికి పంపబడింది.`,
+                    notificationType: "BOOKING_SUBMITTED",
+                    category: "BOOKING",
+                    priority: "INFO",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: result.insertId,
+                    actionUrl: "/farmer/bookings",
+                    dedupKey: `bk-sub-frm-${result.insertId}`
+                }));
+            }
+
+            if (selectedEquipment.owner_user_id) {
+                notifTasks.push(createNotification({
+                    userId: selectedEquipment.owner_user_id,
+                    title: `New Booking Request (#${result.insertId})`,
+                    titleTe: `కొత్త బుకింగ్ అభ్యర్థన (#${result.insertId})`,
+                    message: `A farmer requested ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`,
+                    messageTe: `ఒక రైతు ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అడిగారు. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`,
+                    notificationType: "BOOKING_REQUEST_RECEIVED",
+                    category: "BOOKING",
+                    priority: "ACTION",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: result.insertId,
+                    actionUrl: "/owner/bookings?tab=requests",
+                    dedupKey: `bk-sub-own-${result.insertId}`
+                }));
+            }
+
+            if (assistedByUserId && selectedEquipment.location_id) {
+                notifTasks.push(notifyLocationAreaAdmins(selectedEquipment.location_id, {
+                    title: `Assisted Booking Created (#${result.insertId})`,
+                    titleTe: `సహాయ బుకింగ్ నమోదు చేయబడింది (#${result.insertId})`,
+                    message: `Assisted booking for ${selectedEquipment.name} was submitted and is awaiting owner reply.`,
+                    messageTe: `${selectedEquipment.name} కోసం సహాయ బుకింగ్ పంపబడింది. యజమాని సమాధానం కోసం వేచి ఉంది.`,
+                    notificationType: "ASSISTED_BOOKING_CREATED",
+                    category: "BOOKING",
+                    priority: "INFO",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: result.insertId,
+                    actionUrl: "/area-admin/bookings",
+                    dedupKey: `bk-sub-aa-${result.insertId}`
+                }));
+            }
+            if (notifTasks.length > 0) await Promise.allSettled(notifTasks);
+
+            await monitorBookingBurst({
+                farmerId: effectiveFarmerId,
+                farmerUserId: effectiveFarmerUserId,
+                equipmentId: equipment_id,
+                bookingId: result.insertId,
+                ipAddress: extractClientIp(req)
+            });
+
             return res.status(201).json({
                 success: true,
                 message: "Booking request created successfully",
@@ -356,11 +480,26 @@ export const acceptBooking = async (req, res) => {
                 e.status AS equipment_status,
                 e.name AS equipment_name,
                 e.owner_id,
+                e.pickup_address,
+                e.pickup_village,
+                e.pickup_mandal,
+                e.pickup_district,
+                e.pickup_pin_code,
+                e.pickup_latitude,
+                e.pickup_longitude,
+                l.village AS loc_village,
+                l.mandal AS loc_mandal,
+                l.district AS loc_district,
+                l.pin_code AS loc_pin_code,
+                l.latitude AS loc_latitude,
+                l.longitude AS loc_longitude,
+                f.user_id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name
              FROM bookings b
              JOIN equipment e ON b.equipment_id = e.id
+             LEFT JOIN locations l ON e.location_id = l.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
              WHERE b.id = ?
@@ -424,12 +563,46 @@ export const acceptBooking = async (req, res) => {
             Date.now() + 6 * 60 * 60 * 1000
         );
 
+        const snapVillage = booking.pickup_village || booking.loc_village || null;
+        const snapMandal = booking.pickup_mandal || booking.loc_mandal || null;
+        const snapDistrict = booking.pickup_district || booking.loc_district || null;
+        const snapPin = booking.pickup_pin_code || booking.loc_pin_code || null;
+        const snapLat = booking.pickup_latitude !== null && booking.pickup_latitude !== undefined
+            ? booking.pickup_latitude
+            : booking.loc_latitude;
+        const snapLng = booking.pickup_longitude !== null && booking.pickup_longitude !== undefined
+            ? booking.pickup_longitude
+            : booking.loc_longitude;
+        const snapAddress = booking.pickup_address || (
+            [snapVillage, snapMandal, snapDistrict].filter(Boolean).length > 0
+                ? `${[snapVillage, snapMandal, snapDistrict].filter(Boolean).join(", ")} Equipment Yard`
+                : null
+        );
+
         await connection.query(
             `UPDATE bookings
             SET status = 'ACCEPTED',
-                payment_deadline = ?
+                payment_deadline = ?,
+                pickup_address = ?,
+                pickup_village = ?,
+                pickup_mandal = ?,
+                pickup_district = ?,
+                pickup_pin_code = ?,
+                pickup_latitude = ?,
+                pickup_longitude = ?,
+                pickup_change_pending = 0
             WHERE id = ?`,
-            [paymentDeadline, bookingId]
+            [
+                paymentDeadline,
+                snapAddress,
+                snapVillage,
+                snapMandal,
+                snapDistrict,
+                snapPin,
+                snapLat,
+                snapLng,
+                bookingId
+            ]
         );
 
         await connection.commit();
@@ -441,6 +614,34 @@ export const acceptBooking = async (req, res) => {
             bookingId: Number(bookingId),
             advanceAmount: booking.advance_amount
         }).catch(err => console.error("Booking accepted email error:", err));
+
+        if (booking.farmer_user_id) {
+            await createNotification({
+                userId: booking.farmer_user_id,
+                title: `Booking Accepted — Pickup Location Ready (#${bookingId})`,
+                titleTe: `బుకింగ్ ఆమోదించబడింది — యంత్రం తీసుకునే చిరునామా (#${bookingId})`,
+                message: `Your booking has been accepted. You can now view the equipment pickup location.`,
+                messageTe: `మీ బుకింగ్ ఆమోదించబడింది. ఇప్పుడు మీరు యంత్రం తీసుకునే చిరునామాను చూడవచ్చు.`,
+                notificationType: "BOOKING_ACCEPTED",
+                category: "BOOKING",
+                priority: "ACTION",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: `/farmer/bookings?booking_id=${bookingId}`,
+                dedupKey: `bk-acc-${bookingId}`
+            });
+        }
+
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "BOOKING_STATUS_CHANGED",
+            severity: "INFO",
+            entityType: "BOOKING",
+            entityId: Number(bookingId),
+            ipAddress: extractClientIp(req),
+            details: `Booking #${bookingId} accepted by owner`
+        });
 
         return res.status(200).json({
             success: true,
@@ -507,6 +708,7 @@ export const rejectBooking = async (req, res) => {
                 (b.created_at <= DATE_SUB(NOW(), INTERVAL 4 HOUR)) AS is_expired,
                 e.owner_id,
                 e.name AS equipment_name,
+                f.user_id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name
@@ -581,6 +783,34 @@ export const rejectBooking = async (req, res) => {
             reason: reason.trim()
         }).catch(err => console.error("Booking rejected email error:", err));
 
+        if (booking.farmer_user_id) {
+            await createNotification({
+                userId: booking.farmer_user_id,
+                title: `Booking Not Accepted (#${bookingId})`,
+                titleTe: `బుకింగ్ తిరస్కరించబడింది (#${bookingId})`,
+                message: `${booking.equipment_name} could not be booked. Reason: ${reason.trim()}`,
+                messageTe: `${booking.equipment_name} బుకింగ్ ఆమోదించబడలేదు. కారణం: ${reason.trim()}`,
+                notificationType: "BOOKING_REJECTED",
+                category: "BOOKING",
+                priority: "WARNING",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/farmer/bookings",
+                dedupKey: `bk-rej-${bookingId}`
+            });
+        }
+
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "BOOKING_STATUS_CHANGED",
+            severity: "INFO",
+            entityType: "BOOKING",
+            entityId: Number(bookingId),
+            ipAddress: extractClientIp(req),
+            details: `Booking #${bookingId} rejected by owner`
+        });
+
         return res.status(200).json({
             success: true,
             message: "Booking rejected successfully",
@@ -634,6 +864,7 @@ export const cancelBooking = async (req, res) => {
                 e.name AS equipment_name,
                 e.owner_id,
                 e.location_id AS equipment_location_id,
+                ou.id AS owner_user_id,
                 ou.email AS owner_email,
                 ou.phone AS owner_phone,
                 ou.full_name AS owner_name
@@ -738,6 +969,39 @@ export const cancelBooking = async (req, res) => {
             }).catch(err => console.error("Cancel booking owner email error:", err));
         }
 
+        if (booking.farmer_user_id) {
+            createNotification({
+                userId: booking.farmer_user_id,
+                title: `Booking Cancelled (#${bookingId})`,
+                titleTe: `బుకింగ్ రద్దు చేయబడింది (#${bookingId})`,
+                message: `Your booking for ${booking.equipment_name} was cancelled. Reason: ${cancellationReason}`,
+                messageTe: `${booking.equipment_name} కోసం మీ బుకింగ్ రద్దు చేయబడింది. కారణం: ${cancellationReason}`,
+                notificationType: "BOOKING_CANCELLED",
+                category: "BOOKING",
+                priority: "INFO",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/farmer/bookings",
+                dedupKey: `bk-can-frm-${bookingId}`
+            });
+        }
+        if (booking.owner_user_id) {
+            createNotification({
+                userId: booking.owner_user_id,
+                title: `Booking Cancelled (#${bookingId})`,
+                titleTe: `బుకింగ్ రద్దు చేయబడింది (#${bookingId})`,
+                message: `Booking #${bookingId} for ${booking.equipment_name} was cancelled. Reason: ${cancellationReason}`,
+                messageTe: `${booking.equipment_name} బుకింగ్ #${bookingId} రద్దు చేయబడింది. కారణం: ${cancellationReason}`,
+                notificationType: "BOOKING_CANCELLED",
+                category: "BOOKING",
+                priority: "INFO",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/owner/bookings",
+                dedupKey: `bk-can-own-${bookingId}`
+            });
+        }
+
         return res.status(200).json({
             success: true,
             message: "Booking cancelled successfully",
@@ -777,6 +1041,22 @@ export const getBookingById = async (req, res) => {
                 b.assisted_by_user_id,
                 au.full_name AS assisted_by_name,
                 b.cancellation_reason,
+                b.pickup_address,
+                b.pickup_village,
+                b.pickup_mandal,
+                b.pickup_district,
+                b.pickup_pin_code,
+                b.pickup_latitude,
+                b.pickup_longitude,
+                b.pickup_change_pending,
+                b.pending_pickup_address,
+                b.pending_pickup_village,
+                b.pending_pickup_mandal,
+                b.pending_pickup_district,
+                b.pending_pickup_pin_code,
+                b.pending_pickup_latitude,
+                b.pending_pickup_longitude,
+                b.pickup_confirmed_at,
                 b.cancelled_at,
                 b.handover_completed_at,
                 b.return_completed_at,
@@ -797,6 +1077,11 @@ export const getBookingById = async (req, res) => {
                 o.id AS owner_id,
                 o.user_id AS owner_user_id,
                 o.location_id AS owner_location_id,
+                o.upi_id AS owner_upi_id,
+                o.account_holder_name AS owner_account_holder_name,
+                o.bank_account_number AS owner_bank_account_number,
+                o.ifsc_code AS owner_ifsc_code,
+                o.bank_name AS owner_bank_name,
                 ou.full_name AS owner_name,
                 ou.phone AS owner_phone
 
@@ -884,7 +1169,7 @@ export const getBookingById = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            data: bookingData
+            data: applyBookingPickupPrivacy(applyOwnerPayoutScoping(bookingData, role), role)
         });
 
     } catch (error) {
@@ -954,6 +1239,22 @@ export const getFarmerBookings = async (req, res) => {
                 b.status,
                 b.payment_deadline,
                 b.cancellation_reason,
+                b.pickup_address,
+                b.pickup_village,
+                b.pickup_mandal,
+                b.pickup_district,
+                b.pickup_pin_code,
+                b.pickup_latitude,
+                b.pickup_longitude,
+                b.pickup_change_pending,
+                b.pending_pickup_address,
+                b.pending_pickup_village,
+                b.pending_pickup_mandal,
+                b.pending_pickup_district,
+                b.pending_pickup_pin_code,
+                b.pending_pickup_latitude,
+                b.pending_pickup_longitude,
+                b.pickup_confirmed_at,
                 b.cancelled_at,
                 b.handover_completed_at,
                 b.return_completed_at,
@@ -965,6 +1266,11 @@ export const getFarmerBookings = async (req, res) => {
                 e.equipment_type,
 
                 o.id AS owner_id,
+                o.upi_id AS owner_upi_id,
+                o.account_holder_name AS owner_account_holder_name,
+                o.bank_account_number AS owner_bank_account_number,
+                o.ifsc_code AS owner_ifsc_code,
+                o.bank_name AS owner_bank_name,
                 ou.full_name AS owner_name,
                 ou.phone AS owner_phone
 
@@ -985,10 +1291,12 @@ export const getFarmerBookings = async (req, res) => {
             [farmerId]
         );
 
+        const scopedBookings = bookings.map((b) => applyBookingPickupPrivacy(applyOwnerPayoutScoping(b, role), role));
+
         return res.status(200).json({
             success: true,
-            count: bookings.length,
-            data: bookings
+            count: scopedBookings.length,
+            data: scopedBookings
         });
 
     } catch (error) {
@@ -1058,6 +1366,22 @@ export const getOwnerBookings = async (req, res) => {
                 b.status,
                 b.payment_deadline,
                 b.cancellation_reason,
+                b.pickup_address,
+                b.pickup_village,
+                b.pickup_mandal,
+                b.pickup_district,
+                b.pickup_pin_code,
+                b.pickup_latitude,
+                b.pickup_longitude,
+                b.pickup_change_pending,
+                b.pending_pickup_address,
+                b.pending_pickup_village,
+                b.pending_pickup_mandal,
+                b.pending_pickup_district,
+                b.pending_pickup_pin_code,
+                b.pending_pickup_latitude,
+                b.pending_pickup_longitude,
+                b.pickup_confirmed_at,
                 b.cancelled_at,
                 b.handover_completed_at,
                 b.return_completed_at,
@@ -1089,10 +1413,11 @@ export const getOwnerBookings = async (req, res) => {
             [ownerId]
         );
 
+        const scopedOwnerBookings = bookings.map((b) => applyBookingPickupPrivacy(b, role));
         return res.status(200).json({
             success: true,
-            count: bookings.length,
-            data: bookings
+            count: scopedOwnerBookings.length,
+            data: scopedOwnerBookings
         });
 
     } catch (error) {
@@ -1200,6 +1525,22 @@ export const getAllBookings = async (req, res) => {
                 b.status,
                 b.payment_deadline,
                 b.cancellation_reason,
+                b.pickup_address,
+                b.pickup_village,
+                b.pickup_mandal,
+                b.pickup_district,
+                b.pickup_pin_code,
+                b.pickup_latitude,
+                b.pickup_longitude,
+                b.pickup_change_pending,
+                b.pending_pickup_address,
+                b.pending_pickup_village,
+                b.pending_pickup_mandal,
+                b.pending_pickup_district,
+                b.pending_pickup_pin_code,
+                b.pending_pickup_latitude,
+                b.pending_pickup_longitude,
+                b.pickup_confirmed_at,
                 b.cancelled_at,
                 b.handover_completed_at,
                 b.return_completed_at,
@@ -1246,7 +1587,7 @@ export const getAllBookings = async (req, res) => {
                 totalPages: Math.ceil(total / limitNum)
             },
             count: bookings.length,
-            data: bookings
+            data: bookings.map((b) => applyBookingPickupPrivacy(b, role))
         });
     } catch (error) {
         console.error("Get all bookings error:", error.message || error);
@@ -1254,5 +1595,141 @@ export const getAllBookings = async (req, res) => {
             success: false,
             message: "Failed to get bookings"
         });
+    }
+};
+
+/**
+ * Farmer confirms the updated pickup location proposed by the owner after booking acceptance.
+ * PATCH /api/bookings/:bookingId/confirm-pickup-location
+ */
+export const confirmBookingPickupLocation = async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        const { bookingId } = req.params;
+        await connection.beginTransaction();
+
+        const [rows] = await connection.query(
+            `SELECT b.id, b.status, b.pickup_change_pending,
+                    b.pending_pickup_address, b.pending_pickup_village, b.pending_pickup_mandal,
+                    b.pending_pickup_district, b.pending_pickup_pin_code,
+                    b.pending_pickup_latitude, b.pending_pickup_longitude,
+                    f.user_id AS farmer_user_id,
+                    o.user_id AS owner_user_id,
+                    e.name AS equipment_name
+             FROM bookings b
+             JOIN farmers f ON b.farmer_id = f.id
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             WHERE b.id = ?
+             FOR UPDATE`,
+            [bookingId]
+        );
+
+        if (rows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+
+        const booking = rows[0];
+        if (booking.farmer_user_id !== req.user.id) {
+            await connection.rollback();
+            return res.status(403).json({
+                success: false,
+                message: "You are not authorized to confirm pickup location for this booking"
+            });
+        }
+
+        if (!["ACCEPTED", "CONFIRMED"].includes(booking.status)) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "Pickup location confirmation is only available for accepted or confirmed bookings"
+            });
+        }
+
+        if (!booking.pickup_change_pending) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "There is no pending pickup location change to confirm"
+            });
+        }
+
+        await connection.query(
+            `UPDATE bookings
+             SET pickup_address = pending_pickup_address,
+                 pickup_village = pending_pickup_village,
+                 pickup_mandal = pending_pickup_mandal,
+                 pickup_district = pending_pickup_district,
+                 pickup_pin_code = pending_pickup_pin_code,
+                 pickup_latitude = pending_pickup_latitude,
+                 pickup_longitude = pending_pickup_longitude,
+                 pickup_change_pending = 0,
+                 pending_pickup_address = NULL,
+                 pending_pickup_village = NULL,
+                 pending_pickup_mandal = NULL,
+                 pending_pickup_district = NULL,
+                 pending_pickup_pin_code = NULL,
+                 pending_pickup_latitude = NULL,
+                 pending_pickup_longitude = NULL,
+                 pickup_confirmed_at = NOW()
+             WHERE id = ?`,
+            [bookingId]
+        );
+
+        await connection.commit();
+
+        if (booking.owner_user_id) {
+            await createNotification({
+                userId: booking.owner_user_id,
+                title: `Farmer Confirmed New Pickup Location (#${bookingId})`,
+                titleTe: `రైతు కొత్త చిరునామాను నిర్ధారించారు (#${bookingId})`,
+                message: `Farmer confirmed the updated pickup location for ${booking.equipment_name}.`,
+                messageTe: `${booking.equipment_name} కోసం మారిన కొత్త చిరునామాను రైతు నిర్ధారించారు.`,
+                notificationType: "PICKUP_LOCATION_CONFIRMED",
+                category: "BOOKING",
+                priority: "INFO",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/owner/bookings",
+                dedupKey: `bk-pickup-conf-${bookingId}-${Date.now()}`
+            });
+        }
+
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "PICKUP_LOCATION_CONFIRMED",
+            severity: "INFO",
+            entityType: "BOOKING",
+            entityId: Number(bookingId),
+            ipAddress: extractClientIp(req),
+            details: `Farmer confirmed updated pickup location for booking #${bookingId}`
+        });
+
+        return res.status(200).json({
+            success: true,
+            message: "New pickup location confirmed successfully",
+            data: {
+                bookingId: Number(bookingId),
+                pickup_address: booking.pending_pickup_address,
+                pickup_village: booking.pending_pickup_village,
+                pickup_mandal: booking.pending_pickup_mandal,
+                pickup_district: booking.pending_pickup_district,
+                pickup_pin_code: booking.pending_pickup_pin_code,
+                pickup_latitude: booking.pending_pickup_latitude,
+                pickup_longitude: booking.pending_pickup_longitude,
+                pickup_change_pending: false
+            }
+        });
+    } catch (error) {
+        await connection.rollback();
+        console.error("Confirm pickup location error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to confirm pickup location"
+        });
+    } finally {
+        connection.release();
     }
 };

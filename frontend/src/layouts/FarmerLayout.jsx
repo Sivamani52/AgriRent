@@ -13,6 +13,7 @@ import {
   AlertCircle,
   Bell,
   Activity,
+  HelpCircle,
   User,
   LogOut,
   Menu,
@@ -23,10 +24,13 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
+import useLanguage from '../hooks/useLanguage'
 import NotificationBell from '../components/notifications/NotificationBell'
+import LanguageToggle from '../components/common/LanguageToggle'
 
 export default function FarmerLayout() {
   const { user, logout } = useAuth()
+  const { t, language } = useLanguage()
   const navigate = useNavigate()
   const location = useLocation()
   const [isMobileOpen, setIsMobileOpen] = useState(false)
@@ -34,72 +38,26 @@ export default function FarmerLayout() {
   const handleLogout = async () => {
     try {
       await logout()
-      toast.success('Signed out successfully')
+      toast.success(language === 'te' ? 'లాగ్ అవుట్ అయింది' : 'Signed out successfully')
       navigate('/', { replace: true })
     } catch {
       navigate('/login', { replace: true })
     }
   }
 
-  // Active navigation items for Level 5
   const navItems = [
-    {
-      to: '/farmer/dashboard',
-      label: 'Dashboard',
-      icon: LayoutDashboard,
-      exact: true,
-    },
-    {
-      to: '/farmer/equipment',
-      label: 'Find Equipment',
-      icon: Search,
-    },
-    {
-      to: '/farmer/bookings',
-      label: 'My Bookings',
-      icon: CalendarCheck,
-      exact: true,
-    },
-    {
-      to: '/farmer/bookings?status=active',
-      label: 'Active Rentals',
-      icon: Clock,
-    },
-    {
-      to: '/farmer/bookings?status=history',
-      label: 'Booking History',
-      icon: History,
-    },
-    {
-      to: '/farmer/inspections',
-      label: 'Inspections',
-      icon: ClipboardCheck,
-    },
-    {
-      to: '/farmer/payments',
-      label: 'Payments',
-      icon: CreditCard,
-    },
-    {
-      to: '/farmer/refunds',
-      label: 'Refunds',
-      icon: Scale,
-    },
-    {
-      to: '/farmer/disputes',
-      label: 'Complaints & Disputes',
-      icon: AlertCircle,
-    },
-    {
-      to: '/farmer/notifications',
-      label: 'Notifications',
-      icon: Bell,
-    },
-    {
-      to: '/farmer/activity',
-      label: 'Activity History',
-      icon: Activity,
-    },
+    { to: '/farmer/dashboard', label: t('nav.farmer.dashboard'), icon: LayoutDashboard },
+    { to: '/farmer/equipment', label: t('nav.farmer.findEquipment'), icon: Search },
+    { to: '/farmer/bookings', label: t('nav.farmer.myBookings'), icon: CalendarCheck },
+    { to: '/farmer/bookings?status=active', label: t('nav.farmer.activeRentals'), icon: Clock },
+    { to: '/farmer/bookings?status=history', label: t('nav.farmer.history'), icon: History },
+    { to: '/farmer/payments', label: t('nav.farmer.payments'), icon: CreditCard },
+    { to: '/farmer/inspections', label: t('nav.farmer.inspections'), icon: ClipboardCheck },
+    { to: '/farmer/refunds', label: t('nav.farmer.refunds'), icon: Scale },
+    { to: '/farmer/disputes', label: t('nav.farmer.disputes'), icon: AlertCircle },
+    { to: '/farmer/notifications', label: t('nav.farmer.notifications'), icon: Bell },
+    { to: '/farmer/activity', label: t('nav.farmer.activity'), icon: Activity },
+    { to: '/help', label: t('nav.farmer.help'), icon: HelpCircle },
   ]
 
   const getInitials = (name) => {
@@ -112,51 +70,43 @@ export default function FarmerLayout() {
   return (
     <div className="min-h-screen bg-slate-50 flex flex-col">
       {/* Top Navbar */}
-      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs h-16 sm:h-20 flex items-center px-4 sm:px-6 lg:px-8 justify-between">
-        <div className="flex items-center space-x-3">
-          {/* Mobile hamburger */}
+      <header className="sticky top-0 z-40 bg-white/95 backdrop-blur-md border-b border-slate-200 shadow-2xs h-16 sm:h-20 flex items-center px-3 sm:px-6 lg:px-8 justify-between gap-2">
+        <div className="flex items-center space-x-2 sm:space-x-3 min-w-0">
           <button
             type="button"
             onClick={() => setIsMobileOpen(!isMobileOpen)}
-            className="lg:hidden p-2 text-slate-600 hover:text-slate-900 rounded-xl hover:bg-slate-100"
-            aria-label="Toggle navigation menu"
+            className="lg:hidden p-2 text-slate-700 hover:text-slate-900 rounded-xl hover:bg-slate-100 min-h-[42px] min-w-[42px] flex items-center justify-center"
+            aria-label="Toggle menu"
           >
             {isMobileOpen ? <X className="w-6 h-6" /> : <Menu className="w-6 h-6" />}
           </button>
 
-          {/* Brand */}
-          <Link to="/farmer/dashboard" className="flex items-center space-x-3 group">
-            <div className="w-10 h-10 rounded-2xl bg-emerald-700 text-white flex items-center justify-center shadow-xs group-hover:bg-emerald-800 transition-colors">
+          <Link to="/farmer/dashboard" className="flex items-center space-x-2 group min-w-0">
+            <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-2xl bg-[#166534] text-white flex items-center justify-center shadow-xs group-hover:bg-[#14532d] transition-colors shrink-0">
               <Tractor className="w-5 h-5" />
             </div>
-            <div>
-              <div className="text-xl font-extrabold text-slate-900 tracking-tight leading-none">
-                Agri<span className="text-emerald-700">Rent</span>
+            <div className="min-w-0 hidden sm:block">
+              <div className="text-lg sm:text-xl font-extrabold text-slate-900 tracking-tight leading-none truncate">
+                Agri<span className="text-[#166534]">Rent</span>
               </div>
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded mt-0.5 inline-block">
-                Farmer Portal
+              <span className="text-[11px] font-bold text-[#166534] bg-[#f0fdf4] px-2 py-0.5 rounded mt-0.5 inline-block">
+                {language === 'te' ? 'రైతు పోర్టల్' : 'Farmer Portal'}
               </span>
             </div>
           </Link>
         </div>
 
-        {/* Right Actions */}
-        <div className="flex items-center space-x-2 sm:space-x-3">
+        {/* Right Actions: Language Toggle + Notification Bell + Profile + Sign Out */}
+        <div className="flex items-center space-x-1.5 sm:space-x-3 shrink-0">
+          <LanguageToggle compact />
           <NotificationBell />
 
           <Link
-            to="/farmer/equipment"
-            className="hidden sm:inline-flex items-center px-3.5 py-2 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 rounded-xl text-xs font-bold transition-colors"
-          >
-            <Search className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
-            <span>Browse Equipment</span>
-          </Link>
-
-          <Link
             to="/profile"
-            className="flex items-center space-x-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors"
+            className="hidden sm:flex items-center space-x-2 p-1.5 sm:px-3 sm:py-1.5 rounded-xl hover:bg-slate-100 border border-transparent hover:border-slate-200 transition-colors"
+            title={t('common.myProfile')}
           >
-            <div className="w-8 h-8 rounded-xl bg-gradient-to-br from-emerald-600 to-green-800 text-white font-bold text-xs flex items-center justify-center shadow-xs">
+            <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-[#166534] to-green-800 text-white font-bold text-xs flex items-center justify-center shadow-xs shrink-0">
               {getInitials(user?.full_name || user?.fullName)}
             </div>
             <div className="hidden md:block text-left text-xs">
@@ -164,7 +114,7 @@ export default function FarmerLayout() {
                 {user?.full_name || user?.fullName || 'Farmer'}
               </div>
               <div className="text-[11px] text-slate-500 font-mono">
-                {user?.farmer_code || `ID: #${user?.farmer_id || user?.farmerId || user?.id}`}
+                {user?.farmer_code || `#${user?.farmer_id || user?.farmerId || user?.id}`}
               </div>
             </div>
           </Link>
@@ -172,137 +122,119 @@ export default function FarmerLayout() {
           <button
             type="button"
             onClick={handleLogout}
-            className="p-2 sm:px-3 sm:py-2 text-slate-500 hover:text-red-600 hover:bg-red-50 rounded-xl text-xs font-semibold flex items-center transition-colors"
-            title="Sign out"
+            className="p-2 sm:px-3 sm:py-2 text-slate-600 hover:text-red-600 hover:bg-red-50 rounded-xl text-xs font-bold flex items-center transition-colors min-h-[40px]"
+            title={t('common.signOut')}
           >
             <LogOut className="w-4 h-4" />
-            <span className="hidden sm:inline-block ml-1.5">Sign Out</span>
+            <span className="hidden sm:inline-block ml-1.5">{t('common.signOut')}</span>
           </button>
         </div>
       </header>
 
-      {/* Main Container: Sidebar + Outlet */}
       <div className="flex-1 flex overflow-hidden">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex flex-col w-64 bg-white border-r border-slate-200 p-4 space-y-6 shrink-0 overflow-y-auto">
-          {/* Farmer Quick Badge Card */}
-          <div className="p-3.5 bg-gradient-to-br from-emerald-50 to-green-50/50 rounded-2xl border border-emerald-100">
-            <div className="flex items-center space-x-2 text-emerald-950 font-bold text-xs">
-              <div className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Verified Farmer Account</span>
-            </div>
-            <p className="text-[11px] text-emerald-800 mt-1 leading-snug">
-              Rent tractors, tillers, and harvesters directly from verified owners.
-            </p>
-          </div>
-
-          {/* Navigation Links */}
-          <div className="space-y-1">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-slate-400 px-3 mb-1.5">
-              Operations
-            </div>
+        <aside className="hidden lg:flex flex-col w-72 bg-white border-r border-slate-200 p-4 space-y-5 shrink-0 overflow-y-auto">
+          <div className="space-y-1.5">
             {navItems.map((item) => {
               const Icon = item.icon
               const isCurrent = item.to.includes('?')
                 ? location.pathname + location.search === item.to
-                : location.pathname === item.to
+                : location.pathname === item.to && !location.search
 
               return (
                 <NavLink
                   key={item.to}
                   to={item.to}
-                  className={`flex items-center justify-between px-3 py-2.5 rounded-xl text-xs font-semibold transition-all ${
+                  className={`flex items-center justify-between px-3.5 py-3 rounded-2xl text-sm font-bold transition-all min-h-[46px] ${
                     isCurrent
-                      ? 'bg-emerald-700 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                      ? 'bg-[#166534] text-white shadow-xs'
+                      : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
                   }`}
                 >
-                  <div className="flex items-center space-x-2.5">
-                    <Icon className={`w-4 h-4 ${isCurrent ? 'text-white' : 'text-slate-400'}`} />
+                  <div className="flex items-center space-x-3">
+                    <Icon className={`w-5 h-5 shrink-0 ${isCurrent ? 'text-white' : 'text-[#166534]'}`} />
                     <span>{item.label}</span>
                   </div>
-                  {isCurrent && <ChevronRight className="w-3.5 h-3.5 text-white/80" />}
+                  {isCurrent && <ChevronRight className="w-4 h-4 text-white/80 shrink-0" />}
                 </NavLink>
               )
             })}
           </div>
 
-          {/* Account Settings Shortcut */}
-          <div className="pt-4 border-t border-slate-100 space-y-1">
+          <div className="pt-4 border-t border-slate-100 space-y-1.5">
             <NavLink
               to="/profile"
               className={({ isActive }) =>
-                `flex items-center space-x-2.5 px-3 py-2 rounded-xl text-xs font-semibold transition-colors ${
+                `flex items-center space-x-3 px-3.5 py-3 rounded-2xl text-sm font-bold transition-colors ${
                   isActive
-                    ? 'bg-emerald-50 text-emerald-800'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                    ? 'bg-[#f0fdf4] text-[#166534]'
+                    : 'text-slate-700 hover:text-slate-900 hover:bg-slate-100'
                 }`
               }
             >
-              <User className="w-4 h-4 text-slate-400" />
-              <span>My Profile & Location</span>
+              <User className="w-5 h-5 text-[#166534]" />
+              <span>{t('common.myProfile')}</span>
             </NavLink>
 
             <Link
               to="/"
-              className="flex items-center justify-between px-3 py-2 rounded-xl text-xs font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 transition-colors"
+              className="flex items-center justify-between px-3.5 py-3 rounded-2xl text-sm font-semibold text-slate-600 hover:text-slate-900 hover:bg-slate-100 transition-colors"
             >
-              <span>Public Website</span>
-              <ExternalLink className="w-3 h-3 text-slate-400" />
+              <span>{t('common.publicWebsite')}</span>
+              <ExternalLink className="w-4 h-4 text-slate-400" />
             </Link>
           </div>
         </aside>
 
-        {/* Mobile Navigation Drawer */}
+        {/* Mobile Drawer */}
         {isMobileOpen && (
           <div className="fixed inset-0 z-50 lg:hidden bg-black/40 backdrop-blur-xs flex">
-            <div className="w-72 bg-white h-full p-5 flex flex-col justify-between shadow-xl">
-              <div className="space-y-6">
+            <div className="w-80 max-w-[85vw] bg-white h-full p-5 flex flex-col justify-between shadow-xl overflow-y-auto">
+              <div className="space-y-5">
                 <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                   <div className="flex items-center space-x-2.5">
-                    <div className="w-8 h-8 rounded-xl bg-emerald-700 text-white flex items-center justify-center">
-                      <Tractor className="w-4 h-4" />
+                    <div className="w-9 h-9 rounded-xl bg-[#166534] text-white flex items-center justify-center">
+                      <Tractor className="w-5 h-5" />
                     </div>
-                    <span className="font-extrabold text-slate-900 text-base">AgriRent</span>
+                    <span className="font-extrabold text-slate-900 text-lg">AgriRent</span>
                   </div>
                   <button
                     type="button"
                     onClick={() => setIsMobileOpen(false)}
-                    className="p-1.5 text-slate-400 hover:text-slate-700"
+                    className="p-2 text-slate-500 hover:text-slate-800"
+                    aria-label="Close menu"
                   >
-                    <X className="w-5 h-5" />
+                    <X className="w-6 h-6" />
                   </button>
                 </div>
 
-                {/* Farmer Info */}
-                <div className="p-3 bg-slate-50 rounded-xl border border-slate-200">
-                  <div className="text-xs font-bold text-slate-900">{user?.full_name || user?.fullName || 'Farmer'}</div>
-                  <div className="text-[11px] text-slate-500">{user?.email}</div>
-                  <div className="text-[11px] text-emerald-700 font-semibold mt-1 flex items-center">
-                    <MapPin className="w-3 h-3 mr-1" />
-                    <span>Farmer Portal Active</span>
+                <div className="p-3.5 bg-[#f0fdf4] rounded-2xl border border-green-200">
+                  <div className="text-sm font-bold text-slate-900">{user?.full_name || user?.fullName || 'Farmer'}</div>
+                  <div className="text-xs text-[#166534] font-semibold mt-1 flex items-center">
+                    <MapPin className="w-3.5 h-3.5 mr-1 shrink-0" />
+                    <span>{language === 'te' ? 'రైతు ఖాతా' : 'Farmer Account'}</span>
                   </div>
                 </div>
 
-                <div className="space-y-1">
+                <div className="space-y-1.5">
                   {navItems.map((item) => {
                     const Icon = item.icon
                     const isCurrent = item.to.includes('?')
                       ? location.pathname + location.search === item.to
-                      : location.pathname === item.to
+                      : location.pathname === item.to && !location.search
 
                     return (
                       <NavLink
                         key={item.to}
                         to={item.to}
                         onClick={() => setIsMobileOpen(false)}
-                        className={`flex items-center space-x-3 px-3 py-2.5 rounded-xl text-xs font-semibold ${
+                        className={`flex items-center space-x-3 px-3.5 py-3 rounded-2xl text-sm font-bold min-h-[46px] ${
                           isCurrent
-                            ? 'bg-emerald-700 text-white'
+                            ? 'bg-[#166534] text-white'
                             : 'text-slate-700 hover:bg-slate-100'
                         }`}
                       >
-                        <Icon className="w-4 h-4" />
+                        <Icon className="w-5 h-5 shrink-0" />
                         <span>{item.label}</span>
                       </NavLink>
                     )
@@ -310,30 +242,29 @@ export default function FarmerLayout() {
                 </div>
               </div>
 
-              <div className="pt-4 border-t border-slate-100 space-y-2">
+              <div className="pt-4 mt-4 border-t border-slate-100 space-y-2">
                 <Link
                   to="/profile"
                   onClick={() => setIsMobileOpen(false)}
-                  className="flex items-center space-x-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                  className="flex items-center space-x-3 px-3.5 py-3 rounded-2xl text-sm font-bold text-slate-700 hover:bg-slate-100"
                 >
-                  <User className="w-4 h-4 text-slate-400" />
-                  <span>My Profile & Location</span>
+                  <User className="w-5 h-5 text-[#166534]" />
+                  <span>{t('common.myProfile')}</span>
                 </Link>
 
                 <button
                   type="button"
                   onClick={handleLogout}
-                  className="w-full flex items-center space-x-2.5 px-3 py-2 rounded-xl text-xs font-semibold text-red-600 hover:bg-red-50"
+                  className="w-full flex items-center space-x-3 px-3.5 py-3 rounded-2xl text-sm font-bold text-red-600 hover:bg-red-50"
                 >
-                  <LogOut className="w-4 h-4" />
-                  <span>Sign Out</span>
+                  <LogOut className="w-5 h-5" />
+                  <span>{t('common.signOut')}</span>
                 </button>
               </div>
             </div>
           </div>
         )}
 
-        {/* Main Content Area */}
         <main className="flex-1 overflow-y-auto p-4 sm:p-6 lg:p-8">
           <div className="max-w-7xl mx-auto">
             <Outlet />

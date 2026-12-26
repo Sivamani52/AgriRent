@@ -4,29 +4,35 @@ import {
   Tractor,
   Search,
   CalendarCheck,
+  CreditCard,
+  HelpCircle,
+  MapPin,
+  Calendar,
+  Bell,
   Clock,
   CheckCircle2,
-  Calendar,
-  MapPin,
-  Phone,
-  Mail,
-  AlertCircle,
   RotateCcw,
   ChevronRight,
-  ShieldCheck,
-  ArrowRight,
+  AlertCircle,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
+import useNotifications from '../../hooks/useNotifications'
 import bookingService from '../../services/bookingService'
 import locationService from '../../services/locationService'
+import LanguageToggle from '../../components/common/LanguageToggle'
+import SpeakButton from '../../components/common/SpeakButton'
+import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
 import BookingDetailsModal from '../../components/farmer/BookingDetailsModal'
+import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 
 export default function FarmerDashboard() {
   const { user } = useAuth()
+  const { language, t } = useLanguage()
+  const { unreadCount } = useNotifications()
 
   const farmerId = user?.farmerId || user?.farmer_id
-  const farmerName = user?.full_name || user?.fullName || 'Farmer'
-  const farmerCode = user?.farmer_code || user?.farmerCode || `FAR-${String(farmerId || user?.id || 1).padStart(4, '0')}`
+  const farmerName = user?.full_name || user?.fullName || (language === 'te' ? 'రైతు' : 'Farmer')
 
   const [bookings, setBookings] = useState([])
   const [loading, setLoading] = useState(Boolean(farmerId))
@@ -35,58 +41,32 @@ export default function FarmerDashboard() {
   const [selectedBooking, setSelectedBooking] = useState(null)
   const [isDetailsOpen, setIsDetailsOpen] = useState(false)
 
-  // Fetch live bookings
   useEffect(() => {
     let isMounted = true
-    if (!farmerId) {
-      return
-    }
+    if (!farmerId) return
 
     bookingService
       .getFarmerBookings(farmerId)
       .then((res) => {
-        if (isMounted) {
-          if (res?.success && Array.isArray(res.data)) {
-            setBookings(res.data)
-          } else {
-            setBookings([])
-          }
-          setLoading(false)
+        if (!isMounted) return
+        if (res?.success && Array.isArray(res.data)) {
+          setBookings(res.data)
+        } else {
+          setBookings([])
         }
+        setLoading(false)
       })
       .catch((err) => {
-        if (isMounted) {
-          console.error('Failed to load farmer bookings:', err)
-          setError(err.message || 'Unable to load dashboard bookings')
-          setLoading(false)
-        }
+        if (!isMounted) return
+        setError(err.message || t('common.retry'))
+        setLoading(false)
       })
 
     return () => {
       isMounted = false
     }
-  }, [farmerId])
+  }, [farmerId, t])
 
-  const handleRetry = async () => {
-    if (!farmerId) return
-    setLoading(true)
-    setError(null)
-    try {
-      const res = await bookingService.getFarmerBookings(farmerId)
-      if (res.success && Array.isArray(res.data)) {
-        setBookings(res.data)
-      } else {
-        setBookings([])
-      }
-    } catch (err) {
-      console.error('Failed to load farmer bookings:', err)
-      setError(err.message || 'Unable to load dashboard bookings')
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  // Load location info if available
   useEffect(() => {
     let isMounted = true
     if (user?.location_id) {
@@ -106,446 +86,363 @@ export default function FarmerDashboard() {
     }
   }, [user?.location_id])
 
-  // Derive metrics from live data
-  const metrics = useMemo(() => {
-    const total = bookings.length
-    const pending = bookings.filter((b) => b.status === 'PENDING').length
-    const accepted = bookings.filter((b) => b.status === 'ACCEPTED').length
-    const active = bookings.filter((b) => ['CONFIRMED', 'IN_PROGRESS'].includes(b.status)).length
-    const completed = bookings.filter((b) => b.status === 'COMPLETED').length
-    return { total, pending, accepted, active, completed }
+  const handleRetry = async () => {
+    if (!farmerId) return
+    setLoading(true)
+    setError(null)
+    try {
+      const res = await bookingService.getFarmerBookings(farmerId)
+      setBookings(res?.success && Array.isArray(res.data) ? res.data : [])
+    } catch (err) {
+      setError(err.message || t('common.retry'))
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  // Section 5C: Simple Booking Summary
+  const summary = useMemo(() => {
+    return {
+      newRequests: bookings.filter((b) => b.status === 'PENDING').length,
+      accepted: bookings.filter((b) => b.status === 'ACCEPTED').length,
+      collections: bookings.filter((b) => b.status === 'CONFIRMED').length,
+      inUse: bookings.filter((b) => b.status === 'IN_PROGRESS').length,
+      returnPending: bookings.filter((b) => b.status === 'IN_PROGRESS').length,
+    }
   }, [bookings])
 
-  // Recent 5 bookings
-  const recentBookings = useMemo(() => {
-    return [...bookings].slice(0, 5)
-  }, [bookings])
+  const recentBookings = useMemo(() => bookings.slice(0, 5), [bookings])
+
+  const todayFormatted = useMemo(() => {
+    return new Date().toLocaleDateString(language === 'te' ? 'te-IN' : 'en-IN', {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+    })
+  }, [language])
+
+  const locationLabel = locationData
+    ? [locationData.village, locationData.mandal, locationData.district].filter(Boolean).join(', ')
+    : language === 'te'
+    ? 'మీ గ్రామం / మండలం'
+    : 'Your Registered Area'
 
   const formatDate = (dateStr) => {
-    if (!dateStr) return 'N/A'
-    return new Date(dateStr).toLocaleDateString('en-IN', {
+    if (!dateStr) return '—'
+    return new Date(dateStr).toLocaleDateString(language === 'te' ? 'te-IN' : 'en-IN', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
     })
   }
 
-  const getStatusBadge = (status) => {
-    switch (status) {
-      case 'PENDING':
-        return {
-          label: 'Pending Owner',
-          classes: 'bg-amber-50 text-amber-800 border-amber-200',
-          dot: 'bg-amber-500',
-        }
-      case 'ACCEPTED':
-        return {
-          label: 'Accepted',
-          classes: 'bg-blue-50 text-blue-800 border-blue-200',
-          dot: 'bg-blue-500',
-        }
-      case 'CONFIRMED':
-        return {
-          label: 'Confirmed',
-          classes: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-          dot: 'bg-emerald-500',
-        }
-      case 'IN_PROGRESS':
-        return {
-          label: 'Active',
-          classes: 'bg-green-50 text-green-800 border-green-200',
-          dot: 'bg-green-500',
-        }
-      case 'COMPLETED':
-        return {
-          label: 'Completed',
-          classes: 'bg-purple-50 text-purple-800 border-purple-200',
-          dot: 'bg-purple-500',
-        }
-      case 'CANCELLED':
-        return {
-          label: 'Cancelled',
-          classes: 'bg-slate-100 text-slate-700 border-slate-200',
-          dot: 'bg-slate-400',
-        }
-      case 'REJECTED':
-      default:
-        return {
-          label: status || 'Rejected',
-          classes: 'bg-red-50 text-red-800 border-red-200',
-          dot: 'bg-red-500',
-        }
-    }
-  }
+  const spokenSummary =
+    language === 'te'
+      ? `స్వాగతం ${farmerName}. మీ ప్రాంతం ${locationLabel}. మీకు ${unreadCount} కొత్త సూచనలు మరియు ${bookings.length} బుకింగ్‌లు ఉన్నాయి. ట్రాక్టర్ వెతకడానికి యంత్రాలు వెతకండి బటన్ నొక్కండి.`
+      : `Welcome ${farmerName}. Your area is ${locationLabel}. You have ${unreadCount} unread alerts and ${bookings.length} total bookings. Press Find Equipment to search for nearby farm machinery.`
+
+  const mainActions = [
+    {
+      to: '/farmer/equipment',
+      title: t('farmer.card.findTitle'),
+      desc: t('farmer.card.findDesc'),
+      icon: Search,
+      bg: 'bg-[#166534] text-white border-[#166534] hover:bg-[#14532d]',
+      iconBg: 'bg-white/20 text-white',
+      descColor: 'text-emerald-100',
+    },
+    {
+      to: '/farmer/bookings',
+      title: t('farmer.card.bookingsTitle'),
+      desc: t('farmer.card.bookingsDesc'),
+      icon: CalendarCheck,
+      bg: 'bg-white text-slate-900 border-slate-200 hover:border-[#166534] hover:bg-[#f0fdf4]/40',
+      iconBg: 'bg-[#f0fdf4] text-[#166534]',
+      descColor: 'text-slate-600',
+    },
+    {
+      to: '/farmer/payments',
+      title: t('farmer.card.paymentsTitle'),
+      desc: t('farmer.card.paymentsDesc'),
+      icon: CreditCard,
+      bg: 'bg-white text-slate-900 border-slate-200 hover:border-[#166534] hover:bg-[#f0fdf4]/40',
+      iconBg: 'bg-blue-50 text-blue-700',
+      descColor: 'text-slate-600',
+    },
+    {
+      to: '/help',
+      title: t('farmer.card.helpTitle'),
+      desc: t('farmer.card.helpDesc'),
+      icon: HelpCircle,
+      bg: 'bg-white text-slate-900 border-slate-200 hover:border-[#166534] hover:bg-[#f0fdf4]/40',
+      iconBg: 'bg-amber-50 text-amber-700',
+      descColor: 'text-slate-600',
+    },
+  ]
+
+  const summaryItems = [
+    { label: t('farmer.summary.newRequests'), count: summary.newRequests, to: '/farmer/bookings?status=pending', tone: 'bg-amber-50 border-amber-200 text-amber-900' },
+    { label: t('farmer.summary.accepted'), count: summary.accepted, to: '/farmer/bookings?status=accepted', tone: 'bg-blue-50 border-blue-200 text-blue-900' },
+    { label: t('farmer.summary.collections'), count: summary.collections, to: '/farmer/inspections', tone: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
+    { label: t('farmer.summary.inUse'), count: summary.inUse, to: '/farmer/bookings?status=active', tone: 'bg-green-50 border-green-300 text-[#14532d]' },
+    { label: t('farmer.summary.returnPending'), count: summary.returnPending, to: '/farmer/inspections', tone: 'bg-purple-50 border-purple-200 text-purple-900' },
+  ]
 
   return (
-    <div className="space-y-6 sm:space-y-8">
-      {/* 1. Welcome Banner */}
-      <div className="rounded-3xl bg-gradient-to-r from-emerald-800 via-emerald-700 to-green-800 text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
-        <div className="relative z-10 max-w-2xl space-y-2">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-xs text-xs font-semibold text-emerald-100 border border-white/10">
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-300" />
-            <span>Verified Farmer Member &bull; {farmerCode}</span>
-          </div>
-          <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-            Welcome back, {farmerName}!
-          </h1>
-          <p className="text-xs sm:text-sm text-emerald-100 leading-relaxed">
-            Manage your agricultural machinery rentals, review active booking statuses, and discover equipment available in your district.
-          </p>
-        </div>
-
-        {/* Decorative background element */}
-        <div className="absolute right-0 bottom-0 translate-x-8 translate-y-8 opacity-10 pointer-events-none hidden sm:block">
-          <Tractor className="w-64 h-64 text-white" />
-        </div>
-      </div>
-
-      {/* 2. Farmer Profile Summary Card */}
-      <div className="bg-white p-5 sm:p-6 rounded-3xl border border-slate-200 shadow-2xs space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100">
-          <div className="flex items-center space-x-3.5">
-            <div className="w-12 h-12 rounded-2xl bg-emerald-700 text-white flex items-center justify-center font-black text-lg shadow-xs shrink-0">
-              {farmerName.charAt(0).toUpperCase()}
-            </div>
-            <div>
-              <div className="flex items-center space-x-2">
-                <h2 className="text-base font-bold text-slate-900">{farmerName}</h2>
-                <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 uppercase tracking-wide">
-                  Farmer
-                </span>
-              </div>
-              <p className="text-xs text-slate-500 font-mono mt-0.5">
-                Farmer ID: <span className="font-semibold text-slate-700">{farmerCode}</span>
-              </p>
-            </div>
+    <div className="space-y-6 sm:space-y-8 text-left animate-slide-up">
+      {/* A. Welcome Section */}
+      <div className="rounded-3xl bg-white border border-slate-200 p-5 sm:p-7 shadow-2xs space-y-5">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="space-y-1.5">
+            <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">
+              {t('common.welcome', { name: farmerName })}
+            </h1>
+            <p className="text-sm sm:text-base text-slate-600">{t('farmer.dash.subtitle')}</p>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2.5">
+            <LanguageToggle />
+            <SpeakButton text={spokenSummary} />
+          </div>
+        </div>
+
+        {/* Location + Current Date + Notification Indicator */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-slate-100">
           <Link
             to="/profile"
-            className="inline-flex items-center text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline"
+            className="flex items-center gap-3 p-3.5 rounded-2xl bg-[#f0fdf4] border border-green-200 hover:border-[#166534] transition-colors"
           >
-            <span>Update Profile & Location</span>
-            <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+            <div className="w-10 h-10 rounded-xl bg-[#166534] text-white flex items-center justify-center shrink-0">
+              <MapPin className="w-5 h-5" />
+            </div>
+            <div className="min-w-0">
+              <span className="text-xs font-bold text-[#166534] block">{t('farmer.dash.locationLabel')}</span>
+              <span className="text-sm font-extrabold text-slate-900 truncate block">{locationLabel}</span>
+            </div>
           </Link>
-        </div>
 
-        {/* Profile Details Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-          <div className="flex items-center space-x-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100">
-            <Phone className="w-4 h-4 text-slate-400 shrink-0" />
+          <div className="flex items-center gap-3 p-3.5 rounded-2xl bg-slate-50 border border-slate-200">
+            <div className="w-10 h-10 rounded-xl bg-slate-200 text-slate-700 flex items-center justify-center shrink-0">
+              <Calendar className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <span className="text-[10px] font-medium text-slate-400 block uppercase">Phone</span>
-              <span className="font-semibold text-slate-800 truncate block">
-                {user?.phone ? `+91 ${user.phone}` : 'Not provided'}
-              </span>
+              <span className="text-xs font-bold text-slate-500 block">{t('common.today')}</span>
+              <span className="text-sm font-bold text-slate-900 truncate block">{todayFormatted}</span>
             </div>
           </div>
 
-          <div className="flex items-center space-x-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100">
-            <Mail className="w-4 h-4 text-slate-400 shrink-0" />
+          <Link
+            to="/farmer/notifications"
+            className={`flex items-center gap-3 p-3.5 rounded-2xl border transition-colors ${
+              unreadCount > 0
+                ? 'bg-amber-50 border-amber-300 hover:bg-amber-100'
+                : 'bg-slate-50 border-slate-200 hover:border-slate-300'
+            }`}
+          >
+            <div
+              className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                unreadCount > 0 ? 'bg-red-600 text-white' : 'bg-slate-200 text-slate-700'
+              }`}
+            >
+              <Bell className="w-5 h-5" />
+            </div>
             <div className="min-w-0">
-              <span className="text-[10px] font-medium text-slate-400 block uppercase">Email</span>
-              <span className="font-semibold text-slate-800 truncate block">
-                {user?.email || 'Not provided'}
+              <span className="text-xs font-bold text-slate-600 block">{t('common.notifications')}</span>
+              <span className="text-sm font-extrabold text-slate-900 block">
+                {unreadCount > 0
+                  ? t('common.unreadAlerts', { count: unreadCount })
+                  : t('common.noUnreadAlerts')}
               </span>
             </div>
-          </div>
-
-          <div className="flex items-center space-x-2.5 p-3 rounded-2xl bg-slate-50 border border-slate-100">
-            <MapPin className="w-4 h-4 text-emerald-600 shrink-0" />
-            <div className="min-w-0">
-              <span className="text-[10px] font-medium text-slate-400 block uppercase">Location</span>
-              <span className="font-semibold text-slate-800 truncate block">
-                {locationData
-                  ? `${locationData.village || locationData.mandal}, ${locationData.district}`
-                  : 'Assigned District Area'}
-              </span>
-            </div>
-          </div>
+          </Link>
         </div>
       </div>
 
-      {/* 3. Live Statistics Grid */}
-      <div>
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-bold text-slate-800 uppercase tracking-wider">
-            Booking & Rental Overview
-          </h3>
+      {/* B. Four Large Main Action Cards */}
+      <section className="space-y-3">
+        <h2 className="text-lg sm:text-xl font-black text-slate-900">{t('farmer.dash.actionsHeading')}</h2>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {mainActions.map((card) => {
+            const Icon = card.icon
+            return (
+              <Link
+                key={card.to}
+                to={card.to}
+                className={`p-6 rounded-3xl border-2 transition-all shadow-xs hover:shadow-md flex flex-col justify-between gap-4 min-h-[168px] ${card.bg}`}
+              >
+                <div className={`w-14 h-14 rounded-2xl flex items-center justify-center shrink-0 ${card.iconBg}`}>
+                  <Icon className="w-8 h-8" />
+                </div>
+                <div className="space-y-1">
+                  <h3 className="text-lg sm:text-xl font-black tracking-tight">{card.title}</h3>
+                  <p className={`text-sm leading-snug ${card.descColor}`}>{card.desc}</p>
+                </div>
+              </Link>
+            )
+          })}
+        </div>
+      </section>
+
+      {/* C. Simple Booking Summary */}
+      <section className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-lg sm:text-xl font-black text-slate-900">{t('farmer.summary.heading')}</h2>
           <Link
             to="/farmer/bookings"
-            className="text-xs font-semibold text-emerald-700 hover:text-emerald-800 flex items-center"
+            className="inline-flex items-center text-sm font-bold text-[#166534] hover:underline"
           >
-            <span>View All</span>
-            <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+            <span>{t('common.viewAll')}</span>
+            <ChevronRight className="w-4 h-4 ml-0.5" />
           </Link>
         </div>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
-          {/* Total Bookings */}
-          <Link
-            to="/farmer/bookings"
-            className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-emerald-300 hover:shadow-2xs transition-all text-left"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-slate-500">Total Bookings</span>
-              <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
-                <CalendarCheck className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-2xl font-black text-slate-900 mt-2">
-              {loading ? '-' : metrics.total}
-            </div>
-            <span className="text-[11px] text-slate-400 mt-0.5 block">Lifetime bookings</span>
-          </Link>
-
-          {/* Pending Requests */}
-          <Link
-            to="/farmer/bookings?status=pending"
-            className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-amber-300 hover:shadow-2xs transition-all text-left"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-amber-700">Pending</span>
-              <div className="w-8 h-8 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center">
-                <Clock className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-2xl font-black text-amber-900 mt-2">
-              {loading ? '-' : metrics.pending}
-            </div>
-            <span className="text-[11px] text-amber-700/80 mt-0.5 block">Awaiting owner</span>
-          </Link>
-
-          {/* Accepted Bookings */}
-          <Link
-            to="/farmer/bookings?status=accepted"
-            className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-blue-300 hover:shadow-2xs transition-all text-left"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-blue-700">Accepted</span>
-              <div className="w-8 h-8 rounded-xl bg-blue-50 text-blue-700 flex items-center justify-center">
-                <CheckCircle2 className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-2xl font-black text-blue-900 mt-2">
-              {loading ? '-' : metrics.accepted}
-            </div>
-            <span className="text-[11px] text-blue-700/80 mt-0.5 block">Ready for advance</span>
-          </Link>
-
-          {/* Active Rentals */}
-          <Link
-            to="/farmer/bookings?status=active"
-            className="p-4 bg-white rounded-2xl border border-slate-200 hover:border-emerald-300 hover:shadow-2xs transition-all text-left"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-emerald-700">Active Rentals</span>
-              <div className="w-8 h-8 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
-                <Tractor className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-2xl font-black text-emerald-950 mt-2">
-              {loading ? '-' : metrics.active}
-            </div>
-            <span className="text-[11px] text-emerald-700/80 mt-0.5 block">Currently in field</span>
-          </Link>
-
-          {/* Completed Rentals */}
-          <Link
-            to="/farmer/bookings?status=completed"
-            className="col-span-2 sm:col-span-1 p-4 bg-white rounded-2xl border border-slate-200 hover:border-purple-300 hover:shadow-2xs transition-all text-left"
-          >
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-semibold text-purple-700">Completed</span>
-              <div className="w-8 h-8 rounded-xl bg-purple-50 text-purple-700 flex items-center justify-center">
-                <ShieldCheck className="w-4 h-4" />
-              </div>
-            </div>
-            <div className="text-2xl font-black text-purple-900 mt-2">
-              {loading ? '-' : metrics.completed}
-            </div>
-            <span className="text-[11px] text-purple-700/80 mt-0.5 block">Finished rentals</span>
-          </Link>
+          {summaryItems.map((item) => (
+            <Link
+              key={item.label}
+              to={item.to}
+              className={`p-4 rounded-2xl border hover:shadow-xs transition-all flex flex-col justify-between min-h-[104px] ${item.tone}`}
+            >
+              <span className="text-2xl sm:text-3xl font-black">{loading ? '-' : item.count}</span>
+              <span className="text-xs sm:text-sm font-bold leading-snug mt-1">{item.label}</span>
+            </Link>
+          ))}
         </div>
-      </div>
+      </section>
 
-      {/* 4. Quick Action CTA to Find Equipment */}
-      <div className="p-6 bg-gradient-to-br from-emerald-50 via-white to-green-50/50 rounded-3xl border border-emerald-200 flex flex-col md:flex-row md:items-center justify-between gap-5 shadow-2xs">
-        <div className="space-y-1.5 max-w-xl text-left">
-          <div className="inline-flex items-center space-x-1.5 text-xs font-bold text-emerald-800 bg-emerald-100/70 px-2.5 py-0.5 rounded-full">
-            <Search className="w-3.5 h-3.5" />
-            <span>Direct Farmer-to-Owner Machinery Rental</span>
-          </div>
-          <h3 className="text-lg font-extrabold text-slate-900">
-            Need equipment for your upcoming season?
-          </h3>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Browse verified tractors, harvesters, rotavators, and sprayers with transparent daily rates and local support from your Area Administrator.
-          </p>
-        </div>
-
-        <Link
-          to="/farmer/equipment"
-          className="inline-flex items-center justify-center px-5 py-3 bg-emerald-700 hover:bg-emerald-800 text-white rounded-2xl text-xs font-bold shadow-xs hover:shadow-md transition-all shrink-0"
-        >
-          <span>Find Equipment Now</span>
-          <ArrowRight className="w-4 h-4 ml-2" />
-        </Link>
-      </div>
-
-      {/* 5. Recent Booking Activity */}
-      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xs overflow-hidden">
-        <div className="p-5 border-b border-slate-100 flex items-center justify-between">
-          <div>
-            <h3 className="text-base font-bold text-slate-900">Recent Booking Activity</h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Your latest rental requests and status updates from equipment owners.
-            </p>
-          </div>
-
-          <Link
-            to="/farmer/bookings"
-            className="text-xs font-bold text-emerald-700 hover:text-emerald-800 flex items-center"
-          >
-            <span>View All ({bookings.length})</span>
-            <ChevronRight className="w-3.5 h-3.5 ml-0.5" />
+      {/* D. Recent Bookings with Human-Readable Status & 8-Step Progress */}
+      <section className="bg-white rounded-3xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div className="p-5 sm:p-6 border-b border-slate-100 flex items-center justify-between gap-3">
+          <h2 className="text-lg font-black text-slate-900">{t('farmer.summary.recentHeading')}</h2>
+          <Link to="/farmer/bookings" className="text-sm font-bold text-[#166534] hover:underline">
+            {t('common.viewAll')} ({bookings.length})
           </Link>
         </div>
 
-        {/* Loading State */}
         {loading && (
           <div className="p-6 space-y-3">
             {[1, 2, 3].map((n) => (
-              <div key={n} className="h-16 bg-slate-100 rounded-2xl animate-pulse" />
+              <div key={n} className="h-20 bg-slate-100 rounded-2xl animate-pulse" />
             ))}
           </div>
         )}
 
-        {/* Error State */}
         {!loading && error && (
           <div className="p-8 text-center space-y-3">
-            <AlertCircle className="w-8 h-8 text-red-500 mx-auto" />
-            <h4 className="text-sm font-bold text-slate-900">Failed to load booking activity</h4>
-            <p className="text-xs text-slate-500">{error}</p>
+            <AlertCircle className="w-10 h-10 text-red-500 mx-auto" />
+            <p className="text-sm font-semibold text-red-700">{error}</p>
             <button
               type="button"
               onClick={handleRetry}
-              className="inline-flex items-center px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold"
+              className="inline-flex items-center gap-2 px-5 py-2.5 bg-[#166534] text-white rounded-xl text-sm font-bold cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 mr-1.5" />
-              <span>Retry</span>
+              <RotateCcw className="w-4 h-4" />
+              <span>{t('common.retry')}</span>
             </button>
           </div>
         )}
 
-        {/* Empty State */}
         {!loading && !error && recentBookings.length === 0 && (
-          <div className="p-10 text-center space-y-3">
-            <div className="w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-700 flex items-center justify-center mx-auto">
-              <Calendar className="w-7 h-7" />
+          <div className="p-8 sm:p-12 text-center space-y-3">
+            <div className="w-16 h-16 rounded-3xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center mx-auto">
+              <Tractor className="w-9 h-9" />
             </div>
-            <h4 className="text-sm font-bold text-slate-900">No bookings yet</h4>
-            <p className="text-xs text-slate-500 max-w-sm mx-auto">
-              You haven&apos;t placed any rental requests yet. Explore available equipment to find what you need.
-            </p>
+            <h3 className="text-lg font-bold text-slate-900">{t('farmer.summary.emptyTitle')}</h3>
+            <p className="text-sm text-slate-600 max-w-md mx-auto">{t('farmer.summary.emptyDesc')}</p>
             <Link
               to="/farmer/equipment"
-              className="inline-flex items-center px-4 py-2 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold transition-colors"
+              className="inline-flex items-center gap-2 px-6 py-3 bg-[#166534] hover:bg-[#14532d] text-white rounded-2xl text-sm font-bold shadow-xs"
             >
-              <Search className="w-3.5 h-3.5 mr-1.5" />
-              <span>Browse Equipment</span>
+              <Search className="w-4 h-4" />
+              <span>{t('farmer.card.findTitle')}</span>
             </Link>
           </div>
         )}
 
-        {/* List of Recent Bookings */}
         {!loading && !error && recentBookings.length > 0 && (
           <div className="divide-y divide-slate-100">
             {recentBookings.map((b) => {
-              const id = b.booking_id || b.id
-              const badgeMeta = getStatusBadge(b.status)
-
+              const info = getFriendlyBookingStatus(b.status, language)
               return (
-                <div
-                  key={id}
-                  className="p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/80 transition-colors"
-                >
-                  <div className="flex items-center space-x-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
-                      <Tractor className="w-5 h-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center space-x-2">
-                        <span className="font-bold text-sm text-slate-900 truncate">
-                          {b.equipment_name || 'Machinery'}
-                        </span>
-                        <span className="font-mono text-[10px] font-bold text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
-                          #BK-{String(id).padStart(5, '0')}
-                        </span>
-                      </div>
-                      <div className="flex items-center text-xs text-slate-500 space-x-2 mt-0.5">
+                <div key={b.booking_id} className="p-5 sm:p-6 space-y-3 hover:bg-slate-50/70 transition-colors">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+                        {b.equipment_name || 'Equipment'}
+                      </h3>
+                      <p className="text-xs sm:text-sm text-slate-600 flex items-center gap-1.5">
+                        <Clock className="w-4 h-4 text-[#166534] shrink-0" />
                         <span>
-                          {formatDate(b.start_date)} &mdash; {formatDate(b.end_date)}
+                          {formatDate(b.start_date)} → {formatDate(b.end_date)}
                         </span>
-                        <span>&bull;</span>
-                        <span>Owner: {b.owner_name || 'Verified Owner'}</span>
-                      </div>
+                      </p>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span
+                        className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full text-xs sm:text-sm font-bold border ${info.tone}`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${info.dot}`} />
+                        <span>{info.label}</span>
+                      </span>
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedBooking(b)
+                          setIsDetailsOpen(true)
+                        }}
+                        className="px-4 py-2 rounded-xl bg-slate-100 hover:bg-[#166534] text-slate-800 hover:text-white text-xs sm:text-sm font-bold transition-colors cursor-pointer min-h-[40px]"
+                      >
+                        {t('common.open')}
+                      </button>
                     </div>
                   </div>
 
-                  <div className="flex items-center justify-between sm:justify-end space-x-4">
-                    <div className="text-left sm:text-right">
-                      <div className="text-xs font-bold text-slate-900">
-                        ₹{Number(b.total_amount || 0).toLocaleString('en-IN')}
+                  {info.next && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-2xl bg-[#f0fdf4] border border-green-200 text-xs sm:text-sm text-[#14532d]">
+                      <div className="flex items-center gap-2">
+                        <CheckCircle2 className="w-4 h-4 shrink-0 text-[#166534]" />
+                        <span>
+                          <strong>{t('farmer.summary.nextStep')}:</strong> {info.next}
+                        </span>
                       </div>
-                      <div className="text-[10px] text-emerald-700 font-semibold">
-                        Advance: ₹{Number(b.advance_amount || 0).toLocaleString('en-IN')}
-                      </div>
+                      {b.status === 'ACCEPTED' && (
+                        <Link
+                          to={`/farmer/payments?booking_id=${b.booking_id}`}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#166534] text-white text-xs font-bold hover:bg-[#14532d]"
+                        >
+                          {t('farmer.card.paymentsTitle')}
+                        </Link>
+                      )}
+                      {['CONFIRMED', 'IN_PROGRESS'].includes(b.status) && (
+                        <Link
+                          to={`/farmer/inspections/${b.booking_id}`}
+                          className="px-3.5 py-1.5 rounded-xl bg-[#166534] text-white text-xs font-bold hover:bg-[#14532d]"
+                        >
+                          {t('nav.farmer.inspections')}
+                        </Link>
+                      )}
                     </div>
+                  )}
 
-                    <span
-                      className={`inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-bold border ${badgeMeta.classes}`}
-                    >
-                      <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${badgeMeta.dot}`} />
-                      {badgeMeta.label}
-                    </span>
-
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedBooking(b)
-                        setIsDetailsOpen(true)
-                      }}
-                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-colors"
-                    >
-                      Details
-                    </button>
-                  </div>
+                  <BookingProgressSteps bookingStatus={b.status} compact />
                 </div>
               )
             })}
           </div>
         )}
-      </div>
+      </section>
 
-      {/* Booking Details Modal */}
-      {selectedBooking && (
-        <BookingDetailsModal
-          booking={selectedBooking}
-          isOpen={isDetailsOpen}
-          onClose={() => {
-            setIsDetailsOpen(false)
-            setSelectedBooking(null)
-          }}
-          onBookingUpdated={(bId, newStatus) => {
-            setBookings((prev) =>
-              prev.map((b) =>
-                (b.booking_id || b.id) === Number(bId) ? { ...b, status: newStatus } : b
-              )
-            )
-          }}
-        />
-      )}
+      <BookingDetailsModal
+        booking={selectedBooking}
+        isOpen={isDetailsOpen}
+        onClose={() => {
+          setIsDetailsOpen(false)
+          setSelectedBooking(null)
+        }}
+      />
     </div>
   )
 }

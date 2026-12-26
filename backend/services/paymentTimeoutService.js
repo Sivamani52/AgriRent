@@ -8,6 +8,7 @@ import {
     sendAreaAdminDisputeEmail,
     sendSuperAdminEscalationEmail
 } from "./notificationService.js";
+import { createNotification } from "./inAppNotificationService.js";
 
 /**
  * Distributed lock utility using MySQL GET_LOCK to prevent multi-instance race conditions
@@ -79,6 +80,23 @@ export const checkBookingAcceptanceTimeouts = async () => {
                     bookingId: booking.booking_id,
                     equipmentName: booking.equipment_name
                 }).catch(err => console.error("Booking reminder email error:", err));
+
+                if (booking.owner_user_id) {
+                    createNotification({
+                        userId: booking.owner_user_id,
+                        title: `Reminder: Booking Request Waiting (#${booking.booking_id})`,
+                        titleTe: `గుర్తు: బుకింగ్ అభ్యర్థన వేచి ఉంది (#${booking.booking_id})`,
+                        message: `Please accept or decline booking #${booking.booking_id} for ${booking.equipment_name} soon before it expires.`,
+                        messageTe: `${booking.equipment_name} బుకింగ్ #${booking.booking_id} గడువు ముగియకముందే త్వరగా ఆమోదించండి లేదా తిరస్కరించండి.`,
+                        notificationType: "BOOKING_ACCEPTANCE_REMINDER",
+                        category: "BOOKING",
+                        priority: "ACTION",
+                        relatedEntityType: "BOOKING",
+                        relatedEntityId: Number(booking.booking_id),
+                        actionUrl: "/owner/bookings?tab=requests",
+                        dedupKey: `bk-rem-own-${booking.booking_id}`
+                    });
+                }
             }
         }
 
@@ -88,9 +106,11 @@ export const checkBookingAcceptanceTimeouts = async () => {
                 b.id AS booking_id,
                 b.equipment_id,
                 b.created_at,
+                ou.id AS owner_user_id,
                 ou.email AS owner_email,
                 ou.full_name AS owner_name,
                 ou.phone AS owner_phone,
+                fu.id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.full_name AS farmer_name,
                 fu.phone AS farmer_phone,
@@ -197,6 +217,39 @@ export const checkBookingAcceptanceTimeouts = async () => {
                         bookingId: booking.booking_id,
                         equipmentName: booking.equipment_name
                     }).catch(err => console.error("Owner auto-cancel email error:", err));
+
+                    if (booking.farmer_user_id) {
+                        createNotification({
+                            userId: booking.farmer_user_id,
+                            title: `Booking Expired & Cancelled (#${booking.booking_id})`,
+                            titleTe: `గడువు ముగిసినందున బుకింగ్ రద్దైంది (#${booking.booking_id})`,
+                            message: `Owner did not reply in time for ${booking.equipment_name}. You can try another nearby equipment.`,
+                            messageTe: `${booking.equipment_name} కోసం యజమాని సమయానికి స్పందించలేదు. మీరు దగ్గరలోని మరో యంత్రం బుక్ చేసుకోవచ్చు.`,
+                            notificationType: "BOOKING_TIMEOUT_CANCELLED",
+                            category: "BOOKING",
+                            priority: "WARNING",
+                            relatedEntityType: "BOOKING",
+                            relatedEntityId: Number(booking.booking_id),
+                            actionUrl: "/farmer/equipment",
+                            dedupKey: `bk-exp-frm-${booking.booking_id}`
+                        });
+                    }
+                    if (booking.owner_user_id) {
+                        createNotification({
+                            userId: booking.owner_user_id,
+                            title: `Booking Expired & Cancelled (#${booking.booking_id})`,
+                            titleTe: `గడువు ముగిసినందున బుకింగ్ రద్దైంది (#${booking.booking_id})`,
+                            message: `Booking #${booking.booking_id} for ${booking.equipment_name} expired because it was not accepted within 4 hours.`,
+                            messageTe: `${booking.equipment_name} బుకింగ్ #${booking.booking_id} 4 గంటల్లో ఆమోదించనందున రద్దైంది.`,
+                            notificationType: "BOOKING_TIMEOUT_CANCELLED",
+                            category: "BOOKING",
+                            priority: "WARNING",
+                            relatedEntityType: "BOOKING",
+                            relatedEntityId: Number(booking.booking_id),
+                            actionUrl: "/owner/bookings",
+                            dedupKey: `bk-exp-own-${booking.booking_id}`
+                        });
+                    }
                 }
 
             } catch (err) {

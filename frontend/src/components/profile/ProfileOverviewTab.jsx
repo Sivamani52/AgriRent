@@ -268,37 +268,72 @@ export default function ProfileOverviewTab({ user, locationData, onEditClick }) 
 
         {/* 2. OWNER VIEW */}
         {user?.role === 'OWNER' && (
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
-              <div className="text-xs text-slate-500 font-medium">Owner Verification</div>
-              <div className="mt-1">
-                {user?.verification_status === 'VERIFIED' ? (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800">
-                    <CheckCircle2 className="w-3 h-3 mr-1" /> Verified Owner
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-800">
-                    <Clock className="w-3 h-3 mr-1" /> Verification Pending
-                  </span>
-                )}
+          <div className="space-y-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+              <div className="p-4 bg-slate-50 rounded-xl border border-slate-200">
+                <div className="text-xs text-slate-500 font-medium">Owner Verification</div>
+                <div className="mt-1">
+                  {user?.verification_status === 'VERIFIED' ? (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-emerald-100 text-emerald-800">
+                      <CheckCircle2 className="w-3 h-3 mr-1" /> Verified Owner
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-100 text-amber-800">
+                      <Clock className="w-3 h-3 mr-1" /> Verification Pending
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-slate-500 mt-1">Verified by Area Admin team</div>
               </div>
-              <div className="text-xs text-slate-500 mt-1">Verified by Area Admin team</div>
+
+              <div className="p-4 bg-blue-50/60 rounded-xl border border-blue-100">
+                <div className="text-xs text-blue-800 font-medium">Listed Machinery</div>
+                <div className="text-2xl font-black text-blue-900 mt-1">
+                  {activityData.equipmentCount}
+                </div>
+                <div className="text-xs text-blue-700 mt-1">Tractors & implements registered</div>
+              </div>
+
+              <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-100">
+                <div className="text-xs text-emerald-800 font-medium">Booking Requests</div>
+                <div className="text-2xl font-black text-emerald-900 mt-1">
+                  {activityData.bookingCount}
+                </div>
+                <div className="text-xs text-emerald-700 mt-1">Rental requests received</div>
+              </div>
             </div>
 
-            <div className="p-4 bg-blue-50/60 rounded-xl border border-blue-100">
-              <div className="text-xs text-blue-800 font-medium">Listed Machinery</div>
-              <div className="text-2xl font-black text-blue-900 mt-1">
-                {activityData.equipmentCount}
+            <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-1 text-xs">
+                <div className="font-bold text-slate-800">
+                  Advance Payment Reception (UPI / Bank Transfer)
+                </div>
+                <div className="text-slate-600 flex flex-wrap gap-x-4 gap-y-1">
+                  <span>
+                    UPI ID: <strong className="font-mono text-slate-900">{user?.upi_id || 'Not configured'}</strong>
+                  </span>
+                  <span>
+                    Bank A/C:{' '}
+                    <strong className="font-mono text-slate-900">
+                      {user?.bank_account_number
+                        ? `${'X'.repeat(Math.max(4, String(user.bank_account_number).length - 4))}${String(user.bank_account_number).slice(-4)}`
+                        : 'Not configured'}
+                    </strong>
+                  </span>
+                  {user?.ifsc_code && (
+                    <span>
+                      IFSC: <strong className="font-mono text-slate-900">{user.ifsc_code}</strong>
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="text-xs text-blue-700 mt-1">Tractors & implements registered</div>
-            </div>
-
-            <div className="p-4 bg-emerald-50/60 rounded-xl border border-emerald-100">
-              <div className="text-xs text-emerald-800 font-medium">Booking Requests</div>
-              <div className="text-2xl font-black text-emerald-900 mt-1">
-                {activityData.bookingCount}
-              </div>
-              <div className="text-xs text-emerald-700 mt-1">Rental requests received</div>
+              <button
+                type="button"
+                onClick={onEditClick}
+                className="text-xs font-bold text-emerald-700 hover:text-emerald-800 underline shrink-0 text-left"
+              >
+                Update Payout Details
+              </button>
             </div>
           </div>
         )}

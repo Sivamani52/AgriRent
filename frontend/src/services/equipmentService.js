@@ -9,8 +9,8 @@ export const equipmentService = {
    * Get all verified available equipment
    * GET /api/equipment
    */
-  async getAvailableEquipment() {
-    const response = await api.get('/equipment')
+  async getAvailableEquipment(params = {}) {
+    const response = await api.get('/equipment', { params })
     return response.data
   },
 
@@ -69,6 +69,15 @@ export const equipmentService = {
    */
   async updateEquipment(equipmentId, payload) {
     const response = await api.put(`/equipment/${equipmentId}`, payload)
+    return response.data
+  },
+
+  /**
+   * Update equipment pickup location only
+   * PATCH /api/equipment/:equipmentId/pickup-location
+   */
+  async updatePickupLocation(equipmentId, payload) {
+    const response = await api.patch(`/equipment/${equipmentId}/pickup-location`, payload)
     return response.data
   },
 

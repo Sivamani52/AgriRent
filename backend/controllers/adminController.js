@@ -6,6 +6,7 @@ import {
     sendAccountActionEmail,
     sendSuperAdminEscalationEmail
 } from "../services/notificationService.js";
+import { createNotification, notifyLocationAreaAdmins, notifySuperAdmins } from "../services/inAppNotificationService.js";
 
 const VALID_CASE_STATUSES = [
     "OPEN",
@@ -548,7 +549,7 @@ export const requestAdditionalEvidence = async (req, res) => {
         // Lock dispute row
         const [disputes] = await connection.query(
             `SELECT rd.id, rd.booking_id, rd.status, rd.assigned_area_admin_id,
-                    aa.id AS area_admin_id, u.email AS admin_email, u.phone AS admin_phone, u.full_name AS admin_name
+                    aa.id AS area_admin_id, aa.user_id AS admin_user_id, u.email AS admin_email, u.phone AS admin_phone, u.full_name AS admin_name
              FROM refund_disputes rd
              LEFT JOIN area_admins aa ON rd.assigned_area_admin_id = aa.id
              LEFT JOIN users u ON aa.user_id = u.id
@@ -602,6 +603,23 @@ export const requestAdditionalEvidence = async (req, res) => {
                 bookingId: dispute.booking_id,
                 instructions: instructions.trim()
             }).catch(err => console.error("Evidence request email error:", err));
+        }
+
+        if (dispute.admin_user_id) {
+            createNotification({
+                userId: dispute.admin_user_id,
+                title: `Dispute Remanded — More Evidence Needed (#${disputeId})`,
+                titleTe: `ఫిర్యాదుకు మరిన్ని ఆధారాలు కావాలి (#${disputeId})`,
+                message: `Super Admin requested additional investigation details for Dispute #${disputeId}: ${instructions.trim()}`,
+                messageTe: `ఫిర్యాదు #${disputeId} పై మరిన్ని ఆధారాలు పంపమని సూపర్ అడ్మిన్ కోరారు: ${instructions.trim()}`,
+                notificationType: "DISPUTE_REMANDED",
+                category: "DISPUTE",
+                priority: "ACTION",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: "/area-admin/complaints",
+                dedupKey: `disp-remand-${disputeId}-${Date.now()}`
+            });
         }
 
         return res.status(200).json({
@@ -684,12 +702,15 @@ export const submitFinalDisputeDecision = async (req, res) => {
                 e.name AS equipment_name,
                 bp.amount AS payment_amount,
                 bp.refund_status,
+                fu.id AS farmer_user_id,
                 fu.email AS farmer_email,
                 fu.phone AS farmer_phone,
                 fu.full_name AS farmer_name,
+                ou.id AS owner_user_id,
                 ou.email AS owner_email,
                 ou.phone AS owner_phone,
                 ou.full_name AS owner_name,
+                aau.id AS admin_user_id,
                 aau.email AS admin_email,
                 aau.phone AS admin_phone,
                 aau.full_name AS admin_name
@@ -871,6 +892,64 @@ export const submitFinalDisputeDecision = async (req, res) => {
             }).catch(err => console.error("Area Admin decision email error:", err));
         }
 
+        const decisionLabel =
+            decision === "REFUND_REQUIRED"
+                ? "Refund Approved"
+                : decision === "REFUND_CONFIRMED"
+                ? "Refund Confirmed"
+                : decision === "ACCOUNT_ACTION_REQUIRED"
+                ? "Admin Action Ordered"
+                : "Dispute Closed";
+
+        if (d.farmer_user_id) {
+            createNotification({
+                userId: d.farmer_user_id,
+                title: `Final Dispute Decision: ${decisionLabel} (#${disputeId})`,
+                titleTe: `ఫిర్యాదు తుది నిర్ణయం (#${disputeId})`,
+                message: `Admin decided "${decisionLabel}" for Booking #${d.booking_id}. ${reason.trim()}`,
+                messageTe: `బుకింగ్ #${d.booking_id} ఫిర్యాదు పై తుది నిర్ణయం ఇవ్వబడింది. కారణం: ${reason.trim()}`,
+                notificationType: "DISPUTE_DECIDED",
+                category: decision === "REFUND_REQUIRED" ? "REFUND" : "DISPUTE",
+                priority: decision === "REFUND_REQUIRED" ? "ACTION" : "SUCCESS",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: decision === "REFUND_REQUIRED" ? "/farmer/refunds" : "/farmer/disputes",
+                dedupKey: `disp-dec-frm-${disputeId}`
+            });
+        }
+        if (d.owner_user_id) {
+            createNotification({
+                userId: d.owner_user_id,
+                title: `Final Dispute Decision: ${decisionLabel} (#${disputeId})`,
+                titleTe: `ఫిర్యాదు తుది నిర్ణయం (#${disputeId})`,
+                message: `Super Admin decided "${decisionLabel}" for Booking #${d.booking_id}. ${reason.trim()}`,
+                messageTe: `బుకింగ్ #${d.booking_id} పై సూపర్ అడ్మిన్ తుది నిర్ణయం ఇచ్చారు. ${reason.trim()}`,
+                notificationType: "DISPUTE_DECIDED",
+                category: decision === "REFUND_REQUIRED" ? "REFUND" : "DISPUTE",
+                priority: decision === "REFUND_REQUIRED" ? "ACTION" : "INFO",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: decision === "REFUND_REQUIRED" ? "/owner/refunds" : "/owner/disputes",
+                dedupKey: `disp-dec-own-${disputeId}`
+            });
+        }
+        if (d.admin_user_id) {
+            createNotification({
+                userId: d.admin_user_id,
+                title: `Dispute Resolved (#${disputeId})`,
+                titleTe: `ఫిర్యాదు పరిష్కరించబడింది (#${disputeId})`,
+                message: `Super Admin resolved Dispute #${disputeId} (${decisionLabel}).`,
+                messageTe: `సూపర్ అడ్మిన్ ఫిర్యాదు #${disputeId} ను పరిష్కరించారు.`,
+                notificationType: "DISPUTE_DECIDED_AA",
+                category: "DISPUTE",
+                priority: "INFO",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: "/area-admin/complaints",
+                dedupKey: `disp-dec-aa-${disputeId}`
+            });
+        }
+
         return res.status(200).json({
             success: true,
             message: `Final dispute decision '${decision}' successfully executed and recorded`,
@@ -1016,6 +1095,35 @@ export const executeUserAccountAction = async (req, res) => {
             }).catch(err => console.error("Account action email error:", err));
         }
 
+        createNotification({
+            userId: Number(userId),
+            title: `Account Notice: ${actionType}`,
+            titleTe: `ఖాతా ముఖ్య సమాచారం`,
+            message: `Administrator update on your account: ${reason.trim()}`,
+            messageTe: `మీ ఖాతా పై అడ్మిన్ చర్య: ${reason.trim()}`,
+            notificationType: "USER_ACCOUNT_ACTION",
+            category: "USER",
+            priority: actionType === "REACTIVATE" ? "SUCCESS" : "WARNING",
+            relatedEntityType: "USER",
+            relatedEntityId: Number(userId),
+            actionUrl: "/profile",
+            dedupKey: `usr-act-${userId}-${actionType}-${Date.now()}`
+        });
+
+        notifySuperAdmins({
+            title: `Account Action: ${actionType} (#${userId})`,
+            titleTe: `వినియోగదారు ఖాతా చర్య (#${userId})`,
+            message: `Applied ${actionType} to ${targetUser.full_name}. Reason: ${reason.trim()}`,
+            messageTe: `${targetUser.full_name} ఖాతా పై ${actionType} అమలు చేయబడింది.`,
+            notificationType: "SA_USER_ACTION_AUDIT",
+            category: "USER",
+            priority: "INFO",
+            relatedEntityType: "USER",
+            relatedEntityId: Number(userId),
+            actionUrl: "/super-admin/users",
+            dedupKey: `sa-usr-act-${userId}-${actionType}-${Date.now()}`
+        });
+
         return res.status(200).json({
             success: true,
             message: `Account action '${actionType}' successfully applied to user #${userId} (${targetUser.full_name})`,
@@ -1129,10 +1237,12 @@ export const updateDisputeInvestigation = async (req, res) => {
 
         // Fetch dispute with location and assignment details
         const [disputes] = await pool.query(
-            `SELECT rd.*, e.location_id AS equipment_location_id
+            `SELECT rd.*, e.location_id AS equipment_location_id, f.user_id AS farmer_user_id, o.user_id AS owner_user_id
              FROM refund_disputes rd
              JOIN bookings b ON rd.booking_id = b.id
              JOIN equipment e ON b.equipment_id = e.id
+             JOIN farmers f ON b.farmer_id = f.id
+             JOIN owners o ON e.owner_id = o.id
              WHERE rd.id = ?`,
             [disputeId]
         );
@@ -1213,6 +1323,39 @@ export const updateDisputeInvestigation = async (req, res) => {
             "SELECT id, status, investigation_findings, recommended_action, admin_notes, owner_explanation, updated_at FROM refund_disputes WHERE id = ?",
             [disputeId]
         );
+
+        if (dispute.farmer_user_id) {
+            createNotification({
+                userId: dispute.farmer_user_id,
+                title: `Dispute Status Updated (#${disputeId})`,
+                titleTe: `ఫిర్యాదు స్థితి నవీకరించబడింది (#${disputeId})`,
+                message: `Your dispute #${disputeId} is now ${refetched[0]?.status === "UNDER_ADMIN_REVIEW" ? "under Area Admin investigation" : "updated with new notes"}.`,
+                messageTe: `మీ ఫిర్యాదు #${disputeId} ఇప్పుడు ఏరియా అడ్మిన్ పరిశీలనలో ఉంది.`,
+                notificationType: "DISPUTE_INVESTIGATION_UPDATED",
+                category: "DISPUTE",
+                priority: "INFO",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: "/farmer/disputes",
+                dedupKey: `disp-inv-frm-${disputeId}-${Date.now()}`
+            });
+        }
+        if (dispute.owner_user_id) {
+            createNotification({
+                userId: dispute.owner_user_id,
+                title: `Dispute Investigation Updated (#${disputeId})`,
+                titleTe: `ఫిర్యాదు పరిశీలన సమాచారం (#${disputeId})`,
+                message: `Dispute #${disputeId} (Booking #${dispute.booking_id}) is under Area Admin investigation.`,
+                messageTe: `ఫిర్యాదు #${disputeId} పై ఏరియా అడ్మిన్ పరిశీలన కొనసాగుతోంది.`,
+                notificationType: "DISPUTE_INVESTIGATION_UPDATED",
+                category: "DISPUTE",
+                priority: "INFO",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: "/owner/disputes",
+                dedupKey: `disp-inv-own-${disputeId}-${Date.now()}`
+            });
+        }
 
         return res.status(200).json({
             success: true,
@@ -1336,6 +1479,22 @@ export const uploadDisputeEvidence = async (req, res) => {
             });
         }
 
+        if (dispute.location_id && user.role !== "AREA_ADMIN") {
+            notifyLocationAreaAdmins(dispute.location_id, {
+                title: `New Dispute Evidence Submitted (#${disputeId})`,
+                titleTe: `ఫిర్యాదుకు కొత్త ఆధారాలు జత చేయబడ్డాయి (#${disputeId})`,
+                message: `${uploadedItems.length} new file(s) uploaded for Dispute #${disputeId} (Booking #${dispute.booking_id}).`,
+                messageTe: `ఫిర్యాదు #${disputeId} కోసం ${uploadedItems.length} కొత్త ఆధార ఫైళ్లు అప్‌లోడ్ చేయబడ్డాయి.`,
+                notificationType: "DISPUTE_EVIDENCE_SUBMITTED",
+                category: "DISPUTE",
+                priority: "ACTION",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: Number(disputeId),
+                actionUrl: "/area-admin/complaints",
+                dedupKey: `disp-ev-${disputeId}-${Date.now()}`
+            });
+        }
+
         return res.status(201).json({
             success: true,
             message: `Successfully uploaded ${uploadedItems.length} evidence file(s)`,
@@ -1456,6 +1615,20 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
                 reason: reason.trim()
             }).catch(err => console.error("Escalation email error:", err));
         }
+
+        notifySuperAdmins({
+            title: `Escalated Dispute Needs Decision (#${disputeId})`,
+            titleTe: `సూపర్ అడ్మిన్ నిర్ణయం కోసం ఫిర్యాదు (#${disputeId})`,
+            message: `Dispute #${disputeId} (Booking #${dispute.booking_id}) was escalated by Area Admin. Reason: ${reason.trim()}`,
+            messageTe: `ఫిర్యాదు #${disputeId} (బుకింగ్ #${dispute.booking_id}) సూపర్ అడ్మిన్‌కు పంపబడింది.`,
+            notificationType: "DISPUTE_ESCALATED",
+            category: "DISPUTE",
+            priority: "ACTION",
+            relatedEntityType: "DISPUTE",
+            relatedEntityId: Number(disputeId),
+            actionUrl: "/super-admin/escalations",
+            dedupKey: `disp-esc-sa-${disputeId}`
+        });
 
         return res.status(200).json({
             success: true,

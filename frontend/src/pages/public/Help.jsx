@@ -1,248 +1,452 @@
-import { useState } from 'react'
+import { useState, useMemo } from 'react'
+import { Link } from 'react-router-dom'
 import {
   Phone,
   Mail,
   HelpCircle,
   CheckCircle,
   ShieldCheck,
-  Clock,
   Tractor,
   Search,
+  CalendarCheck,
+  CreditCard,
+  ClipboardCheck,
+  RotateCcw,
+  PhoneCall,
   ChevronDown,
   ChevronUp,
 } from 'lucide-react'
+import useLanguage from '../../hooks/useLanguage'
+import useAuth from '../../hooks/useAuth'
+import LanguageToggle from '../../components/common/LanguageToggle'
+import SpeakButton from '../../components/common/SpeakButton'
 import Card from '../../components/common/Card'
 
 function Help() {
+  const { language, t } = useLanguage()
+  const { isAuthenticated, user, getRoleDashboardPath } = useAuth()
   const [searchQuery, setSearchQuery] = useState('')
   const [activeCategory, setActiveCategory] = useState('ALL')
   const [expandedFaq, setExpandedFaq] = useState(0)
 
-  const categories = [
-    { id: 'ALL', label: 'All Questions' },
-    { id: 'RENTAL', label: 'Renting Equipment' },
-    { id: 'PAYMENT', label: '20% Advance & Payments' },
-    { id: 'INSPECTION', label: 'Inspections & Damage' },
-    { id: 'OWNER', label: 'For Machinery Owners' },
-  ]
+  const pictureGuides = useMemo(() => {
+    if (language === 'te') {
+      return [
+        {
+          id: 'search',
+          icon: Search,
+          step: 'మార్గదర్శకం 1',
+          title: 'యంత్రం ఎలా వెతకాలి?',
+          steps: [
+            'డ్యాష్‌బోర్డ్‌లో "యంత్రాలు వెతకండి" కార్డ్ నొక్కండి.',
+            'ట్రాక్టర్, రోటవేటర్ లేదా హార్వెస్టర్ బటన్ ఎంచుకోండి.',
+            'మీ ఊరికి దగ్గరలో ఉన్న యంత్రాలు ముందుగా కనిపిస్తాయి.',
+          ],
+        },
+        {
+          id: 'book',
+          icon: CalendarCheck,
+          step: 'మార్గదర్శకం 2',
+          title: 'ట్రాక్టర్ ఎలా బుక్ చేయాలి?',
+          steps: [
+            'మీకు నచ్చిన యంత్రం మీద "వివరాలు చూడండి / ఇప్పుడే బుక్ చేయండి" నొక్కండి.',
+            'ప్రారంభ మరియు ముగింపు తేదీలు ఎంచుకొని మొత్తం అద్దె చూడండి.',
+            '"బుకింగ్ అభ్యర్థన పంపండి" నొక్కి యజమాని ఆమోదం కోసం వేచి ఉండండి.',
+          ],
+        },
+        {
+          id: 'advance',
+          icon: CreditCard,
+          step: 'మార్గదర్శకం 3',
+          title: '20% అడ్వాన్స్ ఎలా చెల్లించాలి?',
+          steps: [
+            'యజమాని ఆమోదించిన తర్వాత "నా చెల్లింపులు" పేజీ తెరవండి.',
+            'యజమాని UPI ID లేదా బ్యాంక్ ఖాతాకు 20% అడ్వాన్స్ పంపండి.',
+            'ట్రాన్సాక్షన్ నంబర్ (UTR/Ref) నమోదు చేసి పంపండి.',
+          ],
+        },
+        {
+          id: 'collect',
+          icon: ClipboardCheck,
+          step: 'మార్గదర్శకం 4',
+          title: 'యంత్రం ఎలా తీసుకోవాలి?',
+          steps: [
+            'చెల్లింపు ఖరారైన తర్వాత యజమాని వద్దకు వెళ్లండి.',
+            'యంత్రం ఇంజిన్, టైర్లు, ఇంధనం స్థితిని కలిసి సరిచూడండి.',
+            '"యంత్రం తీసుకున్నాను" అని నిర్ధారించండి.',
+          ],
+        },
+        {
+          id: 'return',
+          icon: RotateCcw,
+          step: 'మార్గదర్శకం 5',
+          title: 'యంత్రం ఎలా తిరిగి ఇవ్వాలి?',
+          steps: [
+            'పొలం పని పూర్తయ్యాక యంత్రాన్ని శుభ్రంగా తిరిగి అప్పగించండి.',
+            '"యంత్రం తనిఖీ & వాపసు" పేజీలో వాపసు స్థితిని నమోదు చేయండి.',
+            'యజమాని నిర్ధారించిన వెంటనే మీ బుకింగ్ పూర్తవుతుంది.',
+          ],
+        },
+        {
+          id: 'support',
+          icon: PhoneCall,
+          step: 'మార్గదర్శకం 6',
+          title: 'సహాయం లేదా ఫిర్యాదు ఎలా చేయాలి?',
+          steps: [
+            'ఏదైనా సమస్య ఉంటే మీ స్థానిక ఏరియా అడ్మిన్‌కు చెప్పండి లేదా "ఫిర్యాదులు" తెరవండి.',
+            'ఉచిత హెల్ప్‌లైన్ 1800-AGRI-RENT నంబర్‌కు కాల్ చేయవచ్చు.',
+            'లేదా support@agrirent.com కు ఇమెయిల్ పంపండి.',
+          ],
+        },
+      ]
+    }
 
-  const faqs = [
-    {
-      category: 'RENTAL',
-      question: 'How do I rent equipment on AgriRent?',
-      answer:
-        'Create a free Farmer account, browse verified machinery in your local area, select your required start and end dates, and click "Request Booking". The equipment owner will review and accept your request.',
-    },
-    {
-      category: 'PAYMENT',
-      question: 'How does the 20% advance payment work?',
-      answer:
-        'To prevent fake requests and protect both parties, AgriRent requires a simple 20% advance payment once an owner accepts your booking. You submit your advance payment transaction details (UPI or bank transfer), and the owner verifies it within a 12-hour grace period to confirm the reservation.',
-    },
-    {
-      category: 'PAYMENT',
-      question: 'What happens if the owner does not verify the payment in 12 hours?',
-      answer:
-        'AgriRent gives owners a fair 12-hour verification window and sends reminder notices. If an unverified request expires, the platform safeguards the renter and ensures any submitted advance payment is processed for refund or prompt administrative review.',
-    },
-    {
-      category: 'INSPECTION',
-      question: 'What is the Two-Stage Inspection process?',
-      answer:
-        'AgriRent protects farmers and owners through two documented inspections: (1) Stage 1 Initial Handover Inspection when picking up the machine to verify fuel, engine, tyres, and body condition; and (2) Stage 2 Final Return Inspection when handing the machinery back.',
-    },
-    {
-      category: 'INSPECTION',
-      question: 'What happens if damage or breakdown is reported?',
-      answer:
-        'If an owner notes damage during the return inspection, an automatic dispute review is created in the platform. The local Area Administrator reviews the inspection notes and photos to reach an impartial decision.',
-    },
-    {
-      category: 'OWNER',
-      question: 'How can equipment owners list their machinery?',
-      answer:
-        'Register as an Equipment Owner, specify your location, and list your tractors or farm implements with genuine photos and daily/hourly rates. An Area Administrator will review and verify your equipment before it appears in public search results.',
-    },
-    {
-      category: 'OWNER',
-      question: 'Do equipment owners have full control over bookings?',
-      answer:
-        'Yes. Equipment owners have complete freedom to accept or reject any booking request based on machinery maintenance schedules or personal availability.',
-    },
-    {
-      category: 'RENTAL',
-      question: 'Can I rent equipment for just a few hours instead of a full day?',
-      answer:
-        'Yes! Many equipment listings on AgriRent support hourly rates in addition to daily rates, allowing you to pay only for the exact field hours you require.',
-    },
-  ]
+    return [
+      {
+        id: 'search',
+        icon: Search,
+        step: 'Guide 1',
+        title: 'How to search for equipment',
+        steps: [
+          'Open "Find Equipment" from your dashboard.',
+          'Tap Tractor, Rotavator, Harvester, or type the machine name.',
+          'Nearest approved machines to your village appear at the top.',
+        ],
+      },
+      {
+        id: 'book',
+        icon: CalendarCheck,
+        step: 'Guide 2',
+        title: 'How to book a tractor',
+        steps: [
+          'Tap "View Equipment / Book Now" on the tractor you want.',
+          'Pick your Start Date and End Date to check the total price.',
+          'Tap "Send Booking Request" and wait for owner approval.',
+        ],
+      },
+      {
+        id: 'advance',
+        icon: CreditCard,
+        step: 'Guide 3',
+        title: 'How to pay the 20% advance',
+        steps: [
+          'After the owner accepts, open "My Payments".',
+          'Send the 20% advance using the owner UPI ID or Bank details shown.',
+          'Enter your transaction reference number and tap Submit.',
+        ],
+      },
+      {
+        id: 'collect',
+        icon: ClipboardCheck,
+        step: 'Guide 4',
+        title: 'How to collect equipment',
+        steps: [
+          'Once payment is verified, meet the owner to pick up the machine.',
+          'Check engine, tyres, body, and fuel level together.',
+          'Tap Confirm Collection in "Check & Return".',
+        ],
+      },
+      {
+        id: 'return',
+        icon: RotateCcw,
+        step: 'Guide 5',
+        title: 'How to return equipment',
+        steps: [
+          'Hand back the equipment safely after finishing field work.',
+          'Submit the return check in "Check & Return".',
+          'Once the owner confirms, your booking is marked Completed.',
+        ],
+      },
+      {
+        id: 'support',
+        icon: PhoneCall,
+        step: 'Guide 6',
+        title: 'How to contact support',
+        steps: [
+          'Ask your local Area Administrator or open "Help & Complaints".',
+          'Call our toll-free helpline: 1800-AGRI-RENT.',
+          'Or write to support@agrirent.com for quick assistance.',
+        ],
+      },
+    ]
+  }, [language])
+
+  const categories = useMemo(
+    () =>
+      language === 'te'
+        ? [
+            { id: 'ALL', label: 'అన్ని ప్రశ్నలు' },
+            { id: 'RENTAL', label: 'యంత్రం అద్దె' },
+            { id: 'PAYMENT', label: '20% అడ్వాన్స్ & చెల్లింపులు' },
+            { id: 'INSPECTION', label: 'తనిఖీ & నష్టం' },
+            { id: 'OWNER', label: 'యజమానుల కోసం' },
+          ]
+        : [
+            { id: 'ALL', label: 'All Questions' },
+            { id: 'RENTAL', label: 'Renting Equipment' },
+            { id: 'PAYMENT', label: '20% Advance & Payments' },
+            { id: 'INSPECTION', label: 'Checks & Damage' },
+            { id: 'OWNER', label: 'For Owners' },
+          ],
+    [language]
+  )
+
+  const faqs = useMemo(
+    () =>
+      language === 'te'
+        ? [
+            {
+              category: 'RENTAL',
+              question: 'అగ్రిరెంట్ లో యంత్రాన్ని ఎలా అద్దెకు తీసుకోవాలి?',
+              answer:
+                'మీ ఊరు ఎంచుకొని యంత్రాలు వెతకండి, తేదీలు ఎంచుకొని బుకింగ్ అభ్యర్థన పంపండి. యజమాని ఆమోదించిన తర్వాత 20% అడ్వాన్స్ చెల్లించి యంత్రం తీసుకోవచ్చు.',
+            },
+            {
+              category: 'PAYMENT',
+              question: '20% అడ్వాన్స్ చెల్లింపు ఎలా పనిచేస్తుంది?',
+              answer:
+                'యజమాని బుకింగ్ ఆమోదించిన తర్వాత మాత్రమే 20% అడ్వాన్స్ UPI లేదా బ్యాంక్ ద్వారా పంపి, దాని రిఫరెన్స్ నంబర్ యాప్‌లో నమోదు చేయాలి. యజమాని పరిశీలించి బుకింగ్ ఖరారు చేస్తారు.',
+            },
+            {
+              category: 'INSPECTION',
+              question: 'యంత్రం తీసుకునే మరియు తిరిగి ఇచ్చే తనిఖీ ఎందుకు?',
+              answer:
+                'రైతు మరియు యజమాని ఇద్దరి భద్రత కోసం యంత్రం ఇచ్చేటప్పుడు మరియు తిరిగి తీసుకునేటప్పుడు యంత్రం స్థితి, ఇంధనం మరియు ఫోటోలు నమోదు చేస్తాము.',
+            },
+            {
+              category: 'OWNER',
+              question: 'యజమానులు తమ ట్రాక్టర్లు ఎలా చేర్చాలి?',
+              answer:
+                'యజమాని పోర్టల్‌లో "కొత్త యంత్రం చేర్చండి" నొక్కి 6 సులభ దశల్లో పేరు, రకం, అద్దె, ఊరు మరియు ఫోటోలు పంపండి. ఏరియా అడ్మిన్ ఆమోదించిన తర్వాత రైతులకు కనిపిస్తుంది.',
+            },
+          ]
+        : [
+            {
+              category: 'RENTAL',
+              question: 'How do I rent equipment on AgriRent?',
+              answer:
+                'Search verified machinery near your village, pick your start and end dates, and send a booking request. Once the owner accepts, pay the 20% advance to confirm.',
+            },
+            {
+              category: 'PAYMENT',
+              question: 'How does the 20% advance payment work?',
+              answer:
+                'You only pay the 20% advance after the owner accepts your request. Send it via UPI or bank transfer and submit your transaction reference number for owner confirmation.',
+            },
+            {
+              category: 'INSPECTION',
+              question: 'Why do we check the machine before and after rental?',
+              answer:
+                'Checking engine, tyres, fuel, and photos before pickup and upon return protects both the farmer and the equipment owner from unfair claims.',
+            },
+            {
+              category: 'OWNER',
+              question: 'How can owners add their tractors or machines?',
+              answer:
+                'Open "Add Equipment" in your Owner portal and follow the 6 guided steps. Your local Area Administrator will review and approve it.',
+            },
+          ],
+    [language]
+  )
 
   const filteredFaqs = faqs.filter((faq) => {
-    const matchesCategory =
-      activeCategory === 'ALL' || faq.category === activeCategory
-    const matchesSearch =
-      faq.question.toLowerCase().includes(searchQuery.toLowerCase()) ||
-      faq.answer.toLowerCase().includes(searchQuery.toLowerCase())
+    const matchesCategory = activeCategory === 'ALL' || faq.category === activeCategory
+    const q = searchQuery.toLowerCase()
+    const matchesSearch = faq.question.toLowerCase().includes(q) || faq.answer.toLowerCase().includes(q)
     return matchesCategory && matchesSearch
   })
 
   return (
-    <div className="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-10 sm:py-16 space-y-10 sm:space-y-14 w-full overflow-hidden">
-      {/* Header */}
-      <div className="text-center space-y-4 max-w-3xl mx-auto">
-        <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#f0fdf4] border border-green-200 text-[#166534] text-xs sm:text-sm font-semibold max-w-full">
-          <HelpCircle className="w-4 h-4 text-[#22c55e] shrink-0" />
-          <span className="truncate">Support & Frequently Asked Questions</span>
+    <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-8 sm:py-12 space-y-10 text-left w-full">
+      {/* Header + Language Toggle */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="space-y-2">
+          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-[#f0fdf4] border border-green-200 text-[#166534] text-xs sm:text-sm font-bold">
+            <HelpCircle className="w-4 h-4 shrink-0" />
+            <span>{t('common.helpSupport')}</span>
+          </div>
+          <h1 className="text-2xl sm:text-4xl font-black text-[#1e293b] tracking-tight">
+            {language === 'te' ? 'అగ్రిరెంట్ సులభ సహాయ కేంద్రం' : 'Simple Step-by-Step Help'}
+          </h1>
+          <p className="text-sm sm:text-base text-[#64748b]">
+            {language === 'te'
+              ? 'ప్రతి దశను చదవండి లేదా స్పీకర్ బటన్ నొక్కి తెలుగు/ఇంగ్లీషులో వినండి.'
+              : 'Read simple guides or press Listen to hear instructions aloud.'}
+          </p>
         </div>
 
-        <h1 className="text-2xl sm:text-4xl lg:text-5xl font-black text-[#1e293b] tracking-tight">
-          How Can We Help You?
-        </h1>
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <LanguageToggle />
+          {isAuthenticated && (
+            <Link
+              to={getRoleDashboardPath(user?.role)}
+              className="px-4 py-2.5 rounded-xl bg-[#166534] text-white text-xs sm:text-sm font-bold hover:bg-[#14532d]"
+            >
+              {language === 'te' ? 'నా డ్యాష్‌బోర్డ్' : 'Back to Dashboard'}
+            </Link>
+          )}
+        </div>
+      </div>
 
-        <p className="text-xs sm:text-base lg:text-lg text-[#64748b] leading-relaxed">
-          Find clear, simple answers to all questions regarding equipment rentals, advance payments, inspections, and safety.
-        </p>
+      {/* 6 Illustrated Step-by-Step Picture Guides with SpeakButton */}
+      <section className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5">
+        {pictureGuides.map((guide) => {
+          const Icon = guide.icon
+          const speechText = `${guide.title}. ${guide.steps.join(' ')}`
+          return (
+            <div
+              key={guide.id}
+              className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-2xs flex flex-col justify-between gap-4"
+            >
+              <div className="space-y-4">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] border border-green-200 text-[#166534] flex items-center justify-center shrink-0">
+                      <Icon className="w-6 h-6" />
+                    </div>
+                    <div>
+                      <span className="text-xs font-extrabold uppercase text-[#166534] block">
+                        {guide.step}
+                      </span>
+                      <h2 className="text-base sm:text-lg font-black text-slate-900 leading-snug">
+                        {guide.title}
+                      </h2>
+                    </div>
+                  </div>
+                </div>
 
-        {/* Live Search Input */}
-        <div className="pt-2 max-w-xl mx-auto w-full">
-          <div className="relative flex items-center bg-white rounded-2xl border border-[#e2e8f0] px-3.5 sm:px-4 py-2.5 sm:py-3 shadow-xs focus-within:border-[#166534] focus-within:ring-2 focus-within:ring-green-100 transition-all w-full">
-            <Search className="w-4 h-4 sm:w-5 sm:h-5 text-[#64748b] mr-2.5 sm:mr-3 shrink-0" />
+                <ol className="space-y-2.5 text-sm text-slate-700">
+                  {guide.steps.map((s, idx) => (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <span className="w-6 h-6 rounded-full bg-[#166534] text-white text-xs font-black flex items-center justify-center shrink-0 mt-0.5">
+                        {idx + 1}
+                      </span>
+                      <span className="leading-snug">{s}</span>
+                    </li>
+                  ))}
+                </ol>
+              </div>
+
+              <div className="pt-3 border-t border-slate-100 flex justify-end">
+                <SpeakButton text={speechText} />
+              </div>
+            </div>
+          )
+        })}
+      </section>
+
+      {/* Contact Cards */}
+      <div className="bg-white rounded-3xl border border-[#e2e8f0] p-5 sm:p-7 shadow-2xs grid grid-cols-1 md:grid-cols-3 gap-5 items-center">
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
+            <Phone className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs uppercase font-bold text-[#64748b]">
+              {language === 'te' ? 'ఉచిత హెల్ప్‌లైన్' : 'Toll-Free Helpline'}
+            </p>
+            <p className="text-lg font-black text-[#1e293b]">1800-AGRI-RENT</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
+            <Mail className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs uppercase font-bold text-[#64748b]">
+              {language === 'te' ? 'ఇమెయిల్ సహాయం' : 'Email Support'}
+            </p>
+            <p className="text-base sm:text-lg font-black text-[#1e293b]">support@agrirent.com</p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-3.5">
+          <div className="w-12 h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
+            <ShieldCheck className="w-6 h-6" />
+          </div>
+          <div>
+            <p className="text-xs uppercase font-bold text-[#64748b]">
+              {language === 'te' ? 'ఏరియా అడ్మిన్ సహాయం' : 'Local Area Admin'}
+            </p>
+            <p className="text-base font-black text-[#1e293b]">
+              {language === 'te' ? 'మీ మండల సహాయ కేంద్రం' : 'District Assistance'}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* FAQ Section */}
+      <section className="space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <h2 className="text-xl sm:text-2xl font-black text-slate-900 flex items-center gap-2">
+            <Tractor className="w-6 h-6 text-[#166534]" />
+            <span>{language === 'te' ? 'తరచుగా అడిగే ప్రశ్నలు' : 'Common Questions'}</span>
+          </h2>
+
+          <div className="relative w-full sm:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
             <input
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search help topics (e.g. advance, inspection...)"
-              className="w-full text-xs sm:text-sm text-[#1e293b] placeholder:text-[#94a3b8] bg-transparent focus:outline-none"
+              placeholder={language === 'te' ? 'సందేహాలు వెతకండి...' : 'Search questions...'}
+              className="w-full pl-10 pr-4 py-2.5 rounded-2xl border border-slate-300 bg-white text-sm min-h-[44px]"
             />
           </div>
         </div>
-      </div>
 
-      {/* Direct Contact Banner */}
-      <div className="bg-white rounded-3xl border border-[#e2e8f0] p-5 sm:p-8 shadow-xs grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6 items-center w-full">
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
-            <Phone className="w-5 h-5 sm:w-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider font-bold text-[#64748b]">Toll-Free Helpline</p>
-            <p className="text-base sm:text-lg font-black text-[#1e293b] truncate">1800-AGRI-RENT</p>
-            <p className="text-xs text-[#64748b] truncate">Mon - Sat, 8 AM - 8 PM</p>
-          </div>
+        <div className="flex flex-wrap gap-2">
+          {categories.map((cat) => (
+            <button
+              key={cat.id}
+              type="button"
+              onClick={() => setActiveCategory(cat.id)}
+              className={`px-4 py-2 rounded-xl text-xs sm:text-sm font-bold cursor-pointer min-h-[40px] ${
+                activeCategory === cat.id
+                  ? 'bg-[#166534] text-white'
+                  : 'bg-white text-slate-700 border border-slate-200'
+              }`}
+            >
+              {cat.label}
+            </button>
+          ))}
         </div>
 
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
-            <Mail className="w-5 h-5 sm:w-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider font-bold text-[#64748b]">Email Support</p>
-            <p className="text-sm sm:text-lg font-black text-[#1e293b] truncate">support@agrirent.com</p>
-            <p className="text-xs text-[#64748b] truncate">Response within 24 hours</p>
-          </div>
+        <div className="space-y-3">
+          {filteredFaqs.length === 0 ? (
+            <Card className="text-center py-8">
+              <p className="text-sm text-slate-600">{t('farmer.search.noResults')}</p>
+            </Card>
+          ) : (
+            filteredFaqs.map((faq, index) => {
+              const isExpanded = expandedFaq === index
+              return (
+                <div key={index} className="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+                  <button
+                    type="button"
+                    onClick={() => setExpandedFaq(isExpanded ? null : index)}
+                    className="w-full flex items-center justify-between p-4 sm:p-5 text-left cursor-pointer hover:bg-slate-50 gap-3"
+                  >
+                    <span className="text-sm sm:text-base font-bold text-slate-900 flex items-center gap-2.5">
+                      <CheckCircle className="w-5 h-5 text-[#166534] shrink-0" />
+                      <span>{faq.question}</span>
+                    </span>
+                    {isExpanded ? <ChevronUp className="w-5 h-5 shrink-0" /> : <ChevronDown className="w-5 h-5 shrink-0" />}
+                  </button>
+
+                  {isExpanded && (
+                    <div className="px-4 sm:px-5 pb-5 pt-2 text-sm text-slate-700 leading-relaxed border-t border-slate-100 space-y-3">
+                      <p>{faq.answer}</p>
+                      <SpeakButton text={`${faq.question}. ${faq.answer}`} />
+                    </div>
+                  )}
+                </div>
+              )
+            })
+          )}
         </div>
-
-        <div className="flex items-center gap-3.5">
-          <div className="w-11 h-11 sm:w-12 sm:h-12 rounded-2xl bg-[#f0fdf4] text-[#166534] flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 sm:w-6 sm:h-6" />
-          </div>
-          <div className="min-w-0">
-            <p className="text-[11px] uppercase tracking-wider font-bold text-[#64748b]">Area Administrator</p>
-            <p className="text-base sm:text-lg font-black text-[#1e293b] truncate">District Assistance</p>
-            <p className="text-xs text-[#64748b] truncate">Inspection & Dispute Support</p>
-          </div>
-        </div>
-      </div>
-
-      {/* Category Filter Pills */}
-      <div className="flex flex-wrap items-center justify-center gap-2 pt-1 w-full">
-        {categories.map((cat) => (
-          <button
-            key={cat.id}
-            type="button"
-            onClick={() => setActiveCategory(cat.id)}
-            className={`px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl text-xs sm:text-sm font-semibold transition-all cursor-pointer min-h-[36px] ${
-              activeCategory === cat.id
-                ? 'bg-[#166534] text-white shadow-xs'
-                : 'bg-white text-[#64748b] border border-[#e2e8f0] hover:border-slate-300 hover:text-[#1e293b]'
-            }`}
-          >
-            {cat.label}
-          </button>
-        ))}
-      </div>
-
-      {/* Accordion FAQ List */}
-      <div className="space-y-3.5 sm:space-y-4 w-full">
-        {filteredFaqs.length === 0 ? (
-          <Card className="text-center py-10">
-            <p className="text-xs sm:text-sm text-[#64748b]">
-              No questions found matching &ldquo;{searchQuery}&rdquo;. Try another search term or call our helpline.
-            </p>
-          </Card>
-        ) : (
-          filteredFaqs.map((faq, index) => {
-            const isExpanded = expandedFaq === index
-            return (
-              <div
-                key={index}
-                className="bg-white rounded-2xl border border-[#e2e8f0] shadow-xs overflow-hidden transition-all duration-200"
-              >
-                <button
-                  type="button"
-                  onClick={() => setExpandedFaq(isExpanded ? null : index)}
-                  className="w-full flex items-center justify-between p-4 sm:p-6 text-left cursor-pointer hover:bg-slate-50/50 transition-colors gap-3"
-                  aria-expanded={isExpanded}
-                >
-                  <span className="text-sm sm:text-base font-bold text-[#1e293b] flex items-center gap-2.5 sm:gap-3 min-w-0">
-                    <CheckCircle className="w-4 h-4 sm:w-5 sm:h-5 text-[#166534] shrink-0" />
-                    <span className="break-words">{faq.question}</span>
-                  </span>
-                  <div className="p-1 sm:p-1.5 rounded-lg text-[#64748b] bg-slate-100 shrink-0">
-                    {isExpanded ? (
-                      <ChevronUp className="w-4 h-4" />
-                    ) : (
-                      <ChevronDown className="w-4 h-4" />
-                    )}
-                  </div>
-                </button>
-
-                {isExpanded && (
-                  <div className="px-4 sm:px-6 pb-5 pt-1 text-xs sm:text-sm text-[#64748b] leading-relaxed border-t border-slate-100 pl-4 sm:pl-14">
-                    {faq.answer}
-                  </div>
-                )}
-              </div>
-            )
-          })
-        )}
-      </div>
-
-      {/* Helpful Pre-Rental Tips */}
-      <div className="bg-[#f0fdf4] rounded-3xl border border-green-200 p-5 sm:p-8 lg:p-10 space-y-4 w-full">
-        <h3 className="text-base sm:text-xl font-bold text-[#166534] flex items-center gap-2">
-          <Tractor className="w-5 h-5 sm:w-6 sm:h-6 text-[#166534] shrink-0" />
-          <span>Helpful Tips for a Smooth Equipment Rental</span>
-        </h3>
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5 sm:gap-4 text-xs sm:text-sm text-[#1e293b]">
-          <div className="flex items-start gap-2.5 bg-white/80 p-3.5 rounded-xl border border-green-100">
-            <Clock className="w-4 h-4 sm:w-5 sm:h-5 text-[#166534] shrink-0 mt-0.5" />
-            <span>Book 2 to 3 days in advance during peak seasonal sowing and harvesting times.</span>
-          </div>
-          <div className="flex items-start gap-2.5 bg-white/80 p-3.5 rounded-xl border border-green-100">
-            <ShieldCheck className="w-4 h-4 sm:w-5 sm:h-5 text-[#166534] shrink-0 mt-0.5" />
-            <span>Always complete the two-stage condition checklist during pickup with the owner.</span>
-          </div>
-          <div className="flex items-start gap-2.5 bg-white/80 p-3.5 rounded-xl border border-green-100">
-            <CheckCircle className="w-4 h-4 sm:w-5 sm:h-5 text-[#166534] shrink-0 mt-0.5" />
-            <span>Keep your UPI transaction reference number handy for fast advance payment confirmation.</span>
-          </div>
-          <div className="flex items-start gap-2.5 bg-white/80 p-3.5 rounded-xl border border-green-100">
-            <CheckCircle className="w-4 h-4 sm:w-5 sm:h-5 text-[#166534] shrink-0 mt-0.5" />
-            <span>Return the machinery cleaned and on time to build a strong platform trust rating.</span>
-          </div>
-        </div>
-      </div>
+      </section>
     </div>
   )
 }

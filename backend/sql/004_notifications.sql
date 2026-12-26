@@ -1,0 +1,22 @@
+CREATE TABLE IF NOT EXISTS notifications (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    user_id INT NOT NULL,
+    title VARCHAR(200) NOT NULL,
+    message TEXT NOT NULL,
+    title_te VARCHAR(255) NULL,
+    message_te TEXT NULL,
+    notification_type VARCHAR(60) NOT NULL,
+    category ENUM('BOOKING', 'PAYMENT', 'REFUND', 'INSPECTION', 'DISPUTE', 'EQUIPMENT', 'USER', 'SYSTEM') NOT NULL DEFAULT 'SYSTEM',
+    priority ENUM('INFO', 'ACTION', 'WARNING', 'SUCCESS') NOT NULL DEFAULT 'INFO',
+    related_entity_type VARCHAR(50) NULL,
+    related_entity_id INT NULL,
+    action_url VARCHAR(255) NULL,
+    dedup_key VARCHAR(150) NULL,
+    is_read BOOLEAN NOT NULL DEFAULT FALSE,
+    read_at TIMESTAMP NULL DEFAULT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_notifications_user_read_created (user_id, is_read, created_at DESC),
+    INDEX idx_notifications_entity (related_entity_type, related_entity_id),
+    UNIQUE KEY uniq_notifications_user_dedup (user_id, dedup_key)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

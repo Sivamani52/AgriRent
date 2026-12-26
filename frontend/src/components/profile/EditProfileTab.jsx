@@ -17,6 +17,11 @@ export default function EditProfileTab({ user, onCancel, onSaveSuccess }) {
   const [fullName, setFullName] = useState(user?.full_name || '')
   const [address, setAddress] = useState(user?.address || '')
   const [selectedLocationId, setSelectedLocationId] = useState(user?.location_id || null)
+  const [upiId, setUpiId] = useState(user?.upi_id || '')
+  const [accountHolderName, setAccountHolderName] = useState(user?.account_holder_name || '')
+  const [bankAccountNumber, setBankAccountNumber] = useState(user?.bank_account_number || '')
+  const [ifscCode, setIfscCode] = useState(user?.ifsc_code || '')
+  const [bankName, setBankName] = useState(user?.bank_name || '')
 
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState(null)
@@ -30,7 +35,13 @@ export default function EditProfileTab({ user, onCancel, onSaveSuccess }) {
   const isDirty =
     fullName.trim() !== initialName.trim() ||
     address.trim() !== initialAddress.trim() ||
-    Number(selectedLocationId) !== Number(initialLocationId)
+    Number(selectedLocationId) !== Number(initialLocationId) ||
+    (user?.role === 'OWNER' &&
+      (upiId.trim() !== (user?.upi_id || '').trim() ||
+        accountHolderName.trim() !== (user?.account_holder_name || '').trim() ||
+        bankAccountNumber.replace(/\s+/g, '') !== (user?.bank_account_number || '').trim() ||
+        ifscCode.trim().toUpperCase() !== (user?.ifsc_code || '').trim().toUpperCase() ||
+        bankName.trim() !== (user?.bank_name || '').trim()))
 
   // Client validation
   const validateForm = () => {
@@ -42,6 +53,20 @@ export default function EditProfileTab({ user, onCancel, onSaveSuccess }) {
     }
     if (user?.role === 'OWNER' && !selectedLocationId) {
       return 'Equipment owners must have a valid operational location selected'
+    }
+    if (user?.role === 'OWNER') {
+      if (upiId.trim() && !/^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/.test(upiId.trim())) {
+        return 'Please enter a valid UPI ID (e.g. name@upi)'
+      }
+      if (accountHolderName.trim() && accountHolderName.trim().length < 2) {
+        return 'Account holder name must be at least 2 characters'
+      }
+      if (bankAccountNumber.trim() && !/^\d{9,18}$/.test(bankAccountNumber.replace(/\s+/g, ''))) {
+        return 'Bank account number must contain 9 to 18 digits'
+      }
+      if (ifscCode.trim() && !/^[A-Z]{4}0[A-Z0-9]{6}$/.test(ifscCode.trim().toUpperCase())) {
+        return 'IFSC code must be 11 characters (e.g. SBIN0001234)'
+      }
     }
     return null
   }
@@ -68,6 +93,11 @@ export default function EditProfileTab({ user, onCancel, onSaveSuccess }) {
         payload.location_id = selectedLocationId ? Number(selectedLocationId) : null
       } else if (user?.role === 'OWNER') {
         payload.location_id = selectedLocationId ? Number(selectedLocationId) : null
+        payload.upi_id = upiId.trim() || null
+        payload.account_holder_name = accountHolderName.trim() || null
+        payload.bank_account_number = bankAccountNumber.replace(/\s+/g, '') || null
+        payload.ifsc_code = ifscCode.trim().toUpperCase() || null
+        payload.bank_name = bankName.trim() || null
       }
 
       const res = await authService.updateProfile(payload)
@@ -231,6 +261,90 @@ export default function EditProfileTab({ user, onCancel, onSaveSuccess }) {
                 <p className="text-xs text-slate-500 mt-0.5">
                   Helps machinery delivery drivers pinpoint your farm parcel accurately.
                 </p>
+              </div>
+            )}
+
+            {user?.role === 'OWNER' && (
+              <div className="pt-4 mt-4 border-t border-slate-100 space-y-3">
+                <div>
+                  <h4 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    Advance Payment Reception Details (UPI / Bank Transfer)
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Shared only with farmers whose booking requests you accept so they can transfer the 20% advance.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      UPI ID (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={upiId}
+                      onChange={(e) => setUpiId(e.target.value)}
+                      placeholder="e.g. ramesh.tractor@ybl"
+                      disabled={isSubmitting}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Account Holder Name (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={accountHolderName}
+                      onChange={(e) => setAccountHolderName(e.target.value)}
+                      placeholder="e.g. Ramesh Kumar"
+                      disabled={isSubmitting}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-700 mb-1">
+                      Bank Account Number (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={bankAccountNumber}
+                      onChange={(e) => setBankAccountNumber(e.target.value)}
+                      placeholder="9 to 18 digits"
+                      disabled={isSubmitting}
+                      className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        IFSC Code
+                      </label>
+                      <input
+                        type="text"
+                        value={ifscCode}
+                        onChange={(e) => setIfscCode(e.target.value.toUpperCase())}
+                        placeholder="SBIN0001234"
+                        maxLength={11}
+                        disabled={isSubmitting}
+                        className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-slate-900 text-sm font-mono uppercase focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-700 mb-1">
+                        Bank Name
+                      </label>
+                      <input
+                        type="text"
+                        value={bankName}
+                        onChange={(e) => setBankName(e.target.value)}
+                        placeholder="e.g. SBI"
+                        disabled={isSubmitting}
+                        className="w-full px-3.5 py-2 border border-slate-300 rounded-xl text-slate-900 text-sm focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
             )}
           </div>

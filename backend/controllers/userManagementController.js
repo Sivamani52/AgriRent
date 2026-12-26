@@ -2,6 +2,7 @@ import bcrypt from "bcryptjs";
 import pool from "../db.js";
 import { isValidEmail } from "../services/emailService.js";
 import { sendRegistrationConfirmationEmail } from "../services/notificationService.js";
+import { createNotification, notifySuperAdmins } from "../services/inAppNotificationService.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
 const PHONE_REGEX = /^[6-9]\d{9}$/;
@@ -119,6 +120,35 @@ export const createAreaAdmin = async (req, res) => {
             name: trimmedName,
             role: "AREA_ADMIN"
         }).catch((err) => console.error("Area Admin welcome email error:", err));
+
+        createNotification({
+            userId,
+            title: "Area Admin Account Ready",
+            titleTe: "ఏరియా అడ్మిన్ ఖాతా సిద్ధమైంది",
+            message: `Welcome ${trimmedName}. Your jurisdiction is assigned to ${locations[0].village}, ${locations[0].district}.`,
+            messageTe: `స్వాగతం ${trimmedName}. మీకు ${locations[0].village}, ${locations[0].district} ప్రాంత బాధ్యత అప్పగించబడింది.`,
+            notificationType: "AREA_ADMIN_WELCOME",
+            category: "USER",
+            priority: "INFO",
+            relatedEntityType: "USER",
+            relatedEntityId: userId,
+            actionUrl: "/area-admin/dashboard",
+            dedupKey: `aa-welcome-${userId}`
+        });
+
+        notifySuperAdmins({
+            title: `New Area Admin Created: ${trimmedName}`,
+            titleTe: `కొత్త ఏరియా అడ్మిన్ చేర్చబడ్డారు: ${trimmedName}`,
+            message: `${trimmedName} was assigned to ${locations[0].village}, ${locations[0].district}.`,
+            messageTe: `${locations[0].village}, ${locations[0].district} ప్రాంతానికి ${trimmedName} నియమించబడ్డారు.`,
+            notificationType: "AREA_ADMIN_CREATED",
+            category: "USER",
+            priority: "INFO",
+            relatedEntityType: "USER",
+            relatedEntityId: userId,
+            actionUrl: "/super-admin/area-admins",
+            dedupKey: `sa-aa-created-${userId}`
+        });
 
         return res.status(201).json({
             success: true,

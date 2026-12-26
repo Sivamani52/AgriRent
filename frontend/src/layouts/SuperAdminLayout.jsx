@@ -24,10 +24,13 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
+import useLanguage from '../hooks/useLanguage'
+import LanguageToggle from '../components/common/LanguageToggle'
 import NotificationBell from '../components/notifications/NotificationBell'
 
 export default function SuperAdminLayout() {
   const { user, logout } = useAuth()
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const location = useLocation()
   const [isMobileOpen, setIsMobileOpen] = useState(false)
@@ -45,63 +48,63 @@ export default function SuperAdminLayout() {
   const navItems = [
     {
       to: '/super-admin/dashboard',
-      label: 'Dashboard',
+      label: t('nav.sa.dashboard'),
       icon: LayoutDashboard,
       exact: true,
     },
     {
       to: '/super-admin/users',
-      label: 'User Management',
+      label: t('nav.sa.users'),
       icon: Users,
     },
     {
       to: '/super-admin/area-admins',
-      label: 'Area Admin Management',
+      label: t('nav.sa.areaAdmins'),
       icon: UserCog,
     },
     {
       to: '/super-admin/equipment',
-      label: 'Equipment Management',
+      label: t('nav.sa.equipment'),
       icon: Tractor,
     },
     {
       to: '/super-admin/equipment-verification',
-      label: 'Equipment Verification',
+      label: t('nav.sa.verifyEquipment'),
       icon: ShieldCheck,
     },
     {
       to: '/super-admin/bookings',
-      label: 'Booking Management',
+      label: t('nav.sa.bookings'),
       icon: CalendarCheck,
     },
     {
       to: '/super-admin/inspections',
-      label: 'Rental Inspections',
+      label: t('nav.sa.inspections'),
       icon: ClipboardCheck,
     },
     {
       to: '/super-admin/payments',
-      label: 'Payment Monitoring',
+      label: t('nav.sa.payments'),
       icon: CreditCard,
     },
     {
       to: '/super-admin/complaints',
-      label: 'Complaint Management',
+      label: t('nav.sa.complaints'),
       icon: AlertCircle,
     },
     {
       to: '/super-admin/escalations',
-      label: 'Escalations',
+      label: t('nav.sa.escalations'),
       icon: ArrowUpRight,
     },
     {
       to: '/super-admin/activity',
-      label: 'Platform Activity',
+      label: t('nav.sa.activity'),
       icon: Activity,
     },
     {
       to: '/super-admin/notifications',
-      label: 'Notifications',
+      label: t('nav.sa.notifications'),
       icon: Bell,
     },
   ]
@@ -336,16 +339,18 @@ export default function SuperAdminLayout() {
               <Menu className="w-5 h-5" />
             </button>
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-bold text-[#1e293b] truncate">
-                Super Admin Governance Console
+              <h2 className="text-xs sm:text-base font-bold text-[#1e293b] truncate hidden sm:block">
+                {t('nav.sa.dashboard')} — AgriRent
               </h2>
-              <p className="text-[11px] text-[#64748b] hidden sm:block truncate">
-                Platform-Wide Control &bull; Users, Area Admins, Machinery, Bookings & Dispute Arbitration
+              <span className="sm:hidden text-xs font-black text-[#166534]">AgriRent</span>
+              <p className="text-[11px] text-[#64748b] hidden md:block truncate">
+                {t('sa.dash.subtitle')}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <LanguageToggle compact />
             <NotificationBell />
 
             <Link
@@ -353,12 +358,12 @@ export default function SuperAdminLayout() {
               className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#f0fdf4] border border-green-200 text-xs font-bold text-[#166534] hover:bg-green-100 transition-colors"
             >
               <ArrowUpRight className="w-3.5 h-3.5" />
-              <span>Escalations</span>
+              <span>{t('nav.sa.escalations')}</span>
             </Link>
 
             <Link
               to="/profile"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#1e293b] transition-colors"
+              className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#1e293b] transition-colors"
             >
               <div className="w-6 h-6 rounded-lg bg-[#166534] text-white flex items-center justify-center text-[10px] font-bold">
                 {(user?.full_name || user?.fullName)?.charAt(0) || 'S'}

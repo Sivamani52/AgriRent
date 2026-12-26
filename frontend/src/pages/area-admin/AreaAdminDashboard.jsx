@@ -16,13 +16,17 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
 import areaAdminService from '../../services/areaAdminService'
 import locationService from '../../services/locationService'
 import Badge from '../../components/common/Badge'
+import SpeakButton from '../../components/common/SpeakButton'
+import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
 
 export default function AreaAdminDashboard() {
   const { user } = useAuth()
+  const { language, t } = useLanguage()
   const adminLocationId = user?.location_id || user?.locationId
 
   const [loading, setLoading] = useState(true)
@@ -339,7 +343,52 @@ export default function AreaAdminDashboard() {
         </div>
       </div>
 
-      {/* 3. Activity Streams */}
+      {/* 3. Task-First Quick Cards (Section 7) */}
+      <div className="bg-white rounded-3xl border border-[#e2e8f0] p-4 sm:p-5 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-base font-extrabold text-[#1e293b]">
+            {t('aa.pendingHeading')} ({jurisdiction?.district || 'Your Area'})
+          </h2>
+          <SpeakButton
+            text={`${t('aa.dash.subtitle', { area: jurisdiction?.district || 'your assigned area' })}`}
+            size="sm"
+          />
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+          <Link
+            to="/area-admin/equipment-verification"
+            className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 hover:border-amber-400 flex items-center justify-between transition-colors"
+          >
+            <span className="text-sm font-bold text-amber-950">{t('aa.card.waiting')}</span>
+            <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-xs font-black">
+              {pendingEquipment.length}
+            </span>
+          </Link>
+          <Link
+            to="/area-admin/assisted-bookings"
+            className="p-3.5 rounded-2xl bg-emerald-50 border border-emerald-200 hover:border-[#166534] flex items-center justify-between transition-colors"
+          >
+            <span className="text-sm font-bold text-[#166534]">{t('aa.card.assistance')}</span>
+            <PhoneCall className="w-4 h-4 text-[#166534]" />
+          </Link>
+          <Link
+            to="/area-admin/farmers"
+            className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#166534] flex items-center justify-between transition-colors"
+          >
+            <span className="text-sm font-bold text-slate-800">{t('aa.card.farmers')}</span>
+            <span className="text-xs font-black text-slate-700">{farmers.length}</span>
+          </Link>
+          <Link
+            to="/area-admin/complaints"
+            className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#166534] flex items-center justify-between transition-colors"
+          >
+            <span className="text-sm font-bold text-slate-800">{t('aa.card.disputes')}</span>
+            <span className="text-xs font-black text-slate-700">{disputes.length}</span>
+          </Link>
+        </div>
+      </div>
+
+      {/* 4. Activity Streams */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
         <div className="lg:col-span-7 bg-white p-5 sm:p-6 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-4">
           <div className="flex items-center justify-between">
@@ -400,7 +449,7 @@ export default function AreaAdminDashboard() {
                       }
                       size="sm"
                     >
-                      {b.status}
+                      {getFriendlyBookingStatus(b.status, language).label}
                     </Badge>
                   </div>
                 </div>

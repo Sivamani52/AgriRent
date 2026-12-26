@@ -18,6 +18,9 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
+import SpeakButton from '../../components/common/SpeakButton'
+import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import paymentService from '../../services/paymentService'
 import bookingService from '../../services/bookingService'
 import LoadingSpinner from '../../components/common/LoadingSpinner'
@@ -33,6 +36,7 @@ const HISTORY_STATUS_FILTERS = [
 
 export default function FarmerPayments() {
   const { user } = useAuth()
+  const { language, t } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const initialBookingId = searchParams.get('booking_id') || ''
 
@@ -263,13 +267,23 @@ export default function FarmerPayments() {
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-xl sm:text-2xl font-black text-[#1e293b] tracking-tight">
-              Payments & 20% Advance Desk
+              {language === 'te' ? 'నా చెల్లింపులు & 20% అడ్వాన్స్' : 'Payments & 20% Advance Desk'}
             </h1>
+            <SpeakButton
+              text={
+                language === 'te'
+                  ? 'యజమాని మీ బుకింగ్‌ను ఆమోదించిన తర్వాత మాత్రమే 20 శాతం అడ్వాన్స్ చెల్లించి ట్రాన్సాక్షన్ ఐడిని నమోదు చేయండి.'
+                  : 'Pay the 20 percent advance only after the owner accepts your booking, then submit your transaction ID here.'
+              }
+              size="sm"
+            />
           </div>
           <p className="text-xs sm:text-sm text-[#64748b] mt-1">
-            Submit 20% advance payment references for owner-accepted bookings and track payment verification status.
+            {language === 'te'
+              ? 'యజమాని ఆమోదించిన బుకింగ్‌లకు 20% అడ్వాన్స్ చెల్లించి ట్రాన్సాక్షన్ నంబర్ సమర్పించండి.'
+              : 'Submit 20% advance payment references for owner-accepted bookings and track payment verification status.'}
           </p>
         </div>
 
@@ -301,10 +315,12 @@ export default function FarmerPayments() {
           <div>
             <h2 className="text-base sm:text-lg font-black text-[#1e293b] flex items-center gap-2">
               <IndianRupee className="w-5 h-5 text-[#166534]" />
-              <span>Pay 20% Booking Advance</span>
+              <span>{language === 'te' ? '20% బుకింగ్ అడ్వాన్స్ చెల్లించండి' : 'Pay 20% Booking Advance'}</span>
             </h2>
             <p className="text-xs text-[#64748b] mt-0.5">
-              Select an accepted booking below, transfer the 20% advance to the equipment owner, and submit your transaction reference.
+              {language === 'te'
+                ? 'కింద ఉన్న బుకింగ్‌ను ఎంచుకుని యజమానికి 20% అడ్వాన్స్ పంపి ట్రాన్సాక్షన్ నంబర్ రాయండి.'
+                : 'Select an accepted booking below, transfer the 20% advance to the equipment owner, and submit your transaction reference.'}
             </p>
           </div>
 
@@ -355,7 +371,7 @@ export default function FarmerPayments() {
                     Booking #BK-{activeBooking.booking_id || activeBooking.id}
                   </span>
                   <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-white text-[#166534] border border-green-200">
-                    Booking Status: {activeBooking.status}
+                    {getFriendlyBookingStatus(activeBooking.status, language).label}
                   </span>
                 </div>
 
@@ -380,21 +396,21 @@ export default function FarmerPayments() {
                 {/* Financial Calculation */}
                 <div className="p-3.5 rounded-xl bg-white border border-green-100 space-y-2 text-xs">
                   <div className="flex justify-between text-[#64748b]">
-                    <span>Total Rental Amount:</span>
+                    <span>{t('booking.modal.totalPrice')}:</span>
                     <span className="font-bold text-[#1e293b]">
                       ₹{paymentCalc.total.toLocaleString('en-IN')}
                     </span>
                   </div>
                   <div className="flex justify-between text-[#64748b]">
-                    <span>Advance Percentage:</span>
+                    <span>{language === 'te' ? 'అడ్వాన్స్ శాతం' : 'Advance Percentage'}:</span>
                     <span className="font-bold text-[#1e293b]">{paymentCalc.pct}%</span>
                   </div>
                   <div className="flex justify-between text-[#166534] font-black text-sm pt-1.5 border-t border-slate-100">
-                    <span>Advance Amount Due Now:</span>
+                    <span>{language === 'te' ? 'ఇప్పుడు చెల్లించాల్సిన 20% అడ్వాన్స్' : 'Advance Amount Due Now'}:</span>
                     <span>₹{paymentCalc.advance.toLocaleString('en-IN')}</span>
                   </div>
                   <div className="flex justify-between text-[#64748b] pt-0.5">
-                    <span>Remaining Amount (Paid directly on rental):</span>
+                    <span>{t('booking.modal.remaining80')}:</span>
                     <span className="font-semibold text-[#1e293b]">
                       ₹{paymentCalc.remaining.toLocaleString('en-IN')}
                     </span>
@@ -442,19 +458,95 @@ export default function FarmerPayments() {
                   </button>
                 </div>
 
-                <div className="p-3 rounded-xl bg-white border border-[#e2e8f0] space-y-2 text-[11px] text-[#64748b]">
-                  <div className="flex items-start gap-2 text-amber-900 font-medium">
-                    <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
-                    <span>
-                      {paymentMethod === 'UPI'
-                        ? "Owner UPI ID is not stored in the backend API yet. Please contact the owner directly using the phone number above to obtain their verified UPI ID, pay ₹" +
-                          paymentCalc.advance.toLocaleString('en-IN') +
-                          ", and enter the UPI Reference / UTR ID on the right."
-                        : "Owner bank account details (Account Number & IFSC) are not stored in the backend API yet. Please contact the owner directly using the phone number above to get their bank account details, transfer ₹" +
-                          paymentCalc.advance.toLocaleString('en-IN') +
-                          " via NEFT/IMPS, and enter the transaction reference on the right."}
-                    </span>
-                  </div>
+                <div className="p-3.5 rounded-xl bg-white border border-[#e2e8f0] space-y-2.5 text-xs">
+                  {paymentMethod === 'UPI' ? (
+                    activeBooking.owner_upi_id ? (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-[#f0fdf4] border border-green-200">
+                          <div className="min-w-0">
+                            <span className="block text-[10px] font-bold uppercase text-[#166534]">
+                              Owner Verified UPI ID
+                            </span>
+                            <span className="font-mono font-bold text-sm text-[#1e293b] break-all">
+                              {activeBooking.owner_upi_id}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              navigator.clipboard?.writeText(activeBooking.owner_upi_id)
+                              toast.success('UPI ID copied to clipboard')
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-[#166534] text-white text-[11px] font-bold hover:bg-[#14532d] shrink-0 cursor-pointer"
+                          >
+                            Copy UPI ID
+                          </button>
+                        </div>
+                        {activeBooking.owner_account_holder_name && (
+                          <p className="text-[11px] text-[#64748b]">
+                            Payee Name: <strong className="text-[#1e293b]">{activeBooking.owner_account_holder_name}</strong>
+                          </p>
+                        )}
+                        <p className="text-[11px] text-[#64748b]">
+                          Pay exact 20% advance (<strong>₹{paymentCalc.advance.toLocaleString('en-IN')}</strong>) via any UPI app and submit your 12-digit UTR / Transaction ID on the right.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex items-start gap-2 text-amber-900 font-medium text-[11px]">
+                        <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                        <span>
+                          Owner has not added a UPI ID to their profile yet. Contact the owner directly using the phone number above, pay ₹{paymentCalc.advance.toLocaleString('en-IN')}, and submit your UPI Reference / UTR ID on the right.
+                        </span>
+                      </div>
+                    )
+                  ) : activeBooking.owner_bank_account_number ? (
+                    <div className="space-y-2 text-[11px]">
+                      <div className="p-3 rounded-xl bg-[#f0fdf4] border border-green-200 space-y-1.5">
+                        <div className="flex justify-between">
+                          <span className="text-[#64748b]">Account Holder:</span>
+                          <strong className="text-[#1e293b]">{activeBooking.owner_account_holder_name || activeBooking.owner_name}</strong>
+                        </div>
+                        <div className="flex justify-between items-center gap-2">
+                          <span className="text-[#64748b]">Account Number:</span>
+                          <span className="flex items-center gap-2">
+                            <strong className="font-mono text-[#1e293b]">{activeBooking.owner_bank_account_number}</strong>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                navigator.clipboard?.writeText(activeBooking.owner_bank_account_number)
+                                toast.success('Account number copied')
+                              }}
+                              className="px-2 py-0.5 rounded bg-[#166534] text-white text-[10px] font-bold hover:bg-[#14532d] cursor-pointer"
+                            >
+                              Copy
+                            </button>
+                          </span>
+                        </div>
+                        {activeBooking.owner_ifsc_code && (
+                          <div className="flex justify-between">
+                            <span className="text-[#64748b]">IFSC Code:</span>
+                            <strong className="font-mono text-[#1e293b]">{activeBooking.owner_ifsc_code}</strong>
+                          </div>
+                        )}
+                        {activeBooking.owner_bank_name && (
+                          <div className="flex justify-between">
+                            <span className="text-[#64748b]">Bank Name:</span>
+                            <strong className="text-[#1e293b]">{activeBooking.owner_bank_name}</strong>
+                          </div>
+                        )}
+                      </div>
+                      <p className="text-[#64748b]">
+                        Transfer ₹{paymentCalc.advance.toLocaleString('en-IN')} via NEFT/IMPS and submit the transaction reference on the right.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="flex items-start gap-2 text-amber-900 font-medium text-[11px]">
+                      <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                      <span>
+                        Owner has not added bank account details to their profile yet. Contact the owner directly using the phone number above, transfer ₹{paymentCalc.advance.toLocaleString('en-IN')} via NEFT/IMPS, and enter the transaction reference on the right.
+                      </span>
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -678,64 +770,99 @@ export default function FarmerPayments() {
             <p className="text-xs">Your submitted advance payments will appear here.</p>
           </div>
         ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs border-collapse">
-              <thead>
-                <tr className="border-b border-[#e2e8f0] bg-slate-50/70 text-[#64748b] font-bold">
-                  <th className="py-3 px-4">Payment & Booking</th>
-                  <th className="py-3 px-4">Equipment & Owner</th>
-                  <th className="py-3 px-4">Method & Txn ID</th>
-                  <th className="py-3 px-4">Amount</th>
-                  <th className="py-3 px-4">Submitted Date</th>
-                  <th className="py-3 px-4">Status</th>
-                  <th className="py-3 px-4 text-right">Refund</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#e2e8f0]">
-                {filteredHistory.map((p) => (
-                  <tr key={p.payment_id} className="hover:bg-slate-50/60">
-                    <td className="py-3 px-4">
-                      <p className="font-bold text-[#1e293b]">Payment #{p.payment_id}</p>
-                      <p className="text-[11px] text-[#64748b]">Booking #BK-{p.booking_id}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <p className="font-semibold text-[#1e293b]">{p.equipment_name}</p>
-                      <p className="text-[11px] text-[#64748b]">Owner: {p.owner_name}</p>
-                    </td>
-                    <td className="py-3 px-4">
-                      <span className="font-bold text-[#1e293b] block">{p.payment_method}</span>
-                      <span className="font-mono text-[11px] text-[#64748b]">
-                        {p.transaction_id}
-                      </span>
-                    </td>
-                    <td className="py-3 px-4 font-bold text-[#166534] whitespace-nowrap">
+          <>
+            {/* Mobile Friendly Cards */}
+            <div className="md:hidden space-y-3">
+              {filteredHistory.map((p) => (
+                <div
+                  key={`m-${p.payment_id}`}
+                  className="p-4 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] space-y-2 text-xs"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[#1e293b]">
+                      #{p.payment_id} &bull; Booking #BK-{p.booking_id}
+                    </span>
+                    <PaymentStatusBadge status={p.payment_status} />
+                  </div>
+                  <p className="font-semibold text-[#1e293b]">{p.equipment_name}</p>
+                  <p className="text-[#64748b]">Owner: {p.owner_name}</p>
+                  <div className="flex items-center justify-between pt-1 border-t border-slate-200">
+                    <span className="font-mono text-[11px] text-[#64748b] truncate max-w-[160px]">
+                      {p.payment_method}: {p.transaction_id}
+                    </span>
+                    <span className="font-extrabold text-[#166534]">
                       ₹{Number(p.amount || 0).toLocaleString('en-IN')}
-                    </td>
-                    <td className="py-3 px-4 text-[#64748b] whitespace-nowrap">
-                      {p.submitted_at ? new Date(p.submitted_at).toLocaleString() : 'N/A'}
-                    </td>
-                    <td className="py-3 px-4 space-y-1">
-                      <PaymentStatusBadge status={p.payment_status} />
-                      {p.rejection_reason && (
-                        <p className="text-[10px] text-red-700 max-w-[180px]">
-                          Reason: {p.rejection_reason}
-                        </p>
-                      )}
-                    </td>
-                    <td className="py-3 px-4 text-right">
-                      {p.refund_status && p.refund_status !== 'NOT_REQUIRED' ? (
-                        <Link to="/farmer/refunds" className="inline-block">
-                          <RefundStatusBadge status={p.refund_status} />
-                        </Link>
-                      ) : (
-                        <span className="text-[#94a3b8]">—</span>
-                      )}
-                    </td>
+                    </span>
+                  </div>
+                  {p.refund_status && p.refund_status !== 'NOT_REQUIRED' && (
+                    <Link to="/farmer/refunds" className="inline-block pt-1">
+                      <RefundStatusBadge status={p.refund_status} />
+                    </Link>
+                  )}
+                </div>
+              ))}
+            </div>
+
+            {/* Desktop & Tablet Table */}
+            <div className="hidden md:block overflow-x-auto">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead>
+                  <tr className="border-b border-[#e2e8f0] bg-slate-50/70 text-[#64748b] font-bold">
+                    <th className="py-3 px-4">Payment & Booking</th>
+                    <th className="py-3 px-4">Equipment & Owner</th>
+                    <th className="py-3 px-4">Method & Txn ID</th>
+                    <th className="py-3 px-4">Amount</th>
+                    <th className="py-3 px-4">Submitted Date</th>
+                    <th className="py-3 px-4">Status</th>
+                    <th className="py-3 px-4 text-right">Refund</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+                </thead>
+                <tbody className="divide-y divide-[#e2e8f0]">
+                  {filteredHistory.map((p) => (
+                    <tr key={p.payment_id} className="hover:bg-slate-50/60">
+                      <td className="py-3 px-4">
+                        <p className="font-bold text-[#1e293b]">Payment #{p.payment_id}</p>
+                        <p className="text-[11px] text-[#64748b]">Booking #BK-{p.booking_id}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <p className="font-semibold text-[#1e293b]">{p.equipment_name}</p>
+                        <p className="text-[11px] text-[#64748b]">Owner: {p.owner_name}</p>
+                      </td>
+                      <td className="py-3 px-4">
+                        <span className="font-bold text-[#1e293b] block">{p.payment_method}</span>
+                        <span className="font-mono text-[11px] text-[#64748b]">
+                          {p.transaction_id}
+                        </span>
+                      </td>
+                      <td className="py-3 px-4 font-bold text-[#166534] whitespace-nowrap">
+                        ₹{Number(p.amount || 0).toLocaleString('en-IN')}
+                      </td>
+                      <td className="py-3 px-4 text-[#64748b] whitespace-nowrap">
+                        {p.submitted_at ? new Date(p.submitted_at).toLocaleString() : 'N/A'}
+                      </td>
+                      <td className="py-3 px-4 space-y-1">
+                        <PaymentStatusBadge status={p.payment_status} />
+                        {p.rejection_reason && (
+                          <p className="text-[10px] text-red-700 max-w-[180px]">
+                            Reason: {p.rejection_reason}
+                          </p>
+                        )}
+                      </td>
+                      <td className="py-3 px-4 text-right">
+                        {p.refund_status && p.refund_status !== 'NOT_REQUIRED' ? (
+                          <Link to="/farmer/refunds" className="inline-block">
+                            <RefundStatusBadge status={p.refund_status} />
+                          </Link>
+                        ) : (
+                          <span className="text-[#94a3b8]">—</span>
+                        )}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </>
         )}
       </div>
     </div>

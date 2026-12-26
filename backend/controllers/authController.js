@@ -9,6 +9,7 @@ import {
     sendPasswordResetSuccessEmail
 } from "../services/notificationService.js";
 import { isValidEmail } from "../services/emailService.js";
+import { extractClientIp, monitorFailedLogin } from "../services/securityAuditService.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
 const PHONE_REGEX = /^[6-9]\d{9}$/;
@@ -501,6 +502,11 @@ export const login = async (req, res) => {
         );
 
         if (users.length === 0) {
+            await monitorFailedLogin({
+                userId: null,
+                identifier: loginId,
+                ipAddress: extractClientIp(req)
+            });
             return res.status(401).json({
                 success: false,
                 message: "Invalid phone number or password"
@@ -550,6 +556,11 @@ export const login = async (req, res) => {
         // 3. Verify password
         const isMatch = await bcrypt.compare(password, user.password_hash);
         if (!isMatch) {
+            await monitorFailedLogin({
+                userId: user.id,
+                identifier: loginId,
+                ipAddress: extractClientIp(req)
+            });
             return res.status(401).json({
                 success: false,
                 message: "Invalid phone number or password"
@@ -634,9 +645,29 @@ export const getCurrentUser = async (req, res) => {
                 user.farmer_code = rows[0].farmer_id;
             }
         } else if (user.role === "OWNER") {
-            const [rows] = await pool.query("SELECT verification_status FROM owners WHERE user_id = ?", [user.id]);
+            const [rows] = await pool.query(
+                `SELECT verification_status, upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name
+                 FROM owners WHERE user_id = ?`,
+                [user.id]
+            );
             if (rows.length > 0) {
                 user.verification_status = rows[0].verification_status;
+                user.upi_id = rows[0].upi_id || "";
+                user.account_holder_name = rows[0].account_holder_name || "";
+                user.bank_account_number = rows[0].bank_account_number || "";
+                user.ifsc_code = rows[0].ifsc_code || "";
+                user.bank_name = rows[0].bank_name || "";
+            }
+        }
+
+        if (user.location_id) {
+            const [locRows] = await pool.query(
+                `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
+                 FROM locations WHERE id = ?`,
+                [user.location_id]
+            );
+            if (locRows.length > 0) {
+                user.location = locRows[0];
             }
         }
 
@@ -656,14 +687,112 @@ export const getCurrentUser = async (req, res) => {
 export const updateProfile = async (req, res) => {
     const connection = await pool.getConnection();
     try {
-        const { full_name, address, location_id } = req.body;
+        const {
+            full_name,
+            address,
+            location_id,
+            upi_id,
+            account_holder_name,
+            bank_account_number,
+            ifsc_code,
+            bank_name
+        } = req.body;
 
-        if (full_name === undefined && address === undefined && location_id === undefined) {
+        const hasPayoutField =
+            upi_id !== undefined ||
+            account_holder_name !== undefined ||
+            bank_account_number !== undefined ||
+            ifsc_code !== undefined ||
+            bank_name !== undefined;
+
+        if (
+            full_name === undefined &&
+            address === undefined &&
+            location_id === undefined &&
+            !hasPayoutField
+        ) {
             connection.release();
             return res.status(400).json({
                 success: false,
-                message: "At least one updatable profile field (full_name, address, location_id) is required"
+                message: "At least one updatable profile field is required"
             });
+        }
+
+        if (hasPayoutField && req.user.role !== "OWNER") {
+            connection.release();
+            return res.status(403).json({
+                success: false,
+                message: "Only equipment owners can update payment reception details"
+            });
+        }
+
+        const UPI_REGEX = /^[a-zA-Z0-9._-]{2,64}@[a-zA-Z0-9.-]{2,32}$/;
+        const BANK_ACC_REGEX = /^\d{9,18}$/;
+        const IFSC_REGEX = /^[A-Z]{4}0[A-Z0-9]{6}$/;
+
+        let normalizedUpi;
+        if (upi_id !== undefined) {
+            const val = upi_id === null ? "" : String(upi_id).trim();
+            if (val && !UPI_REGEX.test(val)) {
+                connection.release();
+                return res.status(400).json({
+                    success: false,
+                    message: "Please enter a valid UPI ID (e.g. name@upi or mobile@ybl)"
+                });
+            }
+            normalizedUpi = val || null;
+        }
+
+        let normalizedHolder;
+        if (account_holder_name !== undefined) {
+            const val = account_holder_name === null ? "" : String(account_holder_name).trim();
+            if (val && (val.length < 2 || val.length > 150)) {
+                connection.release();
+                return res.status(400).json({
+                    success: false,
+                    message: "Account holder name must be between 2 and 150 characters"
+                });
+            }
+            normalizedHolder = val || null;
+        }
+
+        let normalizedAccNo;
+        if (bank_account_number !== undefined) {
+            const val = bank_account_number === null ? "" : String(bank_account_number).replace(/\s+/g, "");
+            if (val && !BANK_ACC_REGEX.test(val)) {
+                connection.release();
+                return res.status(400).json({
+                    success: false,
+                    message: "Bank account number must contain 9 to 18 digits"
+                });
+            }
+            normalizedAccNo = val || null;
+        }
+
+        let normalizedIfsc;
+        if (ifsc_code !== undefined) {
+            const val = ifsc_code === null ? "" : String(ifsc_code).trim().toUpperCase();
+            if (val && !IFSC_REGEX.test(val)) {
+                connection.release();
+                return res.status(400).json({
+                    success: false,
+                    message: "IFSC code must be 11 characters (e.g. SBIN0001234)"
+                });
+            }
+            normalizedIfsc = val || null;
+        }
+
+        let normalizedBankName;
+        if (bank_name !== undefined) {
+            const val = bank_name === null ? "" : String(bank_name).trim();
+            if (val && (val.length < 2 || val.length > 120)) {
+                connection.release();
+                return res.status(400).json({
+                    success: false,
+                    message: "Bank name must be between 2 and 120 characters"
+                });
+            }
+            normalizedBankName = val || null;
         }
 
         if (full_name !== undefined) {
@@ -730,8 +859,37 @@ export const updateProfile = async (req, res) => {
                 params.push(req.user.id);
                 await connection.query(`UPDATE farmers SET ${updates.join(", ")} WHERE user_id = ?`, params);
             }
-        } else if (req.user.role === "OWNER" && validatedLocId !== undefined) {
-            await connection.query("UPDATE owners SET location_id = ? WHERE user_id = ?", [validatedLocId, req.user.id]);
+        } else if (req.user.role === "OWNER" && (validatedLocId !== undefined || hasPayoutField)) {
+            const ownerUpdates = [];
+            const ownerParams = [];
+            if (validatedLocId !== undefined) {
+                ownerUpdates.push("location_id = ?");
+                ownerParams.push(validatedLocId);
+            }
+            if (normalizedUpi !== undefined) {
+                ownerUpdates.push("upi_id = ?");
+                ownerParams.push(normalizedUpi);
+            }
+            if (normalizedHolder !== undefined) {
+                ownerUpdates.push("account_holder_name = ?");
+                ownerParams.push(normalizedHolder);
+            }
+            if (normalizedAccNo !== undefined) {
+                ownerUpdates.push("bank_account_number = ?");
+                ownerParams.push(normalizedAccNo);
+            }
+            if (normalizedIfsc !== undefined) {
+                ownerUpdates.push("ifsc_code = ?");
+                ownerParams.push(normalizedIfsc);
+            }
+            if (normalizedBankName !== undefined) {
+                ownerUpdates.push("bank_name = ?");
+                ownerParams.push(normalizedBankName);
+            }
+            if (ownerUpdates.length > 0) {
+                ownerParams.push(req.user.id);
+                await connection.query(`UPDATE owners SET ${ownerUpdates.join(", ")} WHERE user_id = ?`, ownerParams);
+            }
         }
 
         await connection.commit();
@@ -741,10 +899,30 @@ export const updateProfile = async (req, res) => {
             [req.user.id]
         );
 
+        let updatedProfile = { ...rows[0] };
+        if (req.user.role === "OWNER") {
+            const [ownerRows] = await connection.query(
+                `SELECT verification_status, upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name
+                 FROM owners WHERE user_id = ?`,
+                [req.user.id]
+            );
+            if (ownerRows.length > 0) {
+                updatedProfile = {
+                    ...updatedProfile,
+                    verification_status: ownerRows[0].verification_status,
+                    upi_id: ownerRows[0].upi_id || "",
+                    account_holder_name: ownerRows[0].account_holder_name || "",
+                    bank_account_number: ownerRows[0].bank_account_number || "",
+                    ifsc_code: ownerRows[0].ifsc_code || "",
+                    bank_name: ownerRows[0].bank_name || ""
+                };
+            }
+        }
+
         return res.status(200).json({
             success: true,
             message: "Profile updated successfully",
-            data: rows[0]
+            data: updatedProfile
         });
     } catch (error) {
         try {

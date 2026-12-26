@@ -6,6 +6,7 @@ import {
     updateEquipmentVerification,
     createEquipment,
     updateEquipment,
+    updateEquipmentPickupLocation,
     deleteEquipment,
     searchEquipment,
     getEquipmentByOwner,
@@ -61,6 +62,13 @@ router.put(
     authenticateUser,
     authorizeRoles("OWNER"),
     updateEquipment
+);
+
+router.patch(
+    "/equipment/:equipmentId/pickup-location",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    updateEquipmentPickupLocation
 );
 
 router.delete(

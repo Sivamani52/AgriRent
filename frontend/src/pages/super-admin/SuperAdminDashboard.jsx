@@ -17,12 +17,16 @@ import {
   Activity,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
 import superAdminService from '../../services/superAdminService'
 import Badge from '../../components/common/Badge'
+import SpeakButton from '../../components/common/SpeakButton'
+import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
 
 export default function SuperAdminDashboard() {
   const { user } = useAuth()
+  const { language, t } = useLanguage()
 
   const [loading, setLoading] = useState(true)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
@@ -298,15 +302,18 @@ export default function SuperAdminDashboard() {
       <div className="rounded-3xl bg-[#166534] text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
           <div className="space-y-2">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold text-[#f0fdf4]">
-              <Shield className="w-3.5 h-3.5 text-[#22c55e]" />
-              <span>Platform Governance &bull; SUPER_ADMIN</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold text-[#f0fdf4]">
+                <Shield className="w-3.5 h-3.5 text-[#22c55e]" />
+                <span>Platform Governance &bull; SUPER_ADMIN</span>
+              </div>
+              <SpeakButton text={`${t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Admin' })}. ${t('sa.dash.subtitle')}`} size="sm" />
             </div>
             <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
-              Welcome, {user?.full_name || user?.fullName || 'Super Administrator'}
+              {t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Administrator' })}
             </h1>
-            <p className="text-xs sm:text-sm text-emerald-100 max-w-2xl leading-relaxed">
-              Full multi-region oversight of AgriRent users, Area Administrators, agricultural machinery fleet, rental operations, and binding dispute arbitration.
+            <p className="text-sm text-emerald-100 max-w-2xl leading-relaxed">
+              {t('sa.dash.subtitle')}
             </p>
           </div>
 
@@ -314,26 +321,60 @@ export default function SuperAdminDashboard() {
             <button
               type="button"
               onClick={handleRefresh}
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-xs font-bold transition-colors cursor-pointer"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white/15 hover:bg-white/25 text-white text-sm font-bold transition-colors cursor-pointer"
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Refresh Metrics</span>
+              <span>{t('common.refresh')}</span>
             </button>
             <Link
               to="/super-admin/escalations"
-              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#22c55e] hover:bg-green-400 text-[#14532d] text-xs font-black transition-colors shadow-xs"
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#22c55e] hover:bg-green-400 text-[#14532d] text-sm font-black transition-colors shadow-xs"
             >
               <ArrowUpRight className="w-4 h-4" />
-              <span>Review Escalations ({stats.unresolvedEscalations})</span>
+              <span>{t('sa.sec.disputes')} ({stats.unresolvedEscalations})</span>
             </Link>
           </div>
+        </div>
+      </div>
+
+      {/* Clear 10-Section Admin Navigation Strip (Section 8) */}
+      <div className="bg-white rounded-3xl border border-[#e2e8f0] p-4 sm:p-5 shadow-2xs space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="text-sm font-extrabold text-slate-900">
+            {t('sa.sec.overview')} — {language === 'te' ? 'ప్రధాన విభాగాలు' : 'Platform Sections'}
+          </h2>
+          <span className="text-xs font-medium text-amber-800 bg-amber-50 border border-amber-200 px-3 py-1 rounded-full">
+            {t('sa.dangerNote')}
+          </span>
+        </div>
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2.5">
+          {[
+            { label: t('sa.sec.overview'), to: '/super-admin/dashboard' },
+            { label: t('sa.sec.areaAdmins'), to: '/super-admin/area-admins' },
+            { label: t('sa.sec.owners'), to: '/super-admin/users?role=OWNER' },
+            { label: t('sa.sec.farmers'), to: '/super-admin/users?role=FARMER' },
+            { label: t('sa.sec.equipment'), to: '/super-admin/equipment' },
+            { label: t('sa.sec.bookings'), to: '/super-admin/bookings' },
+            { label: t('sa.sec.disputes'), to: '/super-admin/escalations' },
+            { label: t('sa.sec.refunds'), to: '/super-admin/payments' },
+            { label: t('sa.sec.reports'), to: '/super-admin/complaints' },
+            { label: t('sa.sec.activity'), to: '/super-admin/activity' },
+          ].map((sec) => (
+            <Link
+              key={sec.label}
+              to={sec.to}
+              className="px-3.5 py-2.5 rounded-xl bg-slate-50 hover:bg-[#f0fdf4] border border-slate-200 hover:border-[#166534] text-sm font-bold text-slate-800 hover:text-[#166534] text-center transition-colors"
+            >
+              {sec.label}
+            </Link>
+          ))}
         </div>
       </div>
 
       {/* 12 Platform-Wide KPI Stat Cards */}
       <div>
         <h2 className="text-sm font-bold text-[#64748b] uppercase tracking-wider mb-3">
-          Live Platform Statistics
+          {t('sa.pendingHeading')} &amp; {language === 'te' ? 'లైవ్ గణాంకాలు' : 'Live Platform Numbers'}
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-3.5 sm:gap-4">
           {statCards.map((card) => {
@@ -533,46 +574,65 @@ export default function SuperAdminDashboard() {
           {recentUsers.length === 0 ? (
             <p className="text-xs text-[#64748b] py-6 text-center">No users found.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
-                    <th className="py-2.5 pr-3">User</th>
-                    <th className="py-2.5 px-3">Role</th>
-                    <th className="py-2.5 pl-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#e2e8f0]">
-                  {recentUsers.map((u) => (
-                    <tr key={u.id}>
-                      <td className="py-2.5 pr-3">
-                        <p className="font-bold text-[#1e293b]">{u.full_name}</p>
-                        <p className="text-[11px] text-[#64748b]">{u.email}</p>
-                      </td>
-                      <td className="py-2.5 px-3">
-                        <Badge variant="neutral" size="sm">
-                          {u.role}
-                        </Badge>
-                      </td>
-                      <td className="py-2.5 pl-3 text-right">
-                        <Badge
-                          variant={
-                            u.status === 'ACTIVE'
-                              ? 'success'
-                              : u.status === 'SUSPENDED'
-                              ? 'warning'
-                              : 'danger'
-                          }
-                          size="sm"
-                        >
-                          {u.status}
-                        </Badge>
-                      </td>
+            <>
+              <div className="md:hidden space-y-2.5">
+                {recentUsers.map((u) => (
+                  <div key={`sau-${u.id}`} className="p-3.5 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#1e293b] truncate">{u.full_name}</span>
+                      <Badge
+                        variant={u.status === 'ACTIVE' ? 'success' : u.status === 'SUSPENDED' ? 'warning' : 'danger'}
+                        size="sm"
+                      >
+                        {u.status}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-[#64748b] truncate">{u.email}</p>
+                    <p className="text-[11px] font-semibold text-[#166534]">{u.role}</p>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
+                      <th className="py-2.5 pr-3">User</th>
+                      <th className="py-2.5 px-3">Role</th>
+                      <th className="py-2.5 pl-3 text-right">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#e2e8f0]">
+                    {recentUsers.map((u) => (
+                      <tr key={u.id}>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-bold text-[#1e293b]">{u.full_name}</p>
+                          <p className="text-[11px] text-[#64748b]">{u.email}</p>
+                        </td>
+                        <td className="py-2.5 px-3">
+                          <Badge variant="neutral" size="sm">
+                            {u.role}
+                          </Badge>
+                        </td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <Badge
+                            variant={
+                              u.status === 'ACTIVE'
+                                ? 'success'
+                                : u.status === 'SUSPENDED'
+                                ? 'warning'
+                                : 'danger'
+                            }
+                            size="sm"
+                          >
+                            {u.status}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
 
@@ -595,46 +655,74 @@ export default function SuperAdminDashboard() {
           {recentBookings.length === 0 ? (
             <p className="text-xs text-[#64748b] py-6 text-center">No bookings recorded yet.</p>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs border-collapse">
-                <thead>
-                  <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
-                    <th className="py-2.5 pr-3">Booking & Equipment</th>
-                    <th className="py-2.5 px-3">Farmer</th>
-                    <th className="py-2.5 pl-3 text-right">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-[#e2e8f0]">
-                  {recentBookings.map((b) => (
-                    <tr key={b.booking_id}>
-                      <td className="py-2.5 pr-3">
-                        <p className="font-bold text-[#1e293b]">
-                          #{b.booking_id} &bull; {b.equipment_name}
-                        </p>
-                        <p className="text-[11px] text-[#64748b]">
-                          ₹{Number(b.total_amount || 0).toLocaleString()}
-                        </p>
-                      </td>
-                      <td className="py-2.5 px-3 text-[#64748b]">{b.farmer_name}</td>
-                      <td className="py-2.5 pl-3 text-right">
-                        <Badge
-                          variant={
-                            b.status === 'COMPLETED' || b.status === 'CONFIRMED'
-                              ? 'success'
-                              : b.status === 'CANCELLED' || b.status === 'REJECTED' || b.status === 'DISPUTED'
-                              ? 'danger'
-                              : 'warning'
-                          }
-                          size="sm"
-                        >
-                          {b.status}
-                        </Badge>
-                      </td>
+            <>
+              <div className="md:hidden space-y-2.5">
+                {recentBookings.map((b) => (
+                  <div key={`sab-${b.booking_id}`} className="p-3.5 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] space-y-1 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[#1e293b] truncate">
+                        #{b.booking_id} &bull; {b.equipment_name}
+                      </span>
+                      <Badge
+                        variant={
+                          b.status === 'COMPLETED' || b.status === 'CONFIRMED'
+                            ? 'success'
+                            : b.status === 'CANCELLED' || b.status === 'REJECTED' || b.status === 'DISPUTED'
+                            ? 'danger'
+                            : 'warning'
+                        }
+                        size="sm"
+                      >
+                        {getFriendlyBookingStatus(b.status, language).label}
+                      </Badge>
+                    </div>
+                    <p className="text-[11px] text-[#64748b]">
+                      {b.farmer_name} &bull; ₹{Number(b.total_amount || 0).toLocaleString()}
+                    </p>
+                  </div>
+                ))}
+              </div>
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-xs border-collapse">
+                  <thead>
+                    <tr className="border-b border-[#e2e8f0] text-[#64748b] font-bold">
+                      <th className="py-2.5 pr-3">Booking & Equipment</th>
+                      <th className="py-2.5 px-3">Farmer</th>
+                      <th className="py-2.5 pl-3 text-right">Status</th>
                     </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                  </thead>
+                  <tbody className="divide-y divide-[#e2e8f0]">
+                    {recentBookings.map((b) => (
+                      <tr key={b.booking_id}>
+                        <td className="py-2.5 pr-3">
+                          <p className="font-bold text-[#1e293b]">
+                            #{b.booking_id} &bull; {b.equipment_name}
+                          </p>
+                          <p className="text-[11px] text-[#64748b]">
+                            ₹{Number(b.total_amount || 0).toLocaleString()}
+                          </p>
+                        </td>
+                        <td className="py-2.5 px-3 text-[#64748b]">{b.farmer_name}</td>
+                        <td className="py-2.5 pl-3 text-right">
+                          <Badge
+                            variant={
+                              b.status === 'COMPLETED' || b.status === 'CONFIRMED'
+                                ? 'success'
+                                : b.status === 'CANCELLED' || b.status === 'REJECTED' || b.status === 'DISPUTED'
+                                ? 'danger'
+                                : 'warning'
+                            }
+                            size="sm"
+                          >
+                            {getFriendlyBookingStatus(b.status, language).label}
+                          </Badge>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       </div>

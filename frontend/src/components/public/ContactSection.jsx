@@ -1,5 +1,7 @@
 import { useState } from 'react'
-import { Phone, Mail, MapPin, Send, CheckCircle2, MessageSquare, Info } from 'lucide-react'
+import { Phone, Mail, MapPin, Send, CheckCircle2, MessageSquare, AlertCircle, Loader2 } from 'lucide-react'
+import toast from 'react-hot-toast'
+import api from '../../services/api'
 import Button from '../common/Button'
 import Input from '../common/Input'
 import Select from '../common/Select'
@@ -8,11 +10,16 @@ import ConfirmationDialog from '../common/ConfirmationDialog'
 function ContactSection() {
   const [formData, setFormData] = useState({
     name: '',
-    contactInfo: '',
+    email: '',
+    phone: '',
     role: 'Farmer',
+    subject: '',
     message: '',
   })
   const [errors, setErrors] = useState({})
+  const [submitError, setSubmitError] = useState('')
+  const [isSubmitting, setIsSubmitting] = useState(false)
+  const [submittedResult, setSubmittedResult] = useState(null)
   const [isSuccessDialogOpen, setIsSuccessDialogOpen] = useState(false)
 
   const roleOptions = [
@@ -25,23 +32,31 @@ function ContactSection() {
   const handleChange = (e) => {
     const { name, value } = e.target
     setFormData((prev) => ({ ...prev, [name]: value }))
+    setSubmitError('')
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: null }))
     }
   }
 
-  const handleSubmit = (e) => {
+  const handleSubmit = async (e) => {
     e.preventDefault()
+    if (isSubmitting) return
     const newErrors = {}
 
-    if (!formData.name.trim()) {
-      newErrors.name = 'Please enter your full name.'
+    if (formData.name.trim().length < 2) {
+      newErrors.name = 'Full name must be at least 2 characters.'
     }
-    if (!formData.contactInfo.trim()) {
-      newErrors.contactInfo = 'Please enter a valid phone number or email.'
+    if (!/^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/.test(formData.email.trim())) {
+      newErrors.email = 'Please enter a valid email address.'
     }
-    if (!formData.message.trim()) {
-      newErrors.message = 'Please describe your inquiry or question.'
+    if (formData.phone.trim() && !/^[6-9]\d{9}$/.test(formData.phone.trim())) {
+      newErrors.phone = 'Enter a valid 10-digit Indian mobile number or leave blank.'
+    }
+    if (formData.subject.trim().length < 3) {
+      newErrors.subject = 'Subject must be at least 3 characters.'
+    }
+    if (formData.message.trim().length < 10) {
+      newErrors.message = 'Please enter at least 10 characters describing your inquiry.'
     }
 
     if (Object.keys(newErrors).length > 0) {
@@ -49,18 +64,46 @@ function ContactSection() {
       return
     }
 
-    // Honest handling: Open preview confirmation dialog
-    setIsSuccessDialogOpen(true)
+    try {
+      setIsSubmitting(true)
+      setSubmitError('')
+      const res = await api.post('/contact', {
+        name: formData.name.trim(),
+        email: formData.email.trim(),
+        phone: formData.phone.trim() || undefined,
+        role: formData.role,
+        subject: formData.subject.trim(),
+        message: formData.message.trim(),
+      })
+
+      if (res?.data?.success) {
+        setSubmittedResult(res.data.data || null)
+        setIsSuccessDialogOpen(true)
+        toast.success('Inquiry submitted successfully!')
+      } else {
+        throw new Error(res?.data?.message || 'Unable to submit inquiry.')
+      }
+    } catch (err) {
+      const msg = err?.message || 'Failed to submit inquiry. Please try again.'
+      setSubmitError(msg)
+      toast.error(msg)
+    } finally {
+      setIsSubmitting(false)
+    }
   }
 
   const handleReset = () => {
     setFormData({
       name: '',
-      contactInfo: '',
+      email: '',
+      phone: '',
       role: 'Farmer',
+      subject: '',
       message: '',
     })
     setErrors({})
+    setSubmitError('')
+    setSubmittedResult(null)
     setIsSuccessDialogOpen(false)
   }
 
@@ -171,33 +214,63 @@ function ContactSection() {
               </div>
 
               <form onSubmit={handleSubmit} className="space-y-4">
-                <Input
-                  label="Full Name"
-                  name="name"
-                  value={formData.name}
-                  onChange={handleChange}
-                  placeholder="e.g. Ramesh Kumar"
-                  required
-                  error={errors.name}
-                />
+                {submitError && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 text-red-600 shrink-0 mt-0.5" />
+                    <span>{submitError}</span>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Full Name"
+                    name="name"
+                    value={formData.name}
+                    onChange={handleChange}
+                    placeholder="e.g. Ramesh Kumar"
+                    required
+                    error={errors.name}
+                  />
+
+                  <Input
+                    label="Email Address"
+                    name="email"
+                    type="email"
+                    value={formData.email}
+                    onChange={handleChange}
+                    placeholder="e.g. ramesh@example.com"
+                    required
+                    error={errors.email}
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <Input
+                    label="Mobile Number (Optional)"
+                    name="phone"
+                    value={formData.phone}
+                    onChange={handleChange}
+                    placeholder="10-digit mobile number"
+                    error={errors.phone}
+                  />
+
+                  <Select
+                    label="I am reaching out as"
+                    name="role"
+                    value={formData.role}
+                    onChange={handleChange}
+                    options={roleOptions}
+                  />
+                </div>
 
                 <Input
-                  label="Phone Number or Email"
-                  name="contactInfo"
-                  value={formData.contactInfo}
+                  label="Subject"
+                  name="subject"
+                  value={formData.subject}
                   onChange={handleChange}
-                  placeholder="e.g. 9876543210 or ramesh@example.com"
+                  placeholder="e.g. Equipment rental inquiry or Area Admin assistance"
                   required
-                  error={errors.contactInfo}
-                  helperText="We will use this to contact you regarding your inquiry."
-                />
-
-                <Select
-                  label="I am reaching out as"
-                  name="role"
-                  value={formData.role}
-                  onChange={handleChange}
-                  options={roleOptions}
+                  error={errors.subject}
                 />
 
                 <div className="text-left w-full">
@@ -228,22 +301,15 @@ function ContactSection() {
                   )}
                 </div>
 
-                {/* Honest note */}
-                <div className="p-3 bg-[#f8fafc] rounded-xl border border-[#e2e8f0] flex items-center gap-2 text-xs text-[#64748b]">
-                  <Info className="w-4 h-4 text-[#166534] shrink-0" />
-                  <span>
-                    Level 2 public preview form. Submitted inquiries will receive prompt email or phone follow-up.
-                  </span>
-                </div>
-
                 <Button
                   type="submit"
                   variant="primary"
                   size="md"
+                  disabled={isSubmitting}
                   className="w-full sm:w-auto px-7 py-3 text-sm font-bold shadow-xs"
-                  icon={Send}
+                  icon={isSubmitting ? Loader2 : Send}
                 >
-                  Send Inquiry
+                  {isSubmitting ? 'Sending Inquiry...' : 'Send Inquiry'}
                 </Button>
               </form>
             </div>
@@ -256,17 +322,23 @@ function ContactSection() {
         isOpen={isSuccessDialogOpen}
         onClose={handleReset}
         onConfirm={handleReset}
-        title="Message Received"
-        confirmText="Understood"
+        title="Inquiry Submitted"
+        confirmText="Done"
         confirmVariant="primary"
       >
         <div className="space-y-3 py-1 text-left">
           <div className="flex items-center gap-2 text-[#166534] font-bold text-sm">
             <CheckCircle2 className="w-5 h-5" />
-            <span>Thank you, {formData.name || 'Friend'}!</span>
+            <span>
+              Thank you, {submittedResult?.name || formData.name || 'Friend'}!
+              {submittedResult?.inquiryId ? ` (Ref #INQ-${submittedResult.inquiryId})` : ''}
+            </span>
           </div>
           <p className="text-xs sm:text-sm text-[#64748b] leading-relaxed">
-            Your inquiry regarding <strong>{formData.role}</strong> has been noted. In this Level 2 preview, live email notifications and support desk ticketing are routed to:
+            Your inquiry regarding <strong>{formData.role}</strong> has been saved to our support desk.
+            {submittedResult?.emailDispatched
+              ? ' An email notification has been dispatched to our support team.'
+              : ' Our support team will review your saved inquiry shortly.'}
           </p>
           <div className="bg-[#f0fdf4] p-3 rounded-xl border border-green-200 text-xs text-[#166534]">
             <strong>Direct Support:</strong> support@agrirent.com | Toll-Free: 1800-AGRI-RENT

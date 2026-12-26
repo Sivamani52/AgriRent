@@ -20,6 +20,7 @@ import useAuth from '../../hooks/useAuth'
 import Button from '../common/Button'
 import Badge from '../common/Badge'
 import NotificationBell from '../notifications/NotificationBell'
+import LanguageToggle from '../common/LanguageToggle'
 
 function Navbar() {
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false)
@@ -135,8 +136,9 @@ function Navbar() {
             })}
           </nav>
 
-          {/* Right: User Session State or Auth Actions */}
+          {/* Right: Language Toggle + User Session State or Auth Actions */}
           <div className="hidden lg:flex items-center gap-2.5 shrink-0">
+            <LanguageToggle compact />
             {isAuthenticated ? (
               <div className="flex items-center gap-2.5">
                 <div className="flex items-center gap-2 text-xs font-semibold text-[#1e293b] pl-2">
@@ -188,13 +190,14 @@ function Navbar() {
             )}
           </div>
 
-          {/* Mobile Notification & Hamburger Button */}
-          <div className="flex lg:hidden items-center gap-2 shrink-0">
+          {/* Mobile Language Toggle, Notification & Hamburger Button */}
+          <div className="flex lg:hidden items-center gap-1 sm:gap-2 shrink-0">
+            <LanguageToggle compact />
             {isAuthenticated && <NotificationBell />}
             <button
               type="button"
               onClick={() => setIsMobileMenuOpen(!isMobileMenuOpen)}
-              className="p-2.5 min-w-[44px] min-h-[44px] rounded-xl text-[#1e293b] hover:bg-slate-100 flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#166534] cursor-pointer"
+              className="p-2 sm:p-2.5 min-w-[40px] min-h-[40px] sm:min-w-[44px] sm:min-h-[44px] rounded-xl text-[#1e293b] hover:bg-slate-100 flex items-center justify-center focus:outline-none focus:ring-2 focus:ring-[#166534] cursor-pointer"
               aria-label={isMobileMenuOpen ? 'Close main menu' : 'Open main menu'}
               aria-expanded={isMobileMenuOpen}
             >
@@ -210,7 +213,7 @@ function Navbar() {
 
       {/* Mobile Drawer */}
       {isMobileMenuOpen && (
-        <div className="lg:hidden border-t border-[#e2e8f0] bg-white px-4 pt-3 pb-6 space-y-3 w-full animate-in fade-in slide-in-from-top-2 duration-150 shadow-lg">
+        <div className="lg:hidden border-t border-[#e2e8f0] bg-white px-4 pt-3 pb-6 space-y-3 w-full animate-slide-up shadow-lg">
           <nav className="space-y-1" aria-label="Mobile Navigation">
             {navItems.map((item) => {
               const Icon = item.icon

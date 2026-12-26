@@ -1,109 +1,108 @@
 import { useState, useEffect, useCallback, useMemo } from 'react'
 import NotificationContext from './NotificationContext'
 import useAuth from '../hooks/useAuth'
-import { fetchRoleNotificationsFeed } from '../services/notificationFeedService'
+import useLanguage from '../hooks/useLanguage'
+import {
+  fetchMyNotifications,
+  markNotificationAsReadApi,
+  markAllNotificationsAsReadApi,
+  normalizeNotificationRow,
+} from '../services/notificationFeedService'
 
-function getReadStorageKey(userId) {
-  return `agrirent_read_notifications_u_${userId}`
-}
-
-function loadReadIds(userId) {
-  if (!userId) return new Set()
-  try {
-    const raw = localStorage.getItem(getReadStorageKey(userId))
-    const parsed = raw ? JSON.parse(raw) : []
-    return new Set(Array.isArray(parsed) ? parsed : [])
-  } catch {
-    return new Set()
-  }
-}
+const POLL_INTERVAL_MS = 30000
 
 export function NotificationProvider({ children }) {
   const { user, isAuthenticated } = useAuth()
+  const { language } = useLanguage()
   const userId = user?.id || null
 
-  const [rawItems, setRawItems] = useState([])
-  const [readIds, setReadIds] = useState(() => loadReadIds(userId))
+  const [rawRows, setRawRows] = useState([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
-  const refreshNotifications = useCallback(async () => {
-    if (!isAuthenticated || !userId) {
-      setRawItems([])
-      return
-    }
-    try {
-      setLoading(true)
-      setError('')
-      const items = await fetchRoleNotificationsFeed(user)
-      setRawItems(items)
-    } catch (err) {
-      setError(err?.message || 'Unable to load notifications')
-    } finally {
-      setLoading(false)
-    }
-  }, [isAuthenticated, userId, user])
-
-  useEffect(() => {
-    let active = true
-    Promise.resolve().then(() => {
-      if (!active) return
+  const refreshNotifications = useCallback(
+    async ({ silent = false } = {}) => {
       if (!isAuthenticated || !userId) {
-        setRawItems([])
-        setReadIds(new Set())
+        setRawRows([])
         return
       }
-      setReadIds(loadReadIds(userId))
+      try {
+        if (!silent) setLoading(true)
+        setError('')
+        const res = await fetchMyNotifications({ limit: 50 })
+        if (res?.success && Array.isArray(res.data)) {
+          setRawRows(res.data)
+        }
+      } catch (err) {
+        if (!silent) {
+          setError(err?.message || 'Unable to load notifications')
+        }
+      } finally {
+        if (!silent) setLoading(false)
+      }
+    },
+    [isAuthenticated, userId]
+  )
+
+  useEffect(() => {
+    if (!isAuthenticated || !userId) {
+      return undefined
+    }
+    const initTimer = setTimeout(() => {
       refreshNotifications()
-    })
+    }, 0)
+
+    // Lightweight periodic polling for near-real-time dashboard updates
+    const interval = setInterval(() => {
+      refreshNotifications({ silent: true })
+    }, POLL_INTERVAL_MS)
+
+    const onRefreshEvent = () => {
+      refreshNotifications({ silent: true })
+    }
+    window.addEventListener('agrirent:refresh-notifications', onRefreshEvent)
+
     return () => {
-      active = false
+      clearTimeout(initTimer)
+      clearInterval(interval)
+      window.removeEventListener('agrirent:refresh-notifications', onRefreshEvent)
     }
   }, [isAuthenticated, userId, refreshNotifications])
 
-  const persistReadSet = useCallback(
-    (nextSet) => {
-      if (!userId) return
+  const markAsRead = useCallback(
+    async (notificationId) => {
+      if (!notificationId || !userId) return
+      // Optimistic UI update backed by persistent MySQL PATCH
+      setRawRows((prev) =>
+        prev.map((row) =>
+          Number(row.id) === Number(notificationId) ? { ...row, is_read: true } : row
+        )
+      )
       try {
-        localStorage.setItem(getReadStorageKey(userId), JSON.stringify(Array.from(nextSet)))
+        await markNotificationAsReadApi(notificationId)
       } catch {
-        // ignore storage quota errors
+        refreshNotifications({ silent: true })
       }
     },
-    [userId]
+    [userId, refreshNotifications]
   )
 
-  const markAsRead = useCallback(
-    (notificationId) => {
-      if (!notificationId || !userId) return
-      setReadIds((prev) => {
-        if (prev.has(notificationId)) return prev
-        const next = new Set(prev)
-        next.add(notificationId)
-        persistReadSet(next)
-        return next
-      })
-    },
-    [userId, persistReadSet]
-  )
-
-  const markAllAsRead = useCallback(() => {
-    if (!userId || rawItems.length === 0) return
-    setReadIds((prev) => {
-      const next = new Set(prev)
-      rawItems.forEach((item) => next.add(item.id))
-      persistReadSet(next)
-      return next
-    })
-  }, [userId, rawItems, persistReadSet])
+  const markAllAsRead = useCallback(async () => {
+    if (!userId || rawRows.length === 0) return
+    setRawRows((prev) => prev.map((row) => ({ ...row, is_read: true })))
+    try {
+      await markAllNotificationsAsReadApi()
+    } catch {
+      refreshNotifications({ silent: true })
+    }
+  }, [userId, rawRows.length, refreshNotifications])
 
   const notifications = useMemo(
     () =>
-      rawItems.map((item) => ({
-        ...item,
-        isRead: readIds.has(item.id),
-      })),
-    [rawItems, readIds]
+      !isAuthenticated || !userId
+        ? []
+        : rawRows.map((row) => normalizeNotificationRow(row, language)),
+    [isAuthenticated, userId, rawRows, language]
   )
 
   const unreadCount = useMemo(

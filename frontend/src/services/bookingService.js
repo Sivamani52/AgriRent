@@ -82,6 +82,15 @@ export const bookingService = {
     const response = await api.patch(`/bookings/${bookingId}/reject`, { reason })
     return response.data
   },
+
+  /**
+   * Farmer confirms updated equipment pickup location proposed after acceptance
+   * PATCH /api/bookings/:bookingId/confirm-pickup-location
+   */
+  async confirmPickupLocation(bookingId) {
+    const response = await api.patch(`/bookings/${bookingId}/confirm-pickup-location`)
+    return response.data
+  },
 }
 
 export default bookingService

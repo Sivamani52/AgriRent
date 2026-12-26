@@ -24,11 +24,14 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
+import useLanguage from '../hooks/useLanguage'
+import LanguageToggle from '../components/common/LanguageToggle'
 import locationService from '../services/locationService'
 import NotificationBell from '../components/notifications/NotificationBell'
 
 export default function AreaAdminLayout() {
   const { user, logout } = useAuth()
+  const { t } = useLanguage()
   const navigate = useNavigate()
   const location = useLocation()
   const [isMobileOpen, setIsMobileOpen] = useState(false)
@@ -72,52 +75,52 @@ export default function AreaAdminLayout() {
     }
   }
 
-  // All 9 operational navigation items for Area Admin
+  // All operational navigation items for Area Admin (EN / TE)
   const navItems = [
     {
       to: '/area-admin/dashboard',
-      label: 'Dashboard',
+      label: t('nav.aa.dashboard'),
       icon: LayoutDashboard,
       exact: true,
     },
     {
       to: '/area-admin/farmers',
-      label: 'Farmers',
+      label: t('nav.aa.farmers'),
       icon: Users,
     },
     {
       to: '/area-admin/owners',
-      label: 'Equipment Owners',
+      label: t('nav.aa.owners'),
       icon: Tractor,
     },
     {
       to: '/area-admin/equipment-verification',
-      label: 'Equipment Verification',
+      label: t('nav.aa.pendingEquipment'),
       icon: ShieldCheck,
     },
     {
       to: '/area-admin/assisted-bookings',
-      label: 'Assisted Bookings',
+      label: t('nav.aa.assistedBooking'),
       icon: PhoneCall,
     },
     {
       to: '/area-admin/bookings',
-      label: 'Booking Monitoring',
+      label: t('nav.aa.bookings'),
       icon: CalendarCheck,
     },
     {
       to: '/area-admin/inspections',
-      label: 'Rental Inspections',
+      label: t('nav.aa.inspections'),
       icon: ClipboardCheck,
     },
     {
       to: '/area-admin/payments',
-      label: 'Payments & Refunds',
+      label: t('nav.aa.payments'),
       icon: CreditCard,
     },
     {
       to: '/area-admin/complaints',
-      label: 'Complaints',
+      label: t('nav.aa.complaints'),
       icon: AlertCircle,
     },
     {
@@ -132,12 +135,12 @@ export default function AreaAdminLayout() {
     },
     {
       to: '/area-admin/notifications',
-      label: 'Notifications',
+      label: t('nav.aa.notifications'),
       icon: Bell,
     },
     {
       to: '/area-admin/activity',
-      label: 'Area Activity',
+      label: t('nav.aa.activity'),
       icon: Activity,
     },
   ]
@@ -364,6 +367,7 @@ export default function AreaAdminLayout() {
 
           {/* Right: Area Admin Badge & Actions */}
           <div className="flex items-center gap-2 sm:gap-3">
+            <LanguageToggle compact />
             <NotificationBell />
 
             <div className="hidden md:flex flex-col text-right">
@@ -377,17 +381,19 @@ export default function AreaAdminLayout() {
 
             <Link
               to="/profile"
-              className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] text-xs font-semibold text-[#1e293b] hover:bg-slate-50 hover:border-[#cbd5e1] transition-colors"
+              className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] text-xs font-semibold text-[#1e293b] hover:bg-slate-50 hover:border-[#cbd5e1] transition-colors shrink-0 whitespace-nowrap"
+              title={t('common.myProfile')}
             >
-              <User className="w-4 h-4 text-[#166534]" />
-              <span className="hidden sm:inline">Profile & Jurisdiction</span>
+              <User className="w-4 h-4 text-[#166534] shrink-0" />
+              <span className="hidden xl:inline">{t('common.myProfile')}</span>
             </Link>
 
             <button
               type="button"
               onClick={handleLogout}
               className="p-2 rounded-xl text-red-600 hover:bg-red-50 hover:text-red-700 transition-colors cursor-pointer"
-              title="Sign Out"
+              title={t('common.signOut')}
+              aria-label={t('common.signOut')}
             >
               <LogOut className="w-4 h-4" />
             </button>

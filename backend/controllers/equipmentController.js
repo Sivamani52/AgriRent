@@ -2,7 +2,113 @@ import jwt from "jsonwebtoken";
 import pool from "../db.js";
 import cloudinary from "../config/cloudinary.js";
 import { sendEquipmentStatusEmail } from "../services/notificationService.js";
+import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
+import { validateAndNormalizePickupInput, hasPickupLocationChanged } from "../utils/pickupLocationHelper.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
+
+/**
+ * Resolves the authenticated caller's registered location coordinates (without modifying public accessibility).
+ */
+async function resolveCallerLocationCoordinates(req) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ") || !process.env.JWT_SECRET) {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Unauthenticated public request" };
+    }
+
+    let decoded;
+    try {
+        decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+    } catch {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Invalid or expired session token" };
+    }
+
+    const userId = decoded?.id || decoded?.userId;
+    const role = String(decoded?.role || "").toUpperCase();
+    if (!userId) {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "User identifier missing" };
+    }
+
+    let locationId = null;
+    if (role === "FARMER") {
+        const [rows] = await pool.query("SELECT location_id FROM farmers WHERE user_id = ? LIMIT 1", [userId]);
+        locationId = rows[0]?.location_id || null;
+    } else if (role === "OWNER") {
+        const [rows] = await pool.query("SELECT location_id FROM owners WHERE user_id = ? LIMIT 1", [userId]);
+        locationId = rows[0]?.location_id || null;
+    } else if (role === "AREA_ADMIN") {
+        const [rows] = await pool.query("SELECT location_id FROM area_admins WHERE user_id = ? LIMIT 1", [userId]);
+        locationId = rows[0]?.location_id || null;
+    }
+
+    if (!locationId) {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "No registered location assigned to your profile" };
+    }
+
+    const [locRows] = await pool.query(
+        "SELECT id, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1",
+        [locationId]
+    );
+    if (locRows.length === 0) {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Registered location record not found" };
+    }
+
+    const loc = locRows[0];
+    const lat = loc.latitude !== null && loc.latitude !== undefined ? Number(loc.latitude) : NaN;
+    const lng = loc.longitude !== null && loc.longitude !== undefined ? Number(loc.longitude) : NaN;
+    const label = [loc.village, loc.mandal, loc.district].filter(Boolean).join(", ");
+
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: label || null, reason: "Valid coordinates are not set for your registered location" };
+    }
+
+    return {
+        hasCoordinates: true,
+        latitude: lat,
+        longitude: lng,
+        locationId: loc.id,
+        locationLabel: label || `Location #${loc.id}`,
+        pinCode: loc.pin_code || null,
+        reason: null
+    };
+}
+
+/**
+ * Builds SQL Haversine distance expression (in km) and sort order.
+ */
+function buildDistanceQueryParts(coords, sortBy) {
+    const requestedSort = String(sortBy || "").toLowerCase();
+    const sortMode = requestedSort || (coords.hasCoordinates ? "nearest" : "newest");
+
+    let selectDistanceSql = "NULL AS distance_km";
+    const selectParams = [];
+
+    if (coords.hasCoordinates) {
+        selectDistanceSql = `CASE
+            WHEN COALESCE(e.pickup_latitude, l.latitude) IS NOT NULL AND COALESCE(e.pickup_longitude, l.longitude) IS NOT NULL THEN
+                ROUND(6371 * ACOS(LEAST(1.0, GREATEST(-1.0,
+                    COS(RADIANS(?)) * COS(RADIANS(COALESCE(e.pickup_latitude, l.latitude))) * COS(RADIANS(COALESCE(e.pickup_longitude, l.longitude)) - RADIANS(?)) +
+                    SIN(RADIANS(?)) * SIN(RADIANS(COALESCE(e.pickup_latitude, l.latitude)))
+                ))), 1)
+            ELSE NULL
+        END AS distance_km`;
+        selectParams.push(coords.latitude, coords.longitude, coords.latitude);
+    }
+
+    let orderBySql = "e.created_at DESC, e.id DESC";
+    if (sortMode === "price_asc") {
+        orderBySql = "e.price_per_day ASC, e.id DESC";
+    } else if (sortMode === "price_desc") {
+        orderBySql = "e.price_per_day DESC, e.id DESC";
+    } else if (sortMode === "name_asc") {
+        orderBySql = "e.name ASC, e.id DESC";
+    } else if (sortMode === "nearest" || sortMode === "distance") {
+        if (coords.hasCoordinates) {
+            orderBySql = "(CASE WHEN COALESCE(e.pickup_latitude, l.latitude) IS NULL OR COALESCE(e.pickup_longitude, l.longitude) IS NULL THEN 1 ELSE 0 END) ASC, distance_km ASC, e.created_at DESC, e.id DESC";
+        }
+    }
+
+    return { selectDistanceSql, selectParams, orderBySql, sortMode };
+}
 
 /**
  * Updates equipment status (e.g., AVAILABLE, BOOKED, MAINTENANCE, UNDER_INSPECTION, DAMAGED).
@@ -176,8 +282,19 @@ export const getEquipmentById = async (req, res) => {
                 l.mandal,
                 l.panchayat,
                 l.village,
+                l.pin_code,
+                e.pickup_village,
+                e.pickup_mandal,
+                e.pickup_district,
+                e.pickup_pin_code,
+                e.pickup_address,
+                e.pickup_latitude,
+                e.pickup_longitude,
+                e.pickup_location_source,
+                o.user_id AS owner_user_id,
                 e.verified_by,
                 e.verified_at,
+                e.verification_remarks,
                 e.created_at,
                 e.updated_at
              FROM equipment e
@@ -220,12 +337,24 @@ export const getEquipmentById = async (req, res) => {
         }
 
         const record = { ...equipment[0] };
-        const isPrivilegedRole = callerRole === "SUPER_ADMIN" || callerRole === "AREA_ADMIN" || callerRole === "OWNER";
+        const isOwnerCaller = callerRole === "OWNER" && Number(record.owner_user_id) === Number(callerUserId);
+        const isAdminCaller = callerRole === "SUPER_ADMIN" || callerRole === "AREA_ADMIN";
+        const canSeeExactPickup = isOwnerCaller || isAdminCaller;
+        delete record.owner_user_id;
+
+        if (!canSeeExactPickup) {
+            delete record.pickup_address;
+            delete record.pickup_latitude;
+            delete record.pickup_longitude;
+            delete record.pickup_location_source;
+        }
         if (!callerUserId) {
             delete record.owner_phone;
             delete record.owner_email;
-        } else if (!isPrivilegedRole) {
+            delete record.verification_remarks;
+        } else if (!isOwnerCaller && !isAdminCaller) {
             delete record.owner_email;
+            delete record.verification_remarks;
         }
 
         return res.status(200).json({
@@ -251,6 +380,10 @@ export const getEquipmentById = async (req, res) => {
  */
 export const getAvailableEquipment = async (req, res) => {
     try {
+        const coords = await resolveCallerCoordinatesWrapper(req);
+        const { sort_by } = req.query || {};
+        const { selectDistanceSql, selectParams, orderBySql, sortMode } = buildDistanceQueryParts(coords, sort_by);
+
         const [equipment] = await pool.query(
             `SELECT
                 e.id,
@@ -269,20 +402,36 @@ export const getAvailableEquipment = async (req, res) => {
                 l.state,
                 l.mandal,
                 l.village,
+                l.pin_code,
+                l.latitude,
+                l.longitude,
+                ${selectDistanceSql},
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
              WHERE e.status = 'AVAILABLE'
                AND e.verification_status = 'VERIFIED'
-             ORDER BY e.created_at DESC`
+             ORDER BY ${orderBySql}`,
+            selectParams
         );
+
+        const normalized = equipment.map((row) => ({
+            ...row,
+            distance_km: row.distance_km !== null && row.distance_km !== undefined ? Number(row.distance_km) : null
+        }));
 
         return res.status(200).json({
             success: true,
             message: "Available equipment fetched successfully",
-            count: equipment.length,
-            data: equipment
+            count: normalized.length,
+            searchMeta: {
+                sortedBy: coords.hasCoordinates && sortMode === "nearest" ? "nearest" : sortMode,
+                hasReferenceCoordinates: coords.hasCoordinates,
+                referenceLocation: coords.locationLabel,
+                distanceFallbackReason: coords.hasCoordinates ? null : coords.reason
+            },
+            data: normalized
         });
 
     } catch (error) {
@@ -294,6 +443,10 @@ export const getAvailableEquipment = async (req, res) => {
     }
 };
 
+async function resolveCallerCoordinatesWrapper(req) {
+    return resolveCallerLocationCoordinates(req);
+}
+
 /**
  * Updates equipment verification status (VERIFIED or REJECTED).
  * Access: AREA_ADMIN (in assigned area only), SUPER_ADMIN.
@@ -302,7 +455,7 @@ export const getAvailableEquipment = async (req, res) => {
 export const updateEquipmentVerification = async (req, res) => {
     try {
         const { equipmentId } = req.params;
-        const { verification_status } = req.body;
+        const { verification_status, remarks, verification_remarks } = req.body || {};
 
         const allowedStatuses = ["VERIFIED", "REJECTED"];
 
@@ -313,8 +466,29 @@ export const updateEquipmentVerification = async (req, res) => {
             });
         }
 
+        const rawRemarks = remarks !== undefined ? remarks : verification_remarks;
+        const trimmedRemarks = typeof rawRemarks === "string" ? rawRemarks.trim() : "";
+
+        if (verification_status === "REJECTED" && trimmedRemarks.length < 3) {
+            return res.status(400).json({
+                success: false,
+                message: "A rejection reason (at least 3 characters) is required when rejecting equipment"
+            });
+        }
+
+        if (trimmedRemarks.length > 500) {
+            return res.status(400).json({
+                success: false,
+                message: "Verification remarks must not exceed 500 characters"
+            });
+        }
+
+        const persistedRemarks = verification_status === "REJECTED"
+            ? trimmedRemarks
+            : (trimmedRemarks || null);
+
         const [equipment] = await pool.query(
-            `SELECT e.id, e.name, e.status, e.location_id, ou.email AS owner_email, ou.full_name AS owner_name
+            `SELECT e.id, e.name, e.status, e.location_id, ou.id AS owner_user_id, ou.email AS owner_email, ou.full_name AS owner_name
              FROM equipment e
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
@@ -364,12 +538,14 @@ export const updateEquipmentVerification = async (req, res) => {
                 verification_status = ?,
                 status = ?,
                 verified_by = ?,
-                verified_at = CURRENT_TIMESTAMP
+                verified_at = CURRENT_TIMESTAMP,
+                verification_remarks = ?
              WHERE id = ?`,
             [
                 verification_status,
                 newStatus,
                 verifiedBy,
+                persistedRemarks,
                 equipmentId
             ]
         );
@@ -382,8 +558,31 @@ export const updateEquipmentVerification = async (req, res) => {
                 equipmentName: eq.name,
                 status: newStatus,
                 verificationStatus: verification_status,
-                remarks: req.body.remarks || null
+                remarks: persistedRemarks
             }).catch(err => console.error("Equipment status email error:", err));
+        }
+
+        // Persistent In-App Notification for Equipment Owner
+        if (eq.owner_user_id) {
+            const isApproved = verification_status === "VERIFIED";
+            await createNotification({
+                userId: eq.owner_user_id,
+                title: isApproved ? `Equipment Approved: ${eq.name}` : `Equipment Rejected: ${eq.name}`,
+                titleTe: isApproved ? `యంత్రం ఆమోదించబడింది: ${eq.name}` : `యంత్రం తిరస్కరించబడింది: ${eq.name}`,
+                message: isApproved
+                    ? `Good news! Your equipment "${eq.name}" is approved and now visible to farmers for booking.`
+                    : `Your equipment "${eq.name}" was not approved. Reason: ${persistedRemarks || "Please review and update details."}`,
+                messageTe: isApproved
+                    ? `శుభవార్త! మీ యంత్రం "${eq.name}" ఆమోదించబడింది. రైతులు ఇప్పుడు బుక్ చేసుకోవచ్చు.`
+                    : `మీ యంత్రం "${eq.name}" ఆమోదించబడలేదు. కారణం: ${persistedRemarks || "వివరాలు సరిచూసి మళ్లీ పంపండి."}`,
+                notificationType: isApproved ? "EQUIPMENT_APPROVED" : "EQUIPMENT_REJECTED",
+                category: "EQUIPMENT",
+                priority: isApproved ? "SUCCESS" : "WARNING",
+                relatedEntityType: "EQUIPMENT",
+                relatedEntityId: Number(equipmentId),
+                actionUrl: "/owner/equipment",
+                dedupKey: `eq-ver-${equipmentId}-${verification_status}-${new Date().toISOString().slice(0, 13)}`
+            });
         }
 
         return res.status(200).json({
@@ -393,7 +592,8 @@ export const updateEquipmentVerification = async (req, res) => {
                 equipmentId: Number(equipmentId),
                 verificationStatus: verification_status,
                 status: newStatus,
-                verifiedBy: Number(verifiedBy)
+                verifiedBy: Number(verifiedBy),
+                verificationRemarks: persistedRemarks
             }
         });
 
@@ -477,7 +677,7 @@ export const createEquipment = async (req, res) => {
         }
 
         const [location] = await pool.query(
-            "SELECT id FROM locations WHERE id = ?",
+            "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = ?",
             [effectiveLocationId]
         );
 
@@ -487,6 +687,15 @@ export const createEquipment = async (req, res) => {
                 message: "Location not found"
             });
         }
+
+        const pickupCheck = validateAndNormalizePickupInput(req.body, location[0]);
+        if (pickupCheck.error) {
+            return res.status(400).json({
+                success: false,
+                message: pickupCheck.error
+            });
+        }
+        const pickupData = pickupCheck.data;
 
         const [category] = await pool.query(
             "SELECT id, name FROM equipment_categories WHERE id = ? AND status = 'ACTIVE'",
@@ -507,6 +716,14 @@ export const createEquipment = async (req, res) => {
             `INSERT INTO equipment (
                     owner_id,
                     location_id,
+                    pickup_address,
+                    pickup_village,
+                    pickup_mandal,
+                    pickup_district,
+                    pickup_pin_code,
+                    pickup_latitude,
+                    pickup_longitude,
+                    pickup_location_source,
                     name,
                     category_id,
                     equipment_type,
@@ -516,10 +733,18 @@ export const createEquipment = async (req, res) => {
                     status,
                     verification_status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'UNDER_INSPECTION', 'PENDING')`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNDER_INSPECTION', 'PENDING')`,
             [
                 effectiveOwnerId,
                 effectiveLocationId,
+                pickupData.pickup_address,
+                pickupData.pickup_village,
+                pickupData.pickup_mandal,
+                pickupData.pickup_district,
+                pickupData.pickup_pin_code,
+                pickupData.pickup_latitude,
+                pickupData.pickup_longitude,
+                pickupData.pickup_location_source,
                 trimmedName,
                 category_id,
                 resolvedEquipmentType,
@@ -528,6 +753,37 @@ export const createEquipment = async (req, res) => {
                 numPricePerDay
             ]
         );
+
+        // Notify Owner & Area Admin(s) of the equipment's location
+        await Promise.allSettled([
+            createNotification({
+                userId: req.user.id,
+                title: `Equipment Submitted: ${trimmedName}`,
+                titleTe: `యంత్రం పంపబడింది: ${trimmedName}`,
+                message: `Your equipment "${trimmedName}" has been submitted. The Area Admin will review it.`,
+                messageTe: `మీ యంత్రం "${trimmedName}" వివరాలు పంపబడ్డాయి. ఏరియా అడ్మిన్ పరిశీలించి ఆమోదిస్తారు.`,
+                notificationType: "EQUIPMENT_SUBMITTED",
+                category: "EQUIPMENT",
+                priority: "INFO",
+                relatedEntityType: "EQUIPMENT",
+                relatedEntityId: result.insertId,
+                actionUrl: "/owner/equipment",
+                dedupKey: `eq-sub-${result.insertId}`
+            }),
+            notifyLocationAreaAdmins(effectiveLocationId, {
+                title: `New Equipment Waiting for Approval: ${trimmedName}`,
+                titleTe: `ఆమోదం కోసం కొత్త యంత్రం: ${trimmedName}`,
+                message: `An owner submitted "${trimmedName}" (${resolvedEquipmentType}) in your area for verification.`,
+                messageTe: `మీ ప్రాంతంలో ఒక యజమాని "${trimmedName}" పరిశీలన కోసం పంపారు.`,
+                notificationType: "EQUIPMENT_PENDING_APPROVAL",
+                category: "EQUIPMENT",
+                priority: "ACTION",
+                relatedEntityType: "EQUIPMENT",
+                relatedEntityId: result.insertId,
+                actionUrl: "/area-admin/equipment-verification",
+                dedupKey: `eq-aa-pending-${result.insertId}`
+            })
+        ]);
 
         return res.status(201).json({
             success: true,
@@ -571,11 +827,33 @@ export const updateEquipment = async (req, res) => {
             equipment_type,
             description,
             price_per_hour,
-            price_per_day
+            price_per_day,
+            pickup_address,
+            pickup_village,
+            pickup_mandal,
+            pickup_district,
+            pickup_pin_code,
+            pickup_latitude,
+            pickup_longitude,
+            pickup_location_source
         } = req.body;
 
+        const hasPickupFields = [
+            pickup_address,
+            pickup_village,
+            pickup_mandal,
+            pickup_district,
+            pickup_pin_code,
+            pickup_latitude,
+            pickup_longitude,
+            pickup_location_source
+        ].some((v) => v !== undefined);
+
         const [equipment] = await pool.query(
-            "SELECT id, owner_id, category_id, equipment_type FROM equipment WHERE id = ?",
+            `SELECT id, owner_id, location_id, name, category_id, equipment_type,
+                    pickup_address, pickup_village, pickup_mandal, pickup_district,
+                    pickup_pin_code, pickup_latitude, pickup_longitude, pickup_location_source
+             FROM equipment WHERE id = ?`,
             [equipmentId]
         );
 
@@ -604,7 +882,8 @@ export const updateEquipment = async (req, res) => {
             equipment_type === undefined &&
             description === undefined &&
             price_per_hour === undefined &&
-            price_per_day === undefined
+            price_per_day === undefined &&
+            !hasPickupFields
         ) {
             return res.status(400).json({
                 success: false,
@@ -614,18 +893,63 @@ export const updateEquipment = async (req, res) => {
 
         const fields = [];
         const values = [];
+        let effectiveLocRow = null;
 
         if (location_id !== undefined) {
             const locId = parsePositiveInt(location_id);
             if (!locId) {
                 return res.status(400).json({ success: false, message: "Invalid location_id" });
             }
-            const [location] = await pool.query("SELECT id FROM locations WHERE id = ?", [locId]);
+            const [location] = await pool.query(
+                "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = ?",
+                [locId]
+            );
             if (location.length === 0) {
                 return res.status(404).json({ success: false, message: "Location not found" });
             }
+            effectiveLocRow = location[0];
             fields.push("location_id = ?");
             values.push(locId);
+        }
+
+        let pickupDataForPropagation = null;
+        if (hasPickupFields) {
+            const mergedInput = {
+                pickup_address: pickup_address !== undefined ? pickup_address : eq.pickup_address,
+                pickup_village: pickup_village !== undefined ? pickup_village : eq.pickup_village,
+                pickup_mandal: pickup_mandal !== undefined ? pickup_mandal : eq.pickup_mandal,
+                pickup_district: pickup_district !== undefined ? pickup_district : eq.pickup_district,
+                pickup_pin_code: pickup_pin_code !== undefined ? pickup_pin_code : eq.pickup_pin_code,
+                pickup_latitude: pickup_latitude !== undefined ? pickup_latitude : eq.pickup_latitude,
+                pickup_longitude: pickup_longitude !== undefined ? pickup_longitude : eq.pickup_longitude,
+                pickup_location_source: pickup_location_source !== undefined ? pickup_location_source : eq.pickup_location_source
+            };
+            const pickupCheck = validateAndNormalizePickupInput(mergedInput, effectiveLocRow);
+            if (pickupCheck.error) {
+                return res.status(400).json({ success: false, message: pickupCheck.error });
+            }
+            const pd = pickupCheck.data;
+            pickupDataForPropagation = pd;
+            fields.push(
+                "pickup_address = ?",
+                "pickup_village = ?",
+                "pickup_mandal = ?",
+                "pickup_district = ?",
+                "pickup_pin_code = ?",
+                "pickup_latitude = ?",
+                "pickup_longitude = ?",
+                "pickup_location_source = ?"
+            );
+            values.push(
+                pd.pickup_address,
+                pd.pickup_village,
+                pd.pickup_mandal,
+                pd.pickup_district,
+                pd.pickup_pin_code,
+                pd.pickup_latitude,
+                pd.pickup_longitude,
+                pd.pickup_location_source
+            );
         }
 
         if (category_id !== undefined) {
@@ -700,11 +1024,77 @@ export const updateEquipment = async (req, res) => {
             values
         );
 
+        let affectedBookingsCount = 0;
+        if (pickupDataForPropagation && hasPickupLocationChanged(eq, pickupDataForPropagation)) {
+            const [activeBookings] = await pool.query(
+                `SELECT b.id, f.user_id AS farmer_user_id
+                 FROM bookings b
+                 JOIN farmers f ON b.farmer_id = f.id
+                 WHERE b.equipment_id = ? AND b.status IN ('ACCEPTED', 'CONFIRMED')`,
+                [equipmentId]
+            );
+            affectedBookingsCount = activeBookings.length;
+            if (activeBookings.length > 0) {
+                await pool.query(
+                    `UPDATE bookings
+                     SET pickup_change_pending = 1,
+                         pending_pickup_address = ?,
+                         pending_pickup_village = ?,
+                         pending_pickup_mandal = ?,
+                         pending_pickup_district = ?,
+                         pending_pickup_pin_code = ?,
+                         pending_pickup_latitude = ?,
+                         pending_pickup_longitude = ?
+                     WHERE equipment_id = ? AND status IN ('ACCEPTED', 'CONFIRMED')`,
+                    [
+                        pickupDataForPropagation.pickup_address,
+                        pickupDataForPropagation.pickup_village,
+                        pickupDataForPropagation.pickup_mandal,
+                        pickupDataForPropagation.pickup_district,
+                        pickupDataForPropagation.pickup_pin_code,
+                        pickupDataForPropagation.pickup_latitude,
+                        pickupDataForPropagation.pickup_longitude,
+                        equipmentId
+                    ]
+                );
+
+                const eqDisplayName = name ? String(name).trim() : eq.name;
+                await Promise.allSettled(
+                    activeBookings
+                        .filter((b) => b.farmer_user_id)
+                        .map((b) =>
+                            createNotification({
+                                userId: b.farmer_user_id,
+                                title: `Pickup Location Updated (#${b.id}) — Please Confirm`,
+                                titleTe: `యంత్రం తీసుకునే చిరునామా మారింది (#${b.id}) — నిర్ధారించండి`,
+                                message: `Owner updated the pickup location for ${eqDisplayName}. Your original address stays locked until you review and confirm the new location.`,
+                                messageTe: `${eqDisplayName} యంత్రం తీసుకునే చిరునామాను యజమాని మార్చారు. మీరు కొత్త చిరునామాను చూసి నిర్ధారించండి.`,
+                                notificationType: "PICKUP_LOCATION_CHANGED",
+                                category: "BOOKING",
+                                priority: "ACTION",
+                                relatedEntityType: "BOOKING",
+                                relatedEntityId: b.id,
+                                actionUrl: `/farmer/bookings?booking_id=${b.id}`,
+                                dedupKey: `bk-pickup-chg-${b.id}-${Date.now()}`
+                            })
+                        )
+                );
+            }
+        }
+
         const [updatedEquipment] = await pool.query(
             `SELECT
                 id,
                 owner_id,
                 location_id,
+                pickup_address,
+                pickup_village,
+                pickup_mandal,
+                pickup_district,
+                pickup_pin_code,
+                pickup_latitude,
+                pickup_longitude,
+                pickup_location_source,
                 name,
                 category_id,
                 equipment_type,
@@ -724,7 +1114,9 @@ export const updateEquipment = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: "Equipment updated successfully",
+            message: affectedBookingsCount > 0
+                ? "Equipment updated. Affected farmers were notified to confirm the new pickup location."
+                : "Equipment updated successfully",
             data: updatedEquipment[0]
         });
 
@@ -875,12 +1267,18 @@ export const searchEquipment = async (req, res) => {
             location_id,
             state,
             district,
+            mandal,
+            village,
             min_price_per_day,
             max_price_per_day,
             name,
+            sort_by,
             page,
             limit
         } = req.query;
+
+        const coords = await resolveCallerLocationCoordinates(req);
+        const { selectDistanceSql, selectParams, orderBySql, sortMode } = buildDistanceQueryParts(coords, sort_by);
 
         let whereSql = `
             WHERE e.status = 'AVAILABLE'
@@ -920,6 +1318,16 @@ export const searchEquipment = async (req, res) => {
             values.push(district.trim());
         }
 
+        if (mandal && mandal.trim()) {
+            whereSql += ` AND LOWER(l.mandal) = LOWER(?)`;
+            values.push(mandal.trim());
+        }
+
+        if (village && village.trim()) {
+            whereSql += ` AND LOWER(l.village) = LOWER(?)`;
+            values.push(village.trim());
+        }
+
         if (min_price_per_day !== undefined && min_price_per_day !== "") {
             const minP = Number(min_price_per_day);
             if (!isNaN(minP)) {
@@ -955,12 +1363,20 @@ export const searchEquipment = async (req, res) => {
         );
         const total = countRows[0].total;
 
-        // Data query with thumbnail subquery
+        // Data query with distance calculation, thumbnail subquery, and location coordinates
         const [equipment] = await pool.query(
             `SELECT
                 e.id,
                 e.owner_id,
                 e.location_id,
+                e.pickup_address,
+                e.pickup_village,
+                e.pickup_mandal,
+                e.pickup_district,
+                e.pickup_pin_code,
+                e.pickup_latitude,
+                e.pickup_longitude,
+                e.pickup_location_source,
                 e.name,
                 e.category_id,
                 c.name AS category_name,
@@ -974,27 +1390,42 @@ export const searchEquipment = async (req, res) => {
                 l.state,
                 l.mandal,
                 l.village,
+                l.pin_code,
+                l.latitude,
+                l.longitude,
+                ${selectDistanceSql},
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
              ${whereSql}
-             ORDER BY e.created_at DESC
+             ORDER BY ${orderBySql}
              LIMIT ? OFFSET ?`,
-            [...values, limitNum, offset]
+            [...selectParams, ...values, limitNum, offset]
         );
+
+        const normalized = equipment.map((row) => ({
+            ...row,
+            distance_km: row.distance_km !== null && row.distance_km !== undefined ? Number(row.distance_km) : null
+        }));
 
         return res.status(200).json({
             success: true,
             message: "Equipment search completed successfully",
-            count: equipment.length,
+            count: normalized.length,
             pagination: {
                 page: pageNum,
                 limit: limitNum,
                 total,
                 totalPages: Math.ceil(total / limitNum) || 1
             },
-            data: equipment
+            searchMeta: {
+                sortedBy: coords.hasCoordinates && sortMode === "nearest" ? "nearest" : sortMode,
+                hasReferenceCoordinates: coords.hasCoordinates,
+                referenceLocation: coords.locationLabel,
+                distanceFallbackReason: coords.hasCoordinates ? null : coords.reason
+            },
+            data: normalized
         });
 
     } catch (error) {
@@ -1058,6 +1489,14 @@ export const getEquipmentByOwner = async (req, res) => {
                 e.id,
                 e.owner_id,
                 e.location_id,
+                e.pickup_address,
+                e.pickup_village,
+                e.pickup_mandal,
+                e.pickup_district,
+                e.pickup_pin_code,
+                e.pickup_latitude,
+                e.pickup_longitude,
+                e.pickup_location_source,
                 e.name,
                 e.category_id,
                 c.name AS category_name,
@@ -1069,6 +1508,7 @@ export const getEquipmentByOwner = async (req, res) => {
                 e.verification_status,
                 e.verified_by,
                 e.verified_at,
+                e.verification_remarks,
                 e.created_at,
                 e.updated_at,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
@@ -1116,6 +1556,7 @@ export const getPendingVerificationEquipment = async (req, res) => {
                 e.price_per_hour,
                 e.status,
                 e.verification_status,
+                e.verification_remarks,
                 e.created_at,
                 e.owner_id,
                 ou.full_name AS owner_name,
@@ -1167,6 +1608,20 @@ export const getPendingVerificationEquipment = async (req, res) => {
     }
 };
 
+export const updateEquipmentPickupLocation = async (req, res) => {
+    req.body = {
+        pickup_address: req.body?.pickup_address,
+        pickup_village: req.body?.pickup_village,
+        pickup_mandal: req.body?.pickup_mandal,
+        pickup_district: req.body?.pickup_district,
+        pickup_pin_code: req.body?.pickup_pin_code,
+        pickup_latitude: req.body?.pickup_latitude,
+        pickup_longitude: req.body?.pickup_longitude,
+        pickup_location_source: req.body?.pickup_location_source
+    };
+    return updateEquipment(req, res);
+};
+
 export default {
     updateEquipmentStatus,
     getEquipmentById,
@@ -1174,6 +1629,7 @@ export default {
     updateEquipmentVerification,
     createEquipment,
     updateEquipment,
+    updateEquipmentPickupLocation,
     deleteEquipment,
     searchEquipment,
     getEquipmentByOwner,

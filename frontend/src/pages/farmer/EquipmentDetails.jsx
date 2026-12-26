@@ -15,12 +15,17 @@ import {
   Video,
   Clock,
 } from 'lucide-react'
+import useLanguage from '../../hooks/useLanguage'
 import equipmentService from '../../services/equipmentService'
 import BookingModal from '../../components/farmer/BookingModal'
+import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
+import SpeakButton from '../../components/common/SpeakButton'
+import { getFriendlyEquipmentStatus } from '../../i18n/statusLabels'
 
 export default function EquipmentDetails() {
   const { equipmentId } = useParams()
   const navigate = useNavigate()
+  const { language, t } = useLanguage()
 
   const [equipment, setEquipment] = useState(null)
   const [selectedMediaIndex, setSelectedMediaIndex] = useState(0)
@@ -36,15 +41,17 @@ export default function EquipmentDetails() {
         setIsLoading(true)
         setError(null)
         const res = await equipmentService.getEquipmentById(equipmentId)
-        if (isMounted && res.success && res.data) {
+        if (!isMounted) return
+        if (res?.success && res.data) {
           setEquipment(res.data)
         } else {
-          setError('Equipment not found.')
+          setEquipment(null)
+          setError(res?.message || 'Equipment not found.')
         }
       } catch (err) {
-        if (isMounted) {
-          setError(err.message || 'Failed to load equipment details.')
-        }
+        if (!isMounted) return
+        setEquipment(null)
+        setError(err.message || t('common.retry'))
       } finally {
         if (isMounted) {
           setIsLoading(false)
@@ -56,13 +63,13 @@ export default function EquipmentDetails() {
     return () => {
       isMounted = false
     }
-  }, [equipmentId])
+  }, [equipmentId, t])
 
   if (isLoading) {
     return (
       <div className="py-24 flex flex-col items-center justify-center text-slate-400">
-        <Loader2 className="w-10 h-10 animate-spin text-emerald-600 mb-3" />
-        <p className="text-sm font-semibold text-slate-600">Loading equipment specifications...</p>
+        <Loader2 className="w-10 h-10 animate-spin text-[#166534] mb-3" />
+        <p className="text-sm font-bold text-slate-600">{t('common.loading')}</p>
       </div>
     )
   }
@@ -73,14 +80,16 @@ export default function EquipmentDetails() {
         <div className="w-14 h-14 bg-red-100 text-red-600 rounded-full flex items-center justify-center mx-auto">
           <AlertCircle className="w-8 h-8" />
         </div>
-        <h3 className="text-lg font-bold text-slate-900">Equipment Unavailable</h3>
-        <p className="text-xs text-slate-500 leading-relaxed">{error || 'This machinery listing could not be found.'}</p>
+        <h3 className="text-lg font-bold text-slate-900">
+          {language === 'te' ? 'యంత్రం వివరాలు లేవు' : 'Equipment Unavailable'}
+        </h3>
+        <p className="text-sm text-slate-600 leading-relaxed">{error || 'Equipment not found.'}</p>
         <Link
           to="/farmer/equipment"
-          className="inline-flex items-center px-4 py-2 bg-emerald-700 text-white rounded-xl text-xs font-bold hover:bg-emerald-800 transition-colors"
+          className="inline-flex items-center px-5 py-3 bg-[#166534] text-white rounded-2xl text-sm font-bold hover:bg-[#14532d] transition-colors"
         >
-          <ArrowLeft className="w-3.5 h-3.5 mr-1.5" />
-          <span>Back to Equipment Catalog</span>
+          <ArrowLeft className="w-4 h-4 mr-2" />
+          <span>{t('common.backToList')}</span>
         </Link>
       </div>
     )
@@ -94,89 +103,69 @@ export default function EquipmentDetails() {
   const formattedHourPrice = equipment.price_per_hour
     ? Number(equipment.price_per_hour).toLocaleString('en-IN')
     : null
+  const friendlyEqStatus = getFriendlyEquipmentStatus(equipment.status, language)
+
+  const spokenSummary =
+    language === 'te'
+      ? `${equipment.name}. రోజుకు అద్దె ${formattedDayPrice} రూపాయలు. ప్రాంతం ${equipment.village || ''}, ${equipment.mandal || ''}. బుక్ చేయడానికి కింద ఉన్న ఇప్పుడే బుక్ చేయండి బటన్ నొక్కండి.`
+      : `${equipment.name}. Price per day is ${formattedDayPrice} rupees. Located at ${equipment.village || ''}, ${equipment.mandal || ''}. Press Book Now to select dates and request rental.`
 
   const handleBookingSuccess = () => {
-    // Navigate to bookings list after brief delay
     setTimeout(() => {
       navigate('/farmer/bookings')
     }, 1500)
   }
 
   return (
-    <div className="space-y-6">
-      {/* Back Link */}
-      <div className="flex items-center justify-between">
+    <div className="space-y-6 text-left">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Link
           to="/farmer/equipment"
-          className="inline-flex items-center text-xs font-semibold text-slate-600 hover:text-emerald-700 transition-colors"
+          className="inline-flex items-center text-sm font-bold text-[#166534] hover:underline min-h-[40px]"
         >
           <ArrowLeft className="w-4 h-4 mr-1.5" />
-          <span>Back to All Equipment</span>
+          <span>{t('common.backToList')}</span>
         </Link>
 
-        <span className="text-xs text-slate-400 font-mono">
-          REF: #EQ-{String(equipment.id).padStart(5, '0')}
-        </span>
+        <SpeakButton text={spokenSummary} />
       </div>
 
-      {/* Main Grid: Gallery on Left, Details & Booking on Right */}
+      {/* Simple 8-step guide showing Step 2 ready */}
+      <BookingProgressSteps currentStep={isBookingModalOpen ? 2 : 1} />
+
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-start">
-        {/* Left Column: Media Gallery */}
         <div className="lg:col-span-7 space-y-4">
           <div className="bg-white rounded-3xl border border-slate-200 overflow-hidden shadow-sm">
-            {/* Primary Media Display */}
             <div className="h-72 sm:h-96 bg-slate-900 relative flex items-center justify-center">
               {activeMedia ? (
                 activeMedia.media_type === 'VIDEO' ? (
-                  <video
-                    src={activeMedia.file_url}
-                    controls
-                    className="w-full h-full object-contain"
-                  />
+                  <video src={activeMedia.file_url} controls className="w-full h-full object-contain" />
                 ) : (
-                  <img
-                    src={activeMedia.file_url}
-                    alt={equipment.name}
-                    className="w-full h-full object-contain"
-                  />
+                  <img src={activeMedia.file_url} alt={equipment.name} className="w-full h-full object-contain" />
                 )
               ) : (
-                <div className="flex flex-col items-center justify-center text-slate-400 p-8">
+                <div className="flex flex-col items-center justify-center text-slate-300 p-8">
                   <div className="w-20 h-20 rounded-3xl bg-slate-800 text-emerald-400 flex items-center justify-center mb-3">
                     <Tractor className="w-12 h-12" />
                   </div>
-                  <span className="text-xs text-slate-300 font-medium">
-                    Verified Agricultural Equipment Listing
-                  </span>
+                  <span className="text-sm font-semibold">{equipment.category_name || equipment.equipment_type}</span>
                 </div>
               )}
 
-              {/* Badges Overlay */}
               <div className="absolute top-4 left-4 flex flex-wrap gap-2">
-                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-white/95 text-slate-800 backdrop-blur-xs shadow-xs">
-                  <Tag className="w-3.5 h-3.5 mr-1.5 text-emerald-600" />
+                <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold bg-white/95 text-slate-800 shadow-xs">
+                  <Tag className="w-3.5 h-3.5 mr-1.5 text-[#166534]" />
                   {equipment.category_name || equipment.equipment_type}
                 </span>
-                <span
-                  className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold text-white shadow-xs ${
-                    equipment.verification_status === 'VERIFIED'
-                      ? 'bg-emerald-600'
-                      : equipment.verification_status === 'REJECTED'
-                        ? 'bg-red-600'
-                        : 'bg-amber-600'
-                  }`}
-                >
-                  <ShieldCheck className="w-3.5 h-3.5 mr-1" />
-                  {equipment.verification_status === 'VERIFIED'
-                    ? 'Admin Verified'
-                    : equipment.verification_status === 'REJECTED'
-                      ? 'Verification Rejected'
-                      : 'Pending Verification'}
-                </span>
+                {equipment.verification_status === 'VERIFIED' && (
+                  <span className="inline-flex items-center px-3 py-1 rounded-full text-xs font-bold text-white bg-[#166534] shadow-xs">
+                    <ShieldCheck className="w-3.5 h-3.5 mr-1" />
+                    {t('farmer.search.verifiedBadge')}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Thumbnails Row if multiple media exist */}
             {mediaList.length > 1 && (
               <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center space-x-2 overflow-x-auto">
                 {mediaList.map((m, idx) => (
@@ -186,7 +175,7 @@ export default function EquipmentDetails() {
                     onClick={() => setSelectedMediaIndex(idx)}
                     className={`relative w-16 h-16 rounded-xl overflow-hidden border-2 shrink-0 transition-all ${
                       selectedMediaIndex === idx
-                        ? 'border-emerald-600 shadow-xs scale-105'
+                        ? 'border-[#166534] shadow-xs scale-105'
                         : 'border-slate-200 opacity-70 hover:opacity-100'
                     }`}
                   >
@@ -195,11 +184,7 @@ export default function EquipmentDetails() {
                         <Video className="w-5 h-5 text-emerald-400" />
                       </div>
                     ) : (
-                      <img
-                        src={m.file_url}
-                        alt="Thumbnail"
-                        className="w-full h-full object-cover"
-                      />
+                      <img src={m.file_url} alt="Thumbnail" className="w-full h-full object-cover" />
                     )}
                   </button>
                 ))}
@@ -207,133 +192,128 @@ export default function EquipmentDetails() {
             )}
           </div>
 
-          {/* Description Card */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-3">
-            <h3 className="text-base font-bold text-slate-900">Equipment Description & Specs</h3>
-            <p className="text-xs sm:text-sm text-slate-600 leading-relaxed whitespace-pre-line">
+            <h3 className="text-base sm:text-lg font-extrabold text-slate-900">
+              {language === 'te' ? 'యంత్రం వివరాలు' : 'About This Equipment'}
+            </h3>
+            <p className="text-sm text-slate-700 leading-relaxed whitespace-pre-line">
               {equipment.description ||
-                'This agricultural machinery has been physically inspected and verified by the local Area Administrator. Ready for field operations upon booking confirmation.'}
+                (language === 'te'
+                  ? 'ఈ వ్యవసాయ యంత్రం స్థానిక ఏరియా అడ్మిన్ ద్వారా పరిశీలించి ఆమోదించబడింది.'
+                  : 'This farm equipment has been checked and approved by your local Area Administrator.')}
             </p>
           </div>
         </div>
 
-        {/* Right Column: Pricing, Location, Owner & Booking Action */}
         <div className="lg:col-span-5 space-y-5">
-          {/* Main Pricing & Info Card */}
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-5">
-            <div>
-              <div className="flex items-center space-x-2 mb-1">
-                <span className="text-xs font-bold text-emerald-700 bg-emerald-50 px-2.5 py-0.5 rounded-full">
-                  {equipment.category_name || 'Machinery'}
-                </span>
-                <span className="text-xs text-slate-400">•</span>
-                <span className="text-xs text-slate-500 font-medium">{equipment.equipment_type}</span>
-              </div>
-              <h1 className="text-2xl font-black text-slate-900 tracking-tight">{equipment.name}</h1>
+            <div className="space-y-1.5">
+              <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${friendlyEqStatus.tone}`}>
+                {friendlyEqStatus.label}
+              </span>
+              <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">{equipment.name}</h1>
             </div>
 
-            {/* Price Highlights */}
-            <div className="p-4 bg-emerald-50/70 border border-emerald-200 rounded-2xl flex items-baseline justify-between">
+            <div className="p-4 sm:p-5 bg-[#f0fdf4] border border-green-300 rounded-2xl flex items-baseline justify-between">
               <div>
-                <span className="text-xs text-emerald-800 font-medium">Daily Rental Rate</span>
-                <div className="text-2xl font-black text-slate-900 mt-0.5">
+                <span className="text-xs sm:text-sm text-[#166534] font-bold block">{t('farmer.search.pricePerDay')}</span>
+                <div className="text-3xl font-black text-slate-900 mt-0.5">
                   ₹{formattedDayPrice}
-                  <span className="text-xs font-semibold text-slate-500 ml-1">/ day</span>
+                  <span className="text-sm font-semibold text-slate-600 ml-1">/ {t('common.perDay')}</span>
                 </div>
               </div>
 
               {formattedHourPrice && (
                 <div className="text-right">
-                  <span className="text-[11px] text-slate-500 font-medium block">Hourly Rate</span>
-                  <span className="text-sm font-bold text-slate-800">₹{formattedHourPrice} / hr</span>
+                  <span className="text-xs text-slate-600 font-semibold block">{t('common.perHour')}</span>
+                  <span className="text-base font-bold text-slate-900">₹{formattedHourPrice}</span>
                 </div>
               )}
             </div>
 
-            {/* Location Hierarchy */}
-            <div className="space-y-2 pt-1 border-t border-slate-100">
+            <div className="space-y-2 pt-2 border-t border-slate-100">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
-                Equipment Base Location
+                {language === 'te' ? 'యంత్రం ఉన్న ప్రాంతం' : 'Equipment Location'}
               </span>
-              <div className="flex items-start space-x-2 text-xs text-slate-800">
-                <MapPin className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+              <div className="flex items-start space-x-2.5 text-sm text-slate-800">
+                <MapPin className="w-5 h-5 text-[#166534] shrink-0 mt-0.5" />
                 <div>
                   <div className="font-bold text-slate-900">
-                    {equipment.village}, {equipment.mandal} Mandal
+                    {equipment.village}, {equipment.mandal}
                   </div>
-                  <div className="text-slate-500 mt-0.5">
-                    {equipment.district} District, {equipment.state}
-                    {equipment.panchayat && ` (${equipment.panchayat} Panchayat)`}
+                  <div className="text-slate-600 text-xs sm:text-sm mt-0.5">
+                    {equipment.district}, {equipment.state}
                   </div>
                 </div>
               </div>
             </div>
 
-            {/* Owner Information */}
             <div className="space-y-2 pt-3 border-t border-slate-100">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
-                Equipment Owner
+                {language === 'te' ? 'యంత్రం యజమాని' : 'Equipment Owner'}
               </span>
-              <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 flex items-center justify-between text-xs">
-                <div className="flex items-center space-x-2.5">
-                  <div className="w-8 h-8 rounded-full bg-emerald-700 text-white font-bold flex items-center justify-center text-xs">
+              <div className="p-3.5 bg-slate-50 rounded-2xl border border-slate-200 flex items-center justify-between text-sm">
+                <div className="flex items-center space-x-3">
+                  <div className="w-9 h-9 rounded-full bg-[#166534] text-white font-bold flex items-center justify-center shrink-0">
                     <User className="w-4 h-4" />
                   </div>
                   <div>
                     <span className="font-bold text-slate-900 block">
                       {equipment.owner_name || 'Equipment Owner'}
                     </span>
-                    <span className="text-[11px] text-emerald-700 font-semibold flex items-center">
-                      <CheckCircle2 className="w-3 h-3 mr-1" />
-                      Verified AgriRent Partner
+                    <span className="text-xs text-[#166534] font-semibold flex items-center">
+                      <CheckCircle2 className="w-3.5 h-3.5 mr-1" />
+                      {language === 'te' ? 'ఆమోదించబడిన యజమాని' : 'Verified Owner'}
                     </span>
                   </div>
                 </div>
 
                 {equipment.owner_phone && (
-                  <div className="text-right">
-                    <a
-                      href={`tel:${equipment.owner_phone}`}
-                      className="inline-flex items-center text-xs font-semibold text-emerald-700 hover:text-emerald-800 bg-emerald-50 px-2.5 py-1 rounded-lg"
-                    >
-                      <Phone className="w-3 h-3 mr-1" />
-                      <span>Contact</span>
-                    </a>
-                  </div>
+                  <a
+                    href={`tel:${equipment.owner_phone}`}
+                    className="inline-flex items-center text-xs sm:text-sm font-bold text-[#166534] bg-[#f0fdf4] border border-green-200 px-3 py-2 rounded-xl"
+                  >
+                    <Phone className="w-4 h-4 mr-1" />
+                    <span>{language === 'te' ? 'కాల్ చేయండి' : 'Call'}</span>
+                  </a>
                 )}
               </div>
             </div>
 
-            {/* Booking CTA Button */}
             <div className="pt-2">
               {isAvailable ? (
                 <button
                   type="button"
                   onClick={() => setIsBookingModalOpen(true)}
-                  className="w-full py-3.5 bg-emerald-700 hover:bg-emerald-800 text-white font-bold rounded-2xl shadow-md transition-all flex items-center justify-center space-x-2 text-sm"
+                  className="w-full py-4 bg-[#166534] hover:bg-[#14532d] text-white font-extrabold rounded-2xl shadow-md transition-all flex items-center justify-center space-x-2 text-base min-h-[54px] cursor-pointer"
                 >
-                  <Calendar className="w-4 h-4 text-white" />
-                  <span>Request Rental Booking</span>
+                  <Calendar className="w-5 h-5 text-white" />
+                  <span>{t('farmer.search.bookNow')}</span>
                 </button>
               ) : (
-                <div className="p-3 bg-amber-50 border border-amber-200 rounded-xl text-center text-xs text-amber-800">
-                  <AlertCircle className="w-4 h-4 text-amber-600 mx-auto mb-1" />
+                <div className="p-4 bg-amber-50 border border-amber-200 rounded-2xl text-center text-sm text-amber-900">
+                  <AlertCircle className="w-5 h-5 text-amber-600 mx-auto mb-1.5" />
                   <span>
-                    This equipment is currently <strong>{equipment.status}</strong> and not available for new reservations.
+                    {language === 'te'
+                      ? `ఈ యంత్రం ప్రస్తుతం ${friendlyEqStatus.label} — కొత్త బుకింగ్‌కు అందుబాటులో లేదు.`
+                      : `This equipment is currently "${friendlyEqStatus.label}" and not open for new bookings.`}
                   </span>
                 </div>
               )}
 
-              <p className="text-[11px] text-slate-400 text-center mt-2 flex items-center justify-center">
-                <Clock className="w-3 h-3 mr-1" />
-                20% advance required only after owner accepts your booking.
+              <p className="text-xs text-slate-500 text-center mt-2.5 flex items-center justify-center">
+                <Clock className="w-3.5 h-3.5 mr-1 shrink-0" />
+                <span>
+                  {language === 'te'
+                    ? 'యజమాని ఆమోదించిన తర్వాత మాత్రమే 20% అడ్వాన్స్ చెల్లించాలి.'
+                    : 'Pay 20% advance only after the owner accepts your booking.'}
+                </span>
               </p>
             </div>
           </div>
         </div>
       </div>
 
-      {/* Booking Modal */}
       <BookingModal
         equipment={equipment}
         isOpen={isBookingModalOpen}

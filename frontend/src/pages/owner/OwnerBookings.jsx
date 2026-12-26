@@ -17,6 +17,8 @@ import {
   ClipboardCheck,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
+import useLanguage from '../../hooks/useLanguage'
+import { getFriendlyBookingStatus, getFriendlyPaymentStatus } from '../../i18n/statusLabels'
 import bookingService from '../../services/bookingService'
 import BookingActionModal from '../../components/owner/BookingActionModal'
 import OwnerBookingDetailsModal from '../../components/owner/OwnerBookingDetailsModal'
@@ -32,6 +34,7 @@ const TABS = [
 
 export default function OwnerBookings() {
   const { user } = useAuth()
+  const { language } = useLanguage()
   const [searchParams, setSearchParams] = useSearchParams()
   const currentTabParam = searchParams.get('tab') || 'requests'
 
@@ -160,42 +163,42 @@ export default function OwnerBookings() {
     switch (status) {
       case 'PENDING':
         return {
-          label: 'Pending Owner Review',
+          label: getFriendlyBookingStatus('PENDING', language).label,
           classes: 'bg-amber-50 text-amber-800 border-amber-200',
           dot: 'bg-amber-500',
           icon: Clock,
         }
       case 'ACCEPTED':
         return {
-          label: 'Accepted (Awaiting Advance)',
+          label: getFriendlyBookingStatus('ACCEPTED', language).label,
           classes: 'bg-blue-50 text-blue-800 border-blue-200',
           dot: 'bg-blue-500',
           icon: CheckCircle2,
         }
       case 'CONFIRMED':
         return {
-          label: 'Advance Confirmed',
+          label: getFriendlyBookingStatus('CONFIRMED', language).label,
           classes: 'bg-emerald-50 text-emerald-800 border-emerald-200',
           dot: 'bg-emerald-500',
           icon: ShieldCheck,
         }
       case 'IN_PROGRESS':
         return {
-          label: 'Active in Field',
+          label: getFriendlyBookingStatus('IN_PROGRESS', language).label,
           classes: 'bg-green-50 text-green-800 border-green-200',
           dot: 'bg-green-500',
           icon: Tractor,
         }
       case 'COMPLETED':
         return {
-          label: 'Completed & Returned',
+          label: getFriendlyBookingStatus('COMPLETED', language).label,
           classes: 'bg-purple-50 text-purple-800 border-purple-200',
           dot: 'bg-purple-500',
           icon: CheckCircle2,
         }
       case 'CANCELLED':
         return {
-          label: 'Cancelled',
+          label: getFriendlyBookingStatus('CANCELLED', language).label,
           classes: 'bg-slate-100 text-slate-700 border-slate-200',
           dot: 'bg-slate-400',
           icon: XCircle,
@@ -203,7 +206,7 @@ export default function OwnerBookings() {
       case 'REJECTED':
       default:
         return {
-          label: status || 'Rejected',
+          label: getFriendlyBookingStatus(status || 'REJECTED', language).label,
           classes: 'bg-red-50 text-red-800 border-red-200',
           dot: 'bg-red-500',
           icon: XCircle,
@@ -219,12 +222,14 @@ export default function OwnerBookings() {
           <span className="p-2 bg-emerald-100 text-emerald-800 rounded-xl">
             <Inbox className="w-5 h-5" />
           </span>
-          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
-            Booking Requests & Rental History
+                      <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">
+            {language === 'te' ? 'బుకింగ్ అభ్యర్థనలు & అద్దెల చరిత్ర' : 'Booking Requests & Rental History'}
           </h1>
         </div>
-        <p className="text-xs sm:text-sm text-slate-600 mt-1">
-          Review incoming requests, approve rental periods, and track past and active machinery reservations.
+        <p className="text-sm text-slate-600 mt-1">
+          {language === 'te'
+            ? 'రైతుల బుకింగ్ అభ్యర్థనలను ఆమోదించండి లేదా కారణంతో తిరస్కరించండి, మరియు అద్దెల వివరాలు చూడండి.'
+            : 'Accept booking requests or reject with a clear reason, and track active and completed machinery rentals.'}
         </p>
       </div>
 
@@ -453,39 +458,44 @@ export default function OwnerBookings() {
                     <div className="text-sm font-extrabold text-slate-900">
                       ₹{Number(b.total_amount || 0).toLocaleString('en-IN')}
                     </div>
-                    <div className="text-[10px] font-semibold text-emerald-700">
-                      20% Advance: ₹{Number(b.advance_amount || 0).toLocaleString('en-IN')}
+                    <div className="text-xs font-semibold text-emerald-700">
+                      {language === 'te' ? '20% అడ్వాన్స్' : '20% Advance'}: ₹{Number(b.advance_amount || 0).toLocaleString('en-IN')}
                     </div>
+                    {b.payment_status && (
+                      <div className="text-[11px] font-medium text-slate-600 mt-0.5">
+                        {getFriendlyPaymentStatus(b.payment_status, language)}
+                      </div>
+                    )}
                   </div>
 
                   {/* Action Buttons */}
-                  <div className="sm:col-span-3 flex items-center justify-end space-x-2 pt-2 sm:pt-0">
+                  <div className="sm:col-span-3 flex flex-wrap items-center justify-end gap-2 pt-2 sm:pt-0">
                     <button
                       type="button"
                       onClick={() => {
                         setSelectedBooking(b)
                         setIsDetailsOpen(true)
                       }}
-                      className="px-3 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-xs font-bold transition-colors"
+                      className="px-3.5 py-2.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-xl text-sm font-bold transition-colors"
                     >
-                      Details
+                      {language === 'te' ? 'వివరాలు' : 'Details'}
                     </button>
 
                     {isPending && (
-                      <div className="flex items-center space-x-1.5">
+                      <div className="flex items-center gap-2">
                         <button
                           type="button"
                           onClick={() => setActionModal({ isOpen: true, booking: b, type: 'REJECT' })}
-                          className="px-2.5 py-1.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-xs font-bold transition-colors"
+                          className="px-3.5 py-2.5 bg-red-50 hover:bg-red-100 text-red-700 border border-red-200 rounded-xl text-sm font-bold transition-colors"
                         >
-                          Reject
+                          {language === 'te' ? 'తిరస్కరించండి' : 'Reject Booking'}
                         </button>
                         <button
                           type="button"
                           onClick={() => setActionModal({ isOpen: true, booking: b, type: 'ACCEPT' })}
-                          className="px-2.5 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors shadow-xs"
+                          className="px-3.5 py-2.5 bg-[#166534] hover:bg-emerald-900 text-white rounded-xl text-sm font-bold transition-colors shadow-xs"
                         >
-                          Accept
+                          {language === 'te' ? 'ఆమోదించండి' : 'Accept Booking'}
                         </button>
                       </div>
                     )}
@@ -493,15 +503,15 @@ export default function OwnerBookings() {
                     {['CONFIRMED', 'IN_PROGRESS', 'COMPLETED', 'DISPUTED'].includes(b.status) && (
                       <Link
                         to={`/owner/inspections/${id}`}
-                        className="inline-flex items-center gap-1 px-2.5 py-1.5 bg-[#f0fdf4] hover:bg-emerald-100 text-[#166534] border border-green-200 rounded-xl text-xs font-bold transition-colors"
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2.5 bg-[#f0fdf4] hover:bg-emerald-100 text-[#166534] border border-green-200 rounded-xl text-sm font-bold transition-colors"
                       >
-                        <ClipboardCheck className="w-3.5 h-3.5" />
+                        <ClipboardCheck className="w-4 h-4" />
                         <span>
                           {b.status === 'CONFIRMED'
-                            ? 'Handover'
+                            ? language === 'te' ? 'అప్పగింత' : 'Handover'
                             : b.status === 'IN_PROGRESS'
-                            ? 'Return'
-                            : 'Inspections'}
+                            ? language === 'te' ? 'వాపసు తనిఖీ' : 'Return'
+                            : language === 'te' ? 'తనిఖీలు' : 'Inspections'}
                         </span>
                       </Link>
                     )}
