@@ -421,3 +421,83 @@ export const deleteLocation = async (req, res) => {
     }
 };
 
+/**
+ * Reverse-geocode GPS coordinates to verified administrative fields via OpenStreetMap Nominatim.
+ * Never invents missing fields. Always returns coordinates cleanly even if lookup is unavailable.
+ * GET /api/locations/reverse-geocode?lat=...&lng=...
+ */
+export const reverseGeocodeCoordinates = async (req, res) => {
+    try {
+        const lat = Number(req.query.lat);
+        const lng = Number(req.query.lng);
+
+        if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180 || (lat === 0 && lng === 0)) {
+            return res.status(400).json({
+                success: false,
+                message: "Valid latitude (-90..90) and longitude (-180..180) are required"
+            });
+        }
+
+        const cleanLat = Number(lat.toFixed(7));
+        const cleanLng = Number(lng.toFixed(7));
+
+        let detected = false;
+        let state = null;
+        let district = null;
+        let mandal = null;
+        let village = null;
+        let pin_code = null;
+        let formatted_address = null;
+
+        try {
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 4500);
+            const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(cleanLat)}&lon=${encodeURIComponent(cleanLng)}`;
+            const resp = await fetch(url, {
+                headers: {
+                    "User-Agent": "AgriRent-Platform/1.0 (Agricultural Equipment Rental Verification)"
+                },
+                signal: ctrl.signal
+            });
+            clearTimeout(timer);
+
+            if (resp.ok) {
+                const geo = await resp.json();
+                const addr = geo?.address || {};
+                state = addr.state || null;
+                district = addr.state_district || addr.district || addr.city || null;
+                mandal = addr.county || addr.subdistrict || addr.town || null;
+                village = addr.village || addr.hamlet || addr.suburb || addr.neighbourhood || null;
+                const rawPin = addr.postcode ? String(addr.postcode).trim() : "";
+                pin_code = /^\d{6}$/.test(rawPin) ? rawPin : null;
+                formatted_address = geo?.display_name ? String(geo.display_name).slice(0, 280) : null;
+                detected = Boolean(state || district || mandal || village || pin_code || formatted_address);
+            }
+        } catch {
+            // Gracefully return coordinates with detected=false so user can confirm/fill manually
+        }
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                latitude: cleanLat,
+                longitude: cleanLng,
+                detected,
+                state,
+                district,
+                mandal,
+                village,
+                pin_code,
+                formatted_address
+            }
+        });
+    } catch (error) {
+        console.error("Reverse geocode error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to reverse geocode coordinates"
+        });
+    }
+};
+
+

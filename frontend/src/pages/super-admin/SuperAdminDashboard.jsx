@@ -19,8 +19,10 @@ import {
 import useAuth from '../../hooks/useAuth'
 import useLanguage from '../../hooks/useLanguage'
 import superAdminService from '../../services/superAdminService'
+import allocationService from '../../services/allocationService'
 import Badge from '../../components/common/Badge'
 import SpeakButton from '../../components/common/SpeakButton'
+import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
 
@@ -45,6 +47,7 @@ export default function SuperAdminDashboard() {
     completedRentals: 0,
     pendingComplaints: 0,
     unresolvedEscalations: 0,
+    unassignedUsers: 0,
   })
 
   const [recentUsers, setRecentUsers] = useState([])
@@ -68,6 +71,7 @@ export default function SuperAdminDashboard() {
       superAdminService.getBookings({ status: 'IN_PROGRESS', limit: 1 }).catch(() => null),
       superAdminService.getBookings({ status: 'COMPLETED', limit: 1 }).catch(() => null),
       superAdminService.getDisputesDashboard().catch(() => null),
+      allocationService.getSuperAdminAllocationsOverview().catch(() => null),
     ])
       .then(([
         usersRes,
@@ -82,6 +86,7 @@ export default function SuperAdminDashboard() {
         inProgressBRes,
         completedBRes,
         disputesRes,
+        allocRes,
       ]) => {
         if (!isMounted) return
 
@@ -112,6 +117,9 @@ export default function SuperAdminDashboard() {
           completedRentals: completedBRes?.pagination?.total ?? 0,
           pendingComplaints,
           unresolvedEscalations,
+          unassignedUsers: Array.isArray(allocRes?.data?.awaitingUsers)
+            ? allocRes.data.awaitingUsers.length
+            : 0,
         })
 
         setRecentUsers(usersList.slice(0, 5))
@@ -294,6 +302,13 @@ export default function SuperAdminDashboard() {
       tone: 'bg-red-50 text-red-700 border-red-200',
       to: '/super-admin/escalations',
     },
+    {
+      label: 'Unassigned Users',
+      value: stats.unassignedUsers,
+      icon: AlertTriangle,
+      tone: 'bg-amber-50 text-amber-800 border-amber-200',
+      to: '/super-admin/allocations',
+    },
   ]
 
   return (
@@ -337,6 +352,49 @@ export default function SuperAdminDashboard() {
         </div>
       </div>
 
+      {/* Important Updates & Critical Platform Alerts */}
+      <DashboardImportantUpdates
+        role="SUPER_ADMIN"
+        actionAlerts={[
+          ...(stats.unresolvedEscalations > 0
+            ? [
+                {
+                  id: 'sa-escalations',
+                  priority: 'ACTION',
+                  title: `${stats.unresolvedEscalations} Escalated Problem(s) Need Final Decision`,
+                  message: 'Problems escalated by Area Admins await your binding resolution.',
+                  to: '/super-admin/escalations',
+                  ctaLabel: 'Review Escalations',
+                },
+              ]
+            : []),
+          ...(stats.unassignedUsers > 0
+            ? [
+                {
+                  id: 'sa-unassigned',
+                  priority: 'ACTION',
+                  title: `${stats.unassignedUsers} Farmer/Owner(s) Awaiting Area Admin Assignment`,
+                  message: 'Assign an eligible Area Admin or adjust workload limits.',
+                  to: '/super-admin/allocations',
+                  ctaLabel: 'Assign Area Admins',
+                },
+              ]
+            : []),
+          ...(stats.pendingVerification > 0
+            ? [
+                {
+                  id: 'sa-pending-eq',
+                  priority: 'INFO',
+                  title: `${stats.pendingVerification} Equipment Listing(s) Pending Approval`,
+                  message: 'Review equipment approvals across regional jurisdictions.',
+                  to: '/super-admin/equipment-verification',
+                  ctaLabel: 'View Approvals',
+                },
+              ]
+            : []),
+        ]}
+      />
+
       {/* Clear 10-Section Admin Navigation Strip (Section 8) */}
       <div className="bg-white rounded-3xl border border-[#e2e8f0] p-4 sm:p-5 shadow-2xs space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -351,6 +409,7 @@ export default function SuperAdminDashboard() {
           {[
             { label: t('sa.sec.overview'), to: '/super-admin/dashboard' },
             { label: t('sa.sec.areaAdmins'), to: '/super-admin/area-admins' },
+            { label: t('nav.sa.allocations'), to: '/super-admin/allocations' },
             { label: t('sa.sec.owners'), to: '/super-admin/users?role=OWNER' },
             { label: t('sa.sec.farmers'), to: '/super-admin/users?role=FARMER' },
             { label: t('sa.sec.equipment'), to: '/super-admin/equipment' },

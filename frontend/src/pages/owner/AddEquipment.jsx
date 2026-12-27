@@ -156,8 +156,11 @@ export default function AddEquipment() {
       })
     }
 
-    setSelectedFiles((prev) => [...prev, ...validFiles])
-    setFilePreviews((prev) => [...prev, ...previews])
+    setSelectedFiles((prev) => prev.concat(validFiles))
+    setFilePreviews((prev) => prev.concat(previews))
+    if (validFiles.length > 0) {
+      setErrors((prev) => ({ ...prev, media: null }))
+    }
   }
 
   const handleRemoveFile = (index) => {
@@ -220,6 +223,13 @@ export default function AddEquipment() {
       }
     }
 
+    if (selectedFiles.length === 0) {
+      newErrors.media =
+        language === 'te'
+          ? 'దయచేసి కనీసం ఒక యంత్రం ఫోటో లేదా వీడియోను అప్‌లోడ్ చేయండి.'
+          : 'Please upload at least one photo or video of your equipment before submitting.'
+    }
+
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -227,65 +237,58 @@ export default function AddEquipment() {
   const handleSubmit = async (e) => {
     e.preventDefault()
     if (!validateForm()) {
-      toast.error('Please fix the errors in the form')
+      toast.error(
+        selectedFiles.length === 0
+          ? language === 'te'
+            ? 'కనీసం ఒక ఫోటో లేదా వీడియో తప్పనిసరి.'
+            : 'Please upload at least one photo or video of your equipment before submitting.'
+          : 'Please fix the errors in the form'
+      )
       return
     }
 
     try {
       setIsSubmitting(true)
-      setUploadStatus('Saving equipment listing...')
+      setUploadStatus(
+        language === 'te'
+          ? `${selectedFiles.length} మీడియా ఫైల్(ల)తో యంత్రం వివరాలు సేవ్ అవుతున్నాయి...`
+          : `Uploading ${selectedFiles.length} photo/video file(s) & creating listing...`
+      )
 
-      const payload = {
-        name: formData.name.trim(),
-        category_id: Number(formData.category_id),
-        equipment_type: formData.equipment_type.trim() || undefined,
-        location_id: Number(formData.location_id),
-        price_per_day: Number(formData.price_per_day),
-        description: formData.description.trim() || undefined,
-        pickup_address: formData.pickup_address.trim(),
-        pickup_village: formData.pickup_village.trim() || undefined,
-        pickup_mandal: formData.pickup_mandal.trim() || undefined,
-        pickup_district: formData.pickup_district.trim() || undefined,
-        pickup_pin_code: formData.pickup_pin_code.trim() || undefined,
-        pickup_location_source: formData.pickup_location_source || 'MANUAL',
+      const submitForm = new FormData()
+      submitForm.append('name', formData.name.trim())
+      submitForm.append('category_id', String(Number(formData.category_id)))
+      if (formData.equipment_type.trim()) {
+        submitForm.append('equipment_type', formData.equipment_type.trim())
       }
+      submitForm.append('location_id', String(Number(formData.location_id)))
+      submitForm.append('price_per_day', String(Number(formData.price_per_day)))
+      if (formData.price_per_hour) {
+        submitForm.append('price_per_hour', String(Number(formData.price_per_hour)))
+      }
+      if (formData.description.trim()) {
+        submitForm.append('description', formData.description.trim())
+      }
+      submitForm.append('pickup_address', formData.pickup_address.trim())
+      if (formData.pickup_village.trim()) submitForm.append('pickup_village', formData.pickup_village.trim())
+      if (formData.pickup_mandal.trim()) submitForm.append('pickup_mandal', formData.pickup_mandal.trim())
+      if (formData.pickup_district.trim()) submitForm.append('pickup_district', formData.pickup_district.trim())
+      if (formData.pickup_pin_code.trim()) submitForm.append('pickup_pin_code', formData.pickup_pin_code.trim())
+      submitForm.append('pickup_location_source', formData.pickup_location_source || 'MANUAL')
 
       if (String(formData.pickup_latitude).trim() !== '' && String(formData.pickup_longitude).trim() !== '') {
-        payload.pickup_latitude = Number(formData.pickup_latitude)
-        payload.pickup_longitude = Number(formData.pickup_longitude)
+        submitForm.append('pickup_latitude', String(Number(formData.pickup_latitude)))
+        submitForm.append('pickup_longitude', String(Number(formData.pickup_longitude)))
       }
 
-      if (formData.price_per_hour) {
-        payload.price_per_hour = Number(formData.price_per_hour)
+      for (const file of selectedFiles) {
+        submitForm.append('media', file)
       }
 
-      const res = await equipmentService.createEquipment(payload)
+      const res = await equipmentService.createEquipment(submitForm)
 
       if (res?.success && res.data?.equipmentId) {
-        const newEquipmentId = res.data.equipmentId
-
-        // Upload media files if any were selected
-        let failedUploads = 0
-        if (selectedFiles.length > 0) {
-          setUploadStatus(`Uploading ${selectedFiles.length} media files to Cloudinary...`)
-          for (let i = 0; i < selectedFiles.length; i++) {
-            try {
-              setUploadStatus(`Uploading media ${i + 1} of ${selectedFiles.length}...`)
-              await equipmentService.uploadEquipmentMedia(newEquipmentId, selectedFiles[i])
-            } catch (mediaErr) {
-              failedUploads += 1
-              console.warn('Media upload warning:', mediaErr)
-            }
-          }
-        }
-
-        if (failedUploads > 0) {
-          toast.error(
-            `Equipment listed, but ${failedUploads} of ${selectedFiles.length} media file(s) failed to upload. You can retry from My Equipment.`
-          )
-        } else {
-          toast.success(t('owner.add.submittedSuccess'))
-        }
+        toast.success(t('owner.add.submittedSuccess'))
         navigate('/owner/equipment')
       } else {
         toast.error(res?.message || 'Failed to list equipment')
@@ -538,12 +541,20 @@ export default function AddEquipment() {
             </div>
           </div>
 
-          {/* Step 5: Media Upload Section */}
-          <div className="p-4 rounded-2xl bg-slate-50/70 border border-slate-200 space-y-3">
+          {/* Step 5: Mandatory Media Upload Section */}
+          <div className={`p-4 rounded-2xl border space-y-3 ${errors.media ? 'bg-red-50/50 border-red-300' : 'bg-slate-50/70 border-slate-200'}`}>
             <div>
-              <div className="text-sm font-extrabold text-slate-900">{t('owner.add.step5')}</div>
+              <div className="text-sm font-extrabold text-slate-900">
+                {t('owner.add.step5')} <span className="text-red-600">* ({language === 'te' ? 'తప్పనిసరి' : 'Required'})</span>
+              </div>
               <p className="text-xs text-slate-600">{t('owner.add.step5Hint')}</p>
             </div>
+            {errors.media && (
+              <p className="text-xs font-bold text-red-700 flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                <span>{errors.media}</span>
+              </p>
+            )}
 
             <input
               type="file"

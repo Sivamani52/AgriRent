@@ -21,6 +21,7 @@ import {
   MapPin,
   ChevronRight,
   ExternalLink,
+  HelpCircle,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
@@ -102,6 +103,11 @@ export default function AreaAdminLayout() {
       to: '/area-admin/assisted-bookings',
       label: t('nav.aa.assistedBooking'),
       icon: PhoneCall,
+    },
+    {
+      to: '/area-admin/assistance',
+      label: t('nav.aa.assistance'),
+      icon: HelpCircle,
     },
     {
       to: '/area-admin/bookings',

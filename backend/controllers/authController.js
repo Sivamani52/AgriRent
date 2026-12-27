@@ -10,6 +10,11 @@ import {
 } from "../services/notificationService.js";
 import { isValidEmail } from "../services/emailService.js";
 import { extractClientIp, monitorFailedLogin } from "../services/securityAuditService.js";
+import {
+    allocateNearestAreaAdminForUser,
+    isValidCoordinatePair,
+    resolveUserCoordinatesAndLocation
+} from "../services/areaAdminAllocationService.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
 const PHONE_REGEX = /^[6-9]\d{9}$/;
@@ -37,7 +42,23 @@ const signAuthToken = (user) => {
 export const register = async (req, res) => {
     const connection = await pool.getConnection();
     try {
-        const { full_name, phone, email, password, role, location_id, address } = req.body;
+        const {
+            full_name,
+            phone,
+            email,
+            password,
+            role,
+            location_id,
+            address,
+            latitude,
+            longitude,
+            state,
+            district,
+            mandal,
+            village,
+            pin_code,
+            location_source
+        } = req.body;
 
         // 1. Input validations
         if (!full_name || !phone || !email || !password || !role) {
@@ -87,16 +108,25 @@ export const register = async (req, res) => {
             });
         }
 
+        const hasCoordsInput =
+            latitude !== undefined && latitude !== null && latitude !== "" &&
+            longitude !== undefined && longitude !== null && longitude !== "";
+
+        if ((latitude !== undefined && latitude !== null && latitude !== "") !== (longitude !== undefined && longitude !== null && longitude !== "")) {
+            return res.status(400).json({
+                success: false,
+                message: "Both latitude and longitude must be provided together"
+            });
+        }
+        if (hasCoordsInput && !isValidCoordinatePair(latitude, longitude)) {
+            return res.status(400).json({
+                success: false,
+                message: "Invalid GPS coordinates (latitude/longitude out of range)"
+            });
+        }
+
         let validatedLocationId = null;
-        if (upperRole === "OWNER") {
-            validatedLocationId = parsePositiveInt(location_id);
-            if (!validatedLocationId) {
-                return res.status(400).json({
-                    success: false,
-                    message: "A valid location_id is required for OWNER registration"
-                });
-            }
-        } else if (location_id !== undefined && location_id !== null && location_id !== "") {
+        if (location_id !== undefined && location_id !== null && location_id !== "") {
             validatedLocationId = parsePositiveInt(location_id);
             if (!validatedLocationId) {
                 return res.status(400).json({
@@ -117,6 +147,21 @@ export const register = async (req, res) => {
                     message: "Selected location not found"
                 });
             }
+        } else if (district || mandal || village || pin_code) {
+            const resolved = await resolveUserCoordinatesAndLocation(
+                { district, mandal, village, pinCode: pin_code },
+                connection
+            );
+            if (resolved.location?.id) {
+                validatedLocationId = resolved.location.id;
+            }
+        }
+
+        if (upperRole === "OWNER" && !validatedLocationId) {
+            return res.status(400).json({
+                success: false,
+                message: "A valid location_id is required for OWNER registration"
+            });
         }
 
         // 2. Check duplicate phone or email
@@ -138,26 +183,62 @@ export const register = async (req, res) => {
         // 3. Hash password
         const passwordHash = await bcrypt.hash(password, 10);
 
+        const cleanPin = pin_code !== undefined && pin_code !== null && String(pin_code).trim() !== ""
+            ? String(pin_code).trim()
+            : null;
+        if (cleanPin && !/^\d{6}$/.test(cleanPin)) {
+            return res.status(400).json({
+                success: false,
+                message: "PIN code must be a valid 6-digit number"
+            });
+        }
+
+        const geoSource =
+            String(location_source || (hasCoordsInput ? "GPS" : "MANUAL")).toUpperCase() === "GPS" && hasCoordsInput
+                ? "GPS"
+                : "MANUAL";
+
         // 4. Insert into users table
         const [userResult] = await connection.query(
-            `INSERT INTO users (full_name, phone, email, password_hash, role, status)
-             VALUES (?, ?, ?, ?, ?, 'PENDING')`,
-            [trimmedName, trimmedPhone, trimmedEmail, passwordHash, upperRole]
+            `INSERT INTO users (
+                full_name, phone, email, password_hash, role, status,
+                geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
+                geo_latitude, geo_longitude, geo_location_source
+             )
+             VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+                trimmedName,
+                trimmedPhone,
+                trimmedEmail,
+                passwordHash,
+                upperRole,
+                state ? String(state).trim().slice(0, 100) : null,
+                district ? String(district).trim().slice(0, 100) : null,
+                mandal ? String(mandal).trim().slice(0, 100) : null,
+                village ? String(village).trim().slice(0, 100) : null,
+                cleanPin,
+                hasCoordsInput ? Number(Number(latitude).toFixed(7)) : null,
+                hasCoordsInput ? Number(Number(longitude).toFixed(7)) : null,
+                geoSource
+            ]
         );
         const userId = userResult.insertId;
+
+        const normalizedLat = hasCoordsInput ? Number(Number(latitude).toFixed(7)) : null;
+        const normalizedLon = hasCoordsInput ? Number(Number(longitude).toFixed(7)) : null;
 
         // 5. Insert role-specific profile
         if (upperRole === "FARMER") {
             await connection.query(
-                `INSERT INTO farmers (user_id, location_id, address)
-                 VALUES (?, ?, ?)`,
-                [userId, validatedLocationId, address ? String(address).trim() : null]
+                `INSERT INTO farmers (user_id, location_id, latitude, longitude, address)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [userId, validatedLocationId, normalizedLat, normalizedLon, address ? String(address).trim() : null]
             );
         } else if (upperRole === "OWNER") {
             await connection.query(
-                `INSERT INTO owners (user_id, location_id, verification_status)
-                 VALUES (?, ?, 'PENDING')`,
-                [userId, validatedLocationId]
+                `INSERT INTO owners (user_id, location_id, latitude, longitude, verification_status)
+                 VALUES (?, ?, ?, ?, 'PENDING')`,
+                [userId, validatedLocationId, normalizedLat, normalizedLon]
             );
         }
 
@@ -180,6 +261,20 @@ export const register = async (req, res) => {
 
         await connection.commit();
 
+        // Automatically allocate nearest eligible Area Admin using GPS/location/jurisdiction rules
+        const allocationResult = await allocateNearestAreaAdminForUser({
+            userId,
+            role: upperRole,
+            locationId: validatedLocationId,
+            latitude: normalizedLat,
+            longitude: normalizedLon,
+            district,
+            mandal,
+            village,
+            pinCode: pin_code,
+            reason: "Automatic nearest Area Admin allocation on registration"
+        });
+
         // 7. Send OTP via Brevo Email (non-blocking)
         sendOTPEmail({ email: trimmedEmail, name: trimmedName, otp }).catch((err) =>
             console.error("Register OTP Email error:", err)
@@ -194,7 +289,8 @@ export const register = async (req, res) => {
                 email: trimmedEmail,
                 role: upperRole,
                 locationId: validatedLocationId,
-                status: "PENDING"
+                status: "PENDING",
+                areaAdminAssignment: allocationResult
             }
         });
     } catch (error) {
@@ -691,12 +787,59 @@ export const updateProfile = async (req, res) => {
             full_name,
             address,
             location_id,
+            latitude,
+            longitude,
+            geo_state,
+            geo_district,
+            geo_mandal,
+            geo_village,
+            geo_pin_code,
+            geo_location_source,
             upi_id,
             account_holder_name,
             bank_account_number,
             ifsc_code,
             bank_name
         } = req.body;
+
+        const hasCoords =
+            latitude !== undefined && latitude !== null && latitude !== "" &&
+            longitude !== undefined && longitude !== null && longitude !== "";
+
+        if ((latitude !== undefined && latitude !== null && latitude !== "") !== (longitude !== undefined && longitude !== null && longitude !== "")) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Both latitude and longitude must be provided together"
+            });
+        }
+
+        if (hasCoords && !isValidCoordinatePair(latitude, longitude)) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Invalid GPS coordinates (latitude/longitude out of range)"
+            });
+        }
+
+        if (geo_pin_code !== undefined && geo_pin_code !== null && String(geo_pin_code).trim() !== "" && !/^\d{6}$/.test(String(geo_pin_code).trim())) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "PIN code must be a valid 6-digit number"
+            });
+        }
+
+        const hasGeoField =
+            hasCoords ||
+            latitude === null ||
+            longitude === null ||
+            geo_state !== undefined ||
+            geo_district !== undefined ||
+            geo_mandal !== undefined ||
+            geo_village !== undefined ||
+            geo_pin_code !== undefined ||
+            geo_location_source !== undefined;
 
         const hasPayoutField =
             upi_id !== undefined ||
@@ -709,6 +852,7 @@ export const updateProfile = async (req, res) => {
             full_name === undefined &&
             address === undefined &&
             location_id === undefined &&
+            !hasGeoField &&
             !hasPayoutField
         ) {
             connection.release();
@@ -844,7 +988,47 @@ export const updateProfile = async (req, res) => {
             await connection.query("UPDATE users SET full_name = ? WHERE id = ?", [String(full_name).trim(), req.user.id]);
         }
 
-        if (req.user.role === "FARMER" && (address !== undefined || validatedLocId !== undefined)) {
+        if (hasGeoField) {
+            const userGeoUpdates = [];
+            const userGeoParams = [];
+            if (geo_state !== undefined) {
+                userGeoUpdates.push("geo_state = ?");
+                userGeoParams.push(geo_state ? String(geo_state).trim().slice(0, 100) : null);
+            }
+            if (geo_district !== undefined) {
+                userGeoUpdates.push("geo_district = ?");
+                userGeoParams.push(geo_district ? String(geo_district).trim().slice(0, 100) : null);
+            }
+            if (geo_mandal !== undefined) {
+                userGeoUpdates.push("geo_mandal = ?");
+                userGeoParams.push(geo_mandal ? String(geo_mandal).trim().slice(0, 100) : null);
+            }
+            if (geo_village !== undefined) {
+                userGeoUpdates.push("geo_village = ?");
+                userGeoParams.push(geo_village ? String(geo_village).trim().slice(0, 100) : null);
+            }
+            if (geo_pin_code !== undefined) {
+                userGeoUpdates.push("geo_pin_code = ?");
+                userGeoParams.push(geo_pin_code ? String(geo_pin_code).trim() : null);
+            }
+            if (hasCoords) {
+                userGeoUpdates.push("geo_latitude = ?", "geo_longitude = ?");
+                userGeoParams.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
+            } else if (latitude === null || longitude === null) {
+                userGeoUpdates.push("geo_latitude = NULL", "geo_longitude = NULL");
+            }
+            if (geo_location_source !== undefined || hasCoords) {
+                const src = String(geo_location_source || (hasCoords ? "GPS" : "MANUAL")).toUpperCase() === "GPS" && hasCoords ? "GPS" : "MANUAL";
+                userGeoUpdates.push("geo_location_source = ?");
+                userGeoParams.push(src);
+            }
+            if (userGeoUpdates.length > 0) {
+                userGeoParams.push(req.user.id);
+                await connection.query(`UPDATE users SET ${userGeoUpdates.join(", ")} WHERE id = ?`, userGeoParams);
+            }
+        }
+
+        if (req.user.role === "FARMER" && (address !== undefined || validatedLocId !== undefined || hasCoords)) {
             const updates = [];
             const params = [];
             if (address !== undefined) {
@@ -855,16 +1039,24 @@ export const updateProfile = async (req, res) => {
                 updates.push("location_id = ?");
                 params.push(validatedLocId);
             }
+            if (hasCoords) {
+                updates.push("latitude = ?", "longitude = ?");
+                params.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
+            }
             if (updates.length > 0) {
                 params.push(req.user.id);
                 await connection.query(`UPDATE farmers SET ${updates.join(", ")} WHERE user_id = ?`, params);
             }
-        } else if (req.user.role === "OWNER" && (validatedLocId !== undefined || hasPayoutField)) {
+        } else if (req.user.role === "OWNER" && (validatedLocId !== undefined || hasCoords || hasPayoutField)) {
             const ownerUpdates = [];
             const ownerParams = [];
             if (validatedLocId !== undefined) {
                 ownerUpdates.push("location_id = ?");
                 ownerParams.push(validatedLocId);
+            }
+            if (hasCoords) {
+                ownerUpdates.push("latitude = ?", "longitude = ?");
+                ownerParams.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
             }
             if (normalizedUpi !== undefined) {
                 ownerUpdates.push("upi_id = ?");
@@ -894,8 +1086,24 @@ export const updateProfile = async (req, res) => {
 
         await connection.commit();
 
+        // If Farmer/Owner updated location or GPS while unassigned, trigger automatic allocation (preserves valid existing assignment)
+        if (["FARMER", "OWNER"].includes(req.user.role) && (validatedLocId !== undefined || hasCoords)) {
+            await allocateNearestAreaAdminForUser({
+                userId: req.user.id,
+                role: req.user.role,
+                locationId: validatedLocId,
+                latitude: hasCoords ? Number(latitude) : null,
+                longitude: hasCoords ? Number(longitude) : null,
+                forceReassign: false,
+                reason: "Auto-allocated after user profile location update"
+            }).catch((err) => console.warn("Profile allocation check warning:", err.message || err));
+        }
+
         const [rows] = await connection.query(
-            "SELECT id, full_name, phone, email, role, status FROM users WHERE id = ?",
+            `SELECT id, full_name, phone, email, role, status,
+                    geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
+                    geo_latitude, geo_longitude, geo_location_source
+             FROM users WHERE id = ?`,
             [req.user.id]
         );
 

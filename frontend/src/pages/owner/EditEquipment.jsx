@@ -26,6 +26,7 @@ export default function EditEquipment() {
   const [locations, setLocations] = useState([])
   const [equipment, setEquipment] = useState(null)
   const [loading, setLoading] = useState(true)
+  const [locationHistory, setLocationHistory] = useState([])
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [isMediaModalOpen, setIsMediaModalOpen] = useState(false)
   const [errors, setErrors] = useState({})
@@ -57,11 +58,13 @@ export default function EditEquipment() {
       equipmentService.getEquipmentById(equipmentId),
       equipmentService.getCategories(),
       locationService.getLocations({ limit: 100 }),
+      equipmentService.getLocationHistory(equipmentId).catch(() => ({ data: [] })),
     ])
-      .then(([eqRes, catRes, locRes]) => {
+      .then(([eqRes, catRes, locRes, histRes]) => {
         if (isMounted) {
           if (catRes?.success && Array.isArray(catRes.data)) setCategories(catRes.data)
           if (locRes?.success && Array.isArray(locRes.data)) setLocations(locRes.data)
+          if (histRes?.success && Array.isArray(histRes.data)) setLocationHistory(histRes.data)
 
           if (eqRes?.success && eqRes.data) {
             const eq = eqRes.data
@@ -406,6 +409,38 @@ export default function EditEquipment() {
               onChange={(next) => setFormData(next)}
               errors={errors}
             />
+
+            {locationHistory.length > 0 && (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2.5 text-left">
+                <h3 className="text-xs font-extrabold text-slate-900 uppercase tracking-wider">
+                  Equipment Location Move History ({locationHistory.length})
+                </h3>
+                <div className="space-y-2 max-h-48 overflow-y-auto">
+                  {locationHistory.map((h) => (
+                    <div
+                      key={h.id}
+                      className="p-2.5 rounded-xl bg-white border border-slate-200 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-1.5"
+                    >
+                      <div>
+                        <p className="font-semibold text-slate-800">
+                          {[h.previous_village, h.previous_district].filter(Boolean).join(', ') || h.previous_address || 'Previous'}
+                          {' -> '}
+                          <span className="text-[#166534] font-bold">
+                            {[h.new_village, h.new_district].filter(Boolean).join(', ') || h.new_address}
+                          </span>
+                        </p>
+                        <p className="text-[11px] text-slate-500">
+                          Source: {h.location_source} &bull; Affected bookings: {h.affected_bookings_count}
+                        </p>
+                      </div>
+                      <span className="text-[11px] text-slate-400 shrink-0">
+                        {new Date(h.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 5. Description */}

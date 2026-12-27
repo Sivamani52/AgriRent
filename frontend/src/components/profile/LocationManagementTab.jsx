@@ -7,6 +7,8 @@ import {
   Save,
   Search,
   Globe,
+  Navigation,
+  Edit3,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import authService from '../../services/authService'
@@ -16,9 +18,109 @@ import CascadingLocationSelector from './CascadingLocationSelector'
 export default function LocationManagementTab({ user, locationData, onLocationUpdated }) {
   const [selectedLocationId, setSelectedLocationId] = useState(user?.location_id || null)
   const [isUpdating, setIsUpdating] = useState(false)
+  const [isSavingPersonalGeo, setIsSavingPersonalGeo] = useState(false)
+  const [isDetectingGps, setIsDetectingGps] = useState(false)
+  const [geoForm, setGeoForm] = useState({
+    geo_state: user?.geo_state || locationData?.state || '',
+    geo_district: user?.geo_district || locationData?.district || '',
+    geo_mandal: user?.geo_mandal || locationData?.mandal || '',
+    geo_village: user?.geo_village || locationData?.village || '',
+    geo_pin_code: user?.geo_pin_code || locationData?.pin_code || '',
+    geo_latitude: user?.geo_latitude != null ? String(user.geo_latitude) : '',
+    geo_longitude: user?.geo_longitude != null ? String(user.geo_longitude) : '',
+    geo_location_source: user?.geo_location_source || 'MANUAL',
+  })
   const [platformLocations, setPlatformLocations] = useState([])
   const [isLoadingAll, setIsLoadingAll] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
+
+  const handleUseMyCurrentGps = () => {
+    if (!navigator.geolocation) {
+      toast.error('GPS is not supported by your browser. Enter location details manually.')
+      return
+    }
+    setIsDetectingGps(true)
+    navigator.geolocation.getCurrentPosition(
+      async (pos) => {
+        const lat = Number(pos.coords.latitude.toFixed(7))
+        const lng = Number(pos.coords.longitude.toFixed(7))
+        let next = {
+          ...geoForm,
+          geo_latitude: String(lat),
+          geo_longitude: String(lng),
+          geo_location_source: 'GPS',
+        }
+        try {
+          const rev = await locationService.reverseGeocode(lat, lng)
+          const d = rev?.data || {}
+          if (d.state) next.geo_state = d.state
+          if (d.district) next.geo_district = d.district
+          if (d.mandal) next.geo_mandal = d.mandal
+          if (d.village) next.geo_village = d.village
+          if (d.pin_code) next.geo_pin_code = d.pin_code
+        } catch {
+          // Keep verified coordinates even if reverse-geocode is unavailable
+        }
+        setGeoForm(next)
+        setIsDetectingGps(false)
+        toast.success('GPS coordinates captured! Review fields below and click Save Location.')
+      },
+      () => {
+        setIsDetectingGps(false)
+        toast.error('GPS permission denied or unavailable. Please fill location fields manually.')
+      },
+      { enableHighAccuracy: true, timeout: 8000 }
+    )
+  }
+
+  const handleSavePersonalGeo = async (e) => {
+    e.preventDefault()
+    if (geoForm.geo_pin_code && !/^\d{6}$/.test(geoForm.geo_pin_code.trim())) {
+      toast.error('PIN code must be a valid 6-digit number')
+      return
+    }
+    const hasLat = String(geoForm.geo_latitude).trim() !== ''
+    const hasLng = String(geoForm.geo_longitude).trim() !== ''
+    if (hasLat !== hasLng) {
+      toast.error('Both latitude and longitude must be entered together')
+      return
+    }
+    if (hasLat && hasLng) {
+      const lat = Number(geoForm.geo_latitude)
+      const lng = Number(geoForm.geo_longitude)
+      if (!Number.isFinite(lat) || lat < -90 || lat > 90 || !Number.isFinite(lng) || lng < -180 || lng > 180) {
+        toast.error('Invalid coordinates (latitude -90..90, longitude -180..180)')
+        return
+      }
+    }
+
+    try {
+      setIsSavingPersonalGeo(true)
+      const payload = {
+        geo_state: geoForm.geo_state.trim() || null,
+        geo_district: geoForm.geo_district.trim() || null,
+        geo_mandal: geoForm.geo_mandal.trim() || null,
+        geo_village: geoForm.geo_village.trim() || null,
+        geo_pin_code: geoForm.geo_pin_code.trim() || null,
+        geo_location_source: geoForm.geo_location_source || 'MANUAL',
+      }
+      if (hasLat && hasLng) {
+        payload.latitude = Number(geoForm.geo_latitude)
+        payload.longitude = Number(geoForm.geo_longitude)
+      }
+      const res = await authService.updateProfile(payload)
+      if (res.success) {
+        toast.success('GPS / Manual location saved successfully!')
+        onLocationUpdated(res.data)
+      } else {
+        toast.error(res.message || 'Failed to save location')
+      }
+    } catch (err) {
+      toast.error(err.message || 'Failed to save location')
+    } finally {
+      setIsSavingPersonalGeo(false)
+    }
+  }
 
   // If Super Admin, fetch all registered locations for platform directory
   useEffect(() => {
@@ -137,6 +239,139 @@ export default function LocationManagementTab({ user, locationData, onLocationUp
           </div>
         )}
       </div>
+
+      {/* 1B. Personal GPS & Manual Location Editor (Available to ALL 4 ROLES: SUPER_ADMIN, AREA_ADMIN, OWNER, FARMER) */}
+      <form onSubmit={handleSavePersonalGeo} className="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-slate-100">
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Your GPS &amp; Manual Location Details</h3>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Detect location automatically via GPS or enter State, District, Mandal, Village and PIN code manually.
+            </p>
+          </div>
+          <span className="text-[11px] font-bold px-2.5 py-1 rounded-full bg-emerald-100 text-[#166534]">
+            Source: {geoForm.geo_location_source === 'GPS' ? 'GPS' : 'MANUAL'}
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <button
+            type="button"
+            disabled={isDetectingGps}
+            onClick={handleUseMyCurrentGps}
+            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold cursor-pointer ${
+              geoForm.geo_location_source === 'GPS'
+                ? 'bg-[#166534] text-white border-[#166534]'
+                : 'bg-white text-slate-800 border-slate-300 hover:bg-[#f0fdf4]'
+            }`}
+          >
+            {isDetectingGps ? <Loader2 className="w-4 h-4 animate-spin" /> : <Navigation className="w-4 h-4" />}
+            <span>{isDetectingGps ? 'Detecting Location...' : 'Use My Current Location (GPS)'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setGeoForm((prev) => ({ ...prev, geo_location_source: 'MANUAL' }))}
+            className={`flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold cursor-pointer ${
+              geoForm.geo_location_source !== 'GPS'
+                ? 'bg-[#166534] text-white border-[#166534]'
+                : 'bg-white text-slate-800 border-slate-300 hover:bg-[#f0fdf4]'
+            }`}
+          >
+            <Edit3 className="w-4 h-4" />
+            <span>Enter Location Manually</span>
+          </button>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-left">
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">State</label>
+            <input
+              type="text"
+              value={geoForm.geo_state}
+              onChange={(e) => setGeoForm({ ...geoForm, geo_state: e.target.value })}
+              placeholder="e.g. Andhra Pradesh"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">District</label>
+            <input
+              type="text"
+              value={geoForm.geo_district}
+              onChange={(e) => setGeoForm({ ...geoForm, geo_district: e.target.value })}
+              placeholder="e.g. Tirupati"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Mandal</label>
+            <input
+              type="text"
+              value={geoForm.geo_mandal}
+              onChange={(e) => setGeoForm({ ...geoForm, geo_mandal: e.target.value })}
+              placeholder="e.g. Tirupati Rural"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">Village / Town / City</label>
+            <input
+              type="text"
+              value={geoForm.geo_village}
+              onChange={(e) => setGeoForm({ ...geoForm, geo_village: e.target.value })}
+              placeholder="e.g. Chandragiri"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+          </div>
+          <div>
+            <label className="block text-xs font-bold text-slate-700 mb-1">6-Digit PIN Code</label>
+            <input
+              type="text"
+              maxLength={6}
+              value={geoForm.geo_pin_code}
+              onChange={(e) => setGeoForm({ ...geoForm, geo_pin_code: e.target.value })}
+              placeholder="e.g. 517507"
+              className="w-full px-3 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Latitude</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={geoForm.geo_latitude}
+                onChange={(e) => setGeoForm({ ...geoForm, geo_latitude: e.target.value })}
+                placeholder="13.6288"
+                className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-700 mb-1">Longitude</label>
+              <input
+                type="number"
+                step="0.000001"
+                value={geoForm.geo_longitude}
+                onChange={(e) => setGeoForm({ ...geoForm, geo_longitude: e.target.value })}
+                placeholder="79.4192"
+                className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+              />
+            </div>
+          </div>
+        </div>
+
+        <div className="flex justify-end pt-1">
+          <button
+            type="submit"
+            disabled={isSavingPersonalGeo}
+            className="px-5 py-2.5 bg-[#166534] hover:bg-[#14532d] text-white rounded-xl text-xs sm:text-sm font-bold flex items-center gap-2 cursor-pointer"
+          >
+            {isSavingPersonalGeo ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+            <span>{isSavingPersonalGeo ? 'Saving...' : 'Save Location Details'}</span>
+          </button>
+        </div>
+      </form>
 
       {/* 2. Interactive Location Selector (for Farmer & Owner) */}
       {(user?.role === 'FARMER' || user?.role === 'OWNER') && (

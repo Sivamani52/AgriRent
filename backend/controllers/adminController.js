@@ -7,6 +7,8 @@ import {
     sendSuperAdminEscalationEmail
 } from "../services/notificationService.js";
 import { createNotification, notifyLocationAreaAdmins, notifySuperAdmins } from "../services/inAppNotificationService.js";
+import { handleAreaAdminBecameUnavailable } from "../services/areaAdminAllocationService.js";
+import { extractClientIp, logSecurityEvent } from "../services/securityAuditService.js";
 
 const VALID_CASE_STATUSES = [
     "OPEN",
@@ -1124,6 +1126,15 @@ export const executeUserAccountAction = async (req, res) => {
             dedupKey: `sa-usr-act-${userId}-${actionType}-${Date.now()}`
         });
 
+        let reassignmentSummary = null;
+        if (targetUser.role === "AREA_ADMIN" && (actionType === "SUSPEND" || actionType === "BLOCK")) {
+            reassignmentSummary = await handleAreaAdminBecameUnavailable({
+                areaAdminUserId: Number(userId),
+                reason: reason.trim(),
+                actorUserId: req.user.id
+            });
+        }
+
         return res.status(200).json({
             success: true,
             message: `Account action '${actionType}' successfully applied to user #${userId} (${targetUser.full_name})`,
@@ -1133,7 +1144,8 @@ export const executeUserAccountAction = async (req, res) => {
                 actionType,
                 newStatus: updatedStatus,
                 reason: reason.trim(),
-                duration: durationStr
+                duration: durationStr,
+                reassignmentSummary
             }
         });
 
@@ -1650,5 +1662,319 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         });
     } finally {
         connection.release();
+    }
+};
+
+/**
+ * POST /api/disputes/report-problem
+ * Part 8: Simplified problem reporting for Farmers and Owners on an eligible booking.
+ * Reuses refund_disputes + dispute_evidence + dispute_audit_logs.
+ */
+export const submitProblemReport = async (req, res) => {
+    const connection = await pool.getConnection();
+    const uploadedCloudinaryAssets = [];
+    try {
+        const { booking_id, problem_category, description } = req.body;
+        const bookingId = Number(booking_id);
+        const ALLOWED_PROBLEM_CATEGORIES = [
+            "EQUIPMENT_DAMAGED",
+            "EQUIPMENT_NOT_WORKING",
+            "EQUIPMENT_NOT_DELIVERED",
+            "PAYMENT_PROBLEM",
+            "PICKUP_RETURN_PROBLEM",
+            "REFUND_NOT_RECEIVED",
+            "OTHER"
+        ];
+
+        if (!Number.isInteger(bookingId) || bookingId <= 0) {
+            return res.status(400).json({ success: false, message: "Valid booking_id is required" });
+        }
+
+        const upperCategory = String(problem_category || "OTHER").trim().toUpperCase();
+        if (!ALLOWED_PROBLEM_CATEGORIES.includes(upperCategory)) {
+            return res.status(400).json({
+                success: false,
+                message: `Invalid problem category. Allowed: ${ALLOWED_PROBLEM_CATEGORIES.join(", ")}`
+            });
+        }
+
+        const trimmedDesc = String(description || "").trim();
+        if (trimmedDesc.length < 10 || trimmedDesc.length > 2000) {
+            return res.status(400).json({
+                success: false,
+                message: "Please enter at least 10 characters explaining the problem"
+            });
+        }
+
+        await connection.beginTransaction();
+
+        const [bookingRows] = await connection.query(
+            `SELECT b.id, b.status,
+                    f.user_id AS farmer_user_id, fu.full_name AS farmer_name,
+                    o.user_id AS owner_user_id, ou.full_name AS owner_name,
+                    e.name AS equipment_name, e.location_id
+             FROM bookings b
+             JOIN farmers f ON f.id = b.farmer_id
+             JOIN users fu ON fu.id = f.user_id
+             JOIN equipment e ON e.id = b.equipment_id
+             JOIN owners o ON o.id = e.owner_id
+             JOIN users ou ON ou.id = o.user_id
+             WHERE b.id = ?
+             FOR UPDATE`,
+            [bookingId]
+        );
+
+        if (bookingRows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+
+        const booking = bookingRows[0];
+        const isFarmerParty = req.user.role === "FARMER" && Number(booking.farmer_user_id) === Number(req.user.id);
+        const isOwnerParty = req.user.role === "OWNER" && Number(booking.owner_user_id) === Number(req.user.id);
+
+        if (!isFarmerParty && !isOwnerParty) {
+            await connection.rollback();
+            return res.status(403).json({
+                success: false,
+                message: "You can only report a problem for your own bookings"
+            });
+        }
+
+        const [dupCheck] = await connection.query(
+            `SELECT id FROM refund_disputes
+             WHERE booking_id = ? AND raised_by_user_id = ? AND dispute_category = ?
+               AND status IN ('OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED', 'ESCALATED_TO_SUPER_ADMIN')
+             LIMIT 1`,
+            [bookingId, req.user.id, upperCategory]
+        );
+        if (dupCheck.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: "An active problem report of this type already exists for this booking"
+            });
+        }
+
+        // Link latest payment if present (optional FK)
+        const [payRows] = await connection.query(
+            "SELECT id FROM booking_payments WHERE booking_id = ? ORDER BY id DESC LIMIT 1",
+            [bookingId]
+        );
+        const paymentId = payRows[0]?.id || null;
+
+        // Resolve assigned Area Admin (allocation table first, fallback location match)
+        const [allocRows] = await connection.query(
+            `SELECT aaa.area_admin_id
+             FROM area_admin_assignments aaa
+             JOIN area_admins aa ON aa.id = aaa.area_admin_id
+             JOIN users u ON u.id = aa.user_id
+             WHERE aaa.user_id = ? AND aaa.status = 'ACTIVE' AND u.status = 'ACTIVE'
+             LIMIT 1`,
+            [req.user.id]
+        );
+        let assignedAdminId = allocRows[0]?.area_admin_id || null;
+        if (!assignedAdminId && booking.location_id) {
+            const [locAaRows] = await connection.query(
+                `SELECT aa.id FROM area_admins aa JOIN users u ON u.id = aa.user_id
+                 WHERE aa.location_id = ? AND u.status = 'ACTIVE' LIMIT 1`,
+                [booking.location_id]
+            );
+            assignedAdminId = locAaRows[0]?.id || null;
+        }
+
+        const [ins] = await connection.query(
+            `INSERT INTO refund_disputes (
+                payment_id, booking_id, dispute_reason, dispute_category,
+                raised_by_user_id, raised_by_role, status, assigned_area_admin_id
+             )
+             VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+            [paymentId, bookingId, trimmedDesc, upperCategory, req.user.id, req.user.role, assignedAdminId]
+        );
+        const disputeId = ins.insertId;
+
+        // Optional supporting evidence files via Cloudinary
+        const files = Array.isArray(req.files) ? req.files : [];
+        for (const file of files) {
+            const isVideo = file.mimetype?.startsWith("video/");
+            const isPdf = file.mimetype === "application/pdf";
+            const resourceType = isVideo ? "video" : isPdf ? "raw" : "image";
+            const evidenceType = isVideo ? "VIDEO" : isPdf ? "DOCUMENT" : "IMAGE";
+
+            const cloudRes = await new Promise((resolve, reject) => {
+                const stream = cloudinary.uploader.upload_stream(
+                    { folder: "agrirent/disputes", resource_type: resourceType },
+                    (err, r) => (err ? reject(err) : resolve(r))
+                );
+                stream.end(file.buffer);
+            });
+            uploadedCloudinaryAssets.push({ publicId: cloudRes.public_id, resourceType });
+
+            await connection.query(
+                `INSERT INTO dispute_evidence (
+                    dispute_id, uploaded_by_user_id, uploaded_by_role, file_url, public_id, evidence_type, description
+                 )
+                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                [disputeId, req.user.id, req.user.role, cloudRes.secure_url, cloudRes.public_id, evidenceType, upperCategory]
+            );
+        }
+
+        await connection.commit();
+
+        await logSecurityEvent({
+            userId: req.user.id,
+            actorRole: req.user.role,
+            eventType: "PROBLEM_REPORT_SUBMITTED",
+            severity: "INFO",
+            entityType: "DISPUTE",
+            entityId: disputeId,
+            ipAddress: extractClientIp(req),
+            details: { bookingId, category: upperCategory }
+        });
+
+        const otherPartyUserId = isFarmerParty ? booking.owner_user_id : booking.farmer_user_id;
+        const otherPartyPath = isFarmerParty ? `/owner/disputes` : `/farmer/disputes`;
+        const reporterPath = isFarmerParty ? `/farmer/disputes` : `/owner/disputes`;
+
+        const notifs = [
+            createNotification({
+                userId: req.user.id,
+                title: `Problem Report Submitted (#${disputeId})`,
+                titleTe: `సమస్య నివేదిక పంపబడింది (#${disputeId})`,
+                message: `Your problem report for ${booking.equipment_name} (Booking #${bookingId}) was received. Your Area Admin will review it shortly.`,
+                messageTe: `${booking.equipment_name} (బుకింగ్ #${bookingId}) పై మీ సమస్య నివేదిక పంపబడింది. ఏరియా అడ్మిన్ పరిశీలిస్తారు.`,
+                notificationType: "PROBLEM_REPORT_SUBMITTED",
+                category: "DISPUTE",
+                priority: "INFO",
+                relatedEntityType: "DISPUTE",
+                relatedEntityId: disputeId,
+                actionUrl: reporterPath,
+                dedupKey: `prob-rep-${disputeId}-${req.user.id}`
+            })
+        ];
+
+        if (otherPartyUserId) {
+            notifs.push(
+                createNotification({
+                    userId: otherPartyUserId,
+                    title: `Problem Reported on Booking #${bookingId}`,
+                    titleTe: `బుకింగ్ #${bookingId} పై సమస్య నమోదైంది`,
+                    message: `A ${upperCategory.replace(/_/g, " ").toLowerCase()} report was filed for ${booking.equipment_name}. Open Report a Problem to review or respond.`,
+                    messageTe: `${booking.equipment_name} పై ఒక సమస్య నివేదిక నమోదైంది. వివరాలను చూడండి.`,
+                    notificationType: "PROBLEM_REPORT_PARTY_ALERT",
+                    category: "DISPUTE",
+                    priority: "ACTION",
+                    relatedEntityType: "DISPUTE",
+                    relatedEntityId: disputeId,
+                    actionUrl: otherPartyPath,
+                    dedupKey: `prob-party-${disputeId}-${otherPartyUserId}`
+                })
+            );
+        }
+
+        if (booking.location_id) {
+            notifs.push(
+                notifyLocationAreaAdmins(booking.location_id, {
+                    title: `New Problem Report Needs Review (#${disputeId})`,
+                    titleTe: `కొత్త సమస్య నివేదిక పరిశీలనకు సిద్ధం (#${disputeId})`,
+                    message: `${req.user.role} reported "${upperCategory.replace(/_/g, " ")}" on Booking #${bookingId} (${booking.equipment_name}).`,
+                    messageTe: `బుకింగ్ #${bookingId} (${booking.equipment_name}) పై కొత్త సమస్య నివేదిక వచ్చింది.`,
+                    notificationType: "PROBLEM_REPORT_AA",
+                    category: "DISPUTE",
+                    priority: "ACTION",
+                    relatedEntityType: "DISPUTE",
+                    relatedEntityId: disputeId,
+                    actionUrl: "/area-admin/complaints",
+                    dedupKey: `prob-aa-${disputeId}`
+                })
+            );
+        }
+
+        await Promise.allSettled(notifs);
+
+        return res.status(201).json({
+            success: true,
+            message: "Problem report submitted successfully. Your Area Admin has been notified.",
+            data: {
+                disputeId,
+                bookingId,
+                category: upperCategory,
+                status: "OPEN",
+                evidenceCount: uploadedCloudinaryAssets.length
+            }
+        });
+    } catch (error) {
+        try {
+            await connection.rollback();
+        } catch {
+            // ignore
+        }
+        for (const asset of uploadedCloudinaryAssets) {
+            cloudinary.uploader.destroy(asset.publicId, { resource_type: asset.resourceType }).catch(() => {});
+        }
+        console.error("submitProblemReport error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to submit problem report"
+        });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * GET /api/disputes/my
+ * Returns all reported problems / disputes relevant to the authenticated FARMER or OWNER.
+ */
+export const getMyProblemReports = async (req, res) => {
+    try {
+        const userId = req.user.id;
+        const [rows] = await pool.query(
+            `SELECT rd.id,
+                    rd.booking_id,
+                    rd.payment_id,
+                    rd.dispute_category,
+                    rd.dispute_reason,
+                    rd.raised_by_user_id,
+                    rd.raised_by_role,
+                    rd.status,
+                    rd.admin_notes,
+                    rd.evidence_request_instructions,
+                    rd.owner_explanation,
+                    rd.investigation_findings,
+                    rd.resolution_outcome,
+                    rd.resolution_explanation,
+                    rd.resolved_at,
+                    rd.created_at,
+                    rd.updated_at,
+                    e.name AS equipment_name,
+                    b.status AS booking_status,
+                    ru.full_name AS raised_by_name,
+                    (SELECT COUNT(*) FROM dispute_evidence de WHERE de.dispute_id = rd.id) AS evidence_count
+             FROM refund_disputes rd
+             JOIN bookings b ON b.id = rd.booking_id
+             JOIN equipment e ON e.id = b.equipment_id
+             JOIN farmers f ON f.id = b.farmer_id
+             JOIN owners o ON o.id = e.owner_id
+             JOIN users ru ON ru.id = rd.raised_by_user_id
+             WHERE rd.raised_by_user_id = ?
+                OR f.user_id = ?
+                OR o.user_id = ?
+             ORDER BY rd.created_at DESC, rd.id DESC
+             LIMIT 100`,
+            [userId, userId, userId]
+        );
+
+        return res.status(200).json({
+            success: true,
+            count: rows.length,
+            data: rows
+        });
+    } catch (error) {
+        console.error("getMyProblemReports error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to load reported problems"
+        });
     }
 };

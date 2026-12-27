@@ -6,6 +6,22 @@ import { createNotification, notifyLocationAreaAdmins } from "../services/inAppN
 import { validateAndNormalizePickupInput, hasPickupLocationChanged } from "../utils/pickupLocationHelper.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
+const uploadBufferToCloudinary = (fileBuffer, resourceType) => {
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            {
+                folder: "agrirent/equipment",
+                resource_type: resourceType
+            },
+            (error, result) => {
+                if (error) return reject(error);
+                resolve(result);
+            }
+        );
+        stream.end(fileBuffer);
+    });
+};
+
 /**
  * Resolves the authenticated caller's registered location coordinates (without modifying public accessibility).
  */
@@ -523,6 +539,19 @@ export const updateEquipmentVerification = async (req, res) => {
 
         const verifiedBy = user.id;
 
+        if (verification_status === "VERIFIED") {
+            const [mediaCountRows] = await pool.query(
+                "SELECT COUNT(*) AS cnt FROM equipment_media WHERE equipment_id = ?",
+                [equipmentId]
+            );
+            if (Number(mediaCountRows[0]?.cnt || 0) === 0) {
+                return res.status(400).json({
+                    success: false,
+                    message: "Equipment cannot be approved until at least one photo or video is uploaded"
+                });
+            }
+        }
+
         // If verified, set status to AVAILABLE (unless currently booked/in-use/damaged);
         // if rejected, set UNDER_INSPECTION unless currently booked/in-use/damaged
         const protectedOperationalStatuses = ["BOOKED", "IN_USE", "DAMAGED"];
@@ -613,6 +642,8 @@ export const updateEquipmentVerification = async (req, res) => {
  * Enforces positive rental pricing and auto-populates equipment_type from category if omitted.
  */
 export const createEquipment = async (req, res) => {
+    const uploadedCloudinaryAssets = [];
+    const connection = await pool.getConnection();
     try {
         const {
             location_id,
@@ -627,7 +658,7 @@ export const createEquipment = async (req, res) => {
         // Strictly resolve owner_id from authenticated session
         let effectiveOwnerId = req.user.owner_id;
         if (!effectiveOwnerId) {
-            const [ownerRows] = await pool.query(
+            const [ownerRows] = await connection.query(
                 "SELECT id, location_id FROM owners WHERE user_id = ?",
                 [req.user.id]
             );
@@ -676,7 +707,16 @@ export const createEquipment = async (req, res) => {
             }
         }
 
-        const [location] = await pool.query(
+        // Part 6: Mandatory Photo or Video validation on equipment creation
+        const uploadedFiles = Array.isArray(req.files) ? req.files : [];
+        if (uploadedFiles.length === 0) {
+            return res.status(400).json({
+                success: false,
+                message: "Please upload at least one photo or video of your equipment before submitting."
+            });
+        }
+
+        const [location] = await connection.query(
             "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = ?",
             [effectiveLocationId]
         );
@@ -697,7 +737,7 @@ export const createEquipment = async (req, res) => {
         }
         const pickupData = pickupCheck.data;
 
-        const [category] = await pool.query(
+        const [category] = await connection.query(
             "SELECT id, name FROM equipment_categories WHERE id = ? AND status = 'ACTIVE'",
             [category_id]
         );
@@ -709,10 +749,28 @@ export const createEquipment = async (req, res) => {
             });
         }
 
-        // Auto-assign equipment_type from category name if omitted or empty
         const resolvedEquipmentType = (equipment_type && String(equipment_type).trim()) || category[0].name;
 
-        const [result] = await pool.query(
+        // Upload validated images/videos to Cloudinary first before committing DB record
+        for (const file of uploadedFiles) {
+            const isVideo = file.mimetype?.startsWith("video/");
+            const isImage = file.mimetype?.startsWith("image/");
+            if (!isVideo && !isImage) {
+                throw Object.assign(new Error("Only image or video files are allowed"), { statusCode: 400 });
+            }
+            const resourceType = isVideo ? "video" : "image";
+            const cloudResult = await uploadBufferToCloudinary(file.buffer, resourceType);
+            uploadedCloudinaryAssets.push({
+                mediaType: isVideo ? "VIDEO" : "IMAGE",
+                resourceType,
+                secureUrl: cloudResult.secure_url,
+                publicId: cloudResult.public_id
+            });
+        }
+
+        await connection.beginTransaction();
+
+        const [result] = await connection.query(
             `INSERT INTO equipment (
                     owner_id,
                     location_id,
@@ -754,14 +812,29 @@ export const createEquipment = async (req, res) => {
             ]
         );
 
-        // Notify Owner & Area Admin(s) of the equipment's location
+        const createdMediaRows = [];
+        for (const asset of uploadedCloudinaryAssets) {
+            const [mediaIns] = await connection.query(
+                `INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by)
+                 VALUES (?, ?, ?, ?, ?)`,
+                [result.insertId, asset.mediaType, asset.secureUrl, asset.publicId, req.user.id]
+            );
+            createdMediaRows.push({
+                id: mediaIns.insertId,
+                mediaType: asset.mediaType,
+                fileUrl: asset.secureUrl
+            });
+        }
+
+        await connection.commit();
+
         await Promise.allSettled([
             createNotification({
                 userId: req.user.id,
                 title: `Equipment Submitted: ${trimmedName}`,
                 titleTe: `యంత్రం పంపబడింది: ${trimmedName}`,
-                message: `Your equipment "${trimmedName}" has been submitted. The Area Admin will review it.`,
-                messageTe: `మీ యంత్రం "${trimmedName}" వివరాలు పంపబడ్డాయి. ఏరియా అడ్మిన్ పరిశీలించి ఆమోదిస్తారు.`,
+                message: `Your equipment "${trimmedName}" with ${createdMediaRows.length} photo/video file(s) has been sent for Area Admin approval.`,
+                messageTe: `మీ యంత్రం "${trimmedName}" ఫోటో/వీడియోతో పాటు ఏరియా అడ్మిన్ ఆమోదానికి పంపబడింది.`,
                 notificationType: "EQUIPMENT_SUBMITTED",
                 category: "EQUIPMENT",
                 priority: "INFO",
@@ -773,8 +846,8 @@ export const createEquipment = async (req, res) => {
             notifyLocationAreaAdmins(effectiveLocationId, {
                 title: `New Equipment Waiting for Approval: ${trimmedName}`,
                 titleTe: `ఆమోదం కోసం కొత్త యంత్రం: ${trimmedName}`,
-                message: `An owner submitted "${trimmedName}" (${resolvedEquipmentType}) in your area for verification.`,
-                messageTe: `మీ ప్రాంతంలో ఒక యజమాని "${trimmedName}" పరిశీలన కోసం పంపారు.`,
+                message: `An owner submitted "${trimmedName}" (${resolvedEquipmentType}) with uploaded photos/videos for verification.`,
+                messageTe: `మీ ప్రాంతంలో ఒక యజమాని "${trimmedName}" ఫోటోలతో ఆమోదం కోసం పంపారు.`,
                 notificationType: "EQUIPMENT_PENDING_APPROVAL",
                 category: "EQUIPMENT",
                 priority: "ACTION",
@@ -787,7 +860,7 @@ export const createEquipment = async (req, res) => {
 
         return res.status(201).json({
             success: true,
-            message: "Equipment created successfully",
+            message: "Equipment submitted successfully for Area Admin approval",
             data: {
                 equipmentId: result.insertId,
                 ownerId: Number(effectiveOwnerId),
@@ -798,16 +871,29 @@ export const createEquipment = async (req, res) => {
                 pricePerDay: numPricePerDay,
                 pricePerHour: numPricePerHour,
                 status: "UNDER_INSPECTION",
-                verificationStatus: "PENDING"
+                verificationStatus: "PENDING",
+                mediaCount: createdMediaRows.length,
+                media: createdMediaRows
             }
         });
 
     } catch (error) {
+        try {
+            await connection.rollback();
+        } catch {
+            // ignore
+        }
+        // Cleanup any orphaned Cloudinary uploads if DB failed
+        for (const asset of uploadedCloudinaryAssets) {
+            cloudinary.uploader.destroy(asset.publicId, { resource_type: asset.resourceType }).catch(() => {});
+        }
         console.error("Create equipment error:", error.message || error);
-        return res.status(500).json({
+        return res.status(error?.statusCode || 500).json({
             success: false,
-            message: "Failed to create equipment"
+            message: error?.statusCode === 400 ? error.message : "Failed to create equipment"
         });
+    } finally {
+        connection.release();
     }
 };
 
@@ -1034,6 +1120,39 @@ export const updateEquipment = async (req, res) => {
                 [equipmentId]
             );
             affectedBookingsCount = activeBookings.length;
+
+            // Record equipment location history cleanly
+            await pool.query(
+                `INSERT INTO equipment_location_history (
+                    equipment_id, changed_by_user_id,
+                    previous_address, previous_village, previous_mandal, previous_district, previous_pin_code,
+                    previous_latitude, previous_longitude,
+                    new_address, new_village, new_mandal, new_district, new_pin_code,
+                    new_latitude, new_longitude,
+                    location_source, affected_bookings_count
+                 )
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    Number(equipmentId),
+                    req.user.id,
+                    eq.pickup_address || null,
+                    eq.pickup_village || null,
+                    eq.pickup_mandal || null,
+                    eq.pickup_district || null,
+                    eq.pickup_pin_code || null,
+                    eq.pickup_latitude ?? null,
+                    eq.pickup_longitude ?? null,
+                    pickupDataForPropagation.pickup_address || null,
+                    pickupDataForPropagation.pickup_village || null,
+                    pickupDataForPropagation.pickup_mandal || null,
+                    pickupDataForPropagation.pickup_district || null,
+                    pickupDataForPropagation.pickup_pin_code || null,
+                    pickupDataForPropagation.pickup_latitude ?? null,
+                    pickupDataForPropagation.pickup_longitude ?? null,
+                    pickupDataForPropagation.pickup_location_source || "MANUAL",
+                    affectedBookingsCount
+                ]
+            );
             if (activeBookings.length > 0) {
                 await pool.query(
                     `UPDATE bookings
@@ -1622,6 +1741,53 @@ export const updateEquipmentPickupLocation = async (req, res) => {
     return updateEquipment(req, res);
 };
 
+export const getEquipmentLocationHistory = async (req, res) => {
+    try {
+        const equipmentId = parsePositiveInt(req.params.equipmentId);
+        if (!equipmentId) {
+            return res.status(400).json({ success: false, message: "Invalid equipmentId" });
+        }
+
+        const [eqRows] = await pool.query(
+            "SELECT id, owner_id, location_id FROM equipment WHERE id = ? LIMIT 1",
+            [equipmentId]
+        );
+        if (eqRows.length === 0) {
+            return res.status(404).json({ success: false, message: "Equipment not found" });
+        }
+        const eq = eqRows[0];
+
+        if (req.user.role === "OWNER" && Number(eq.owner_id) !== Number(req.user.owner_id)) {
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+        if (req.user.role === "AREA_ADMIN" && Number(eq.location_id) !== Number(req.user.location_id)) {
+            return res.status(403).json({ success: false, message: "Access denied outside jurisdiction" });
+        }
+
+        const [history] = await pool.query(
+            `SELECT h.*, u.full_name AS changed_by_name
+             FROM equipment_location_history h
+             JOIN users u ON u.id = h.changed_by_user_id
+             WHERE h.equipment_id = ?
+             ORDER BY h.created_at DESC, h.id DESC
+             LIMIT 30`,
+            [equipmentId]
+        );
+
+        return res.status(200).json({
+            success: true,
+            count: history.length,
+            data: history
+        });
+    } catch (error) {
+        console.error("getEquipmentLocationHistory error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to load equipment location history"
+        });
+    }
+};
+
 export default {
     updateEquipmentStatus,
     getEquipmentById,
@@ -1633,5 +1799,6 @@ export default {
     deleteEquipment,
     searchEquipment,
     getEquipmentByOwner,
-    getPendingVerificationEquipment
+    getPendingVerificationEquipment,
+    getEquipmentLocationHistory
 };

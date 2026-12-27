@@ -43,6 +43,18 @@ export const locationService = {
   },
 
   /**
+   * Reverse geocode GPS latitude & longitude via backend service
+   * GET /api/locations/reverse-geocode?lat=...&lng=...
+   */
+  async reverseGeocode(lat, lng) {
+    const response = await api.get('/locations/reverse-geocode', {
+      params: { lat, lng },
+      timeout: 8000,
+    })
+    return response.data
+  },
+
+  /**
    * Delete location (Super Admin only)
    * DELETE /api/locations/:locationId
    */

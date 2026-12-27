@@ -50,32 +50,32 @@ export default function PickupLocationPicker({
           pickup_location_source: 'GPS',
         }
 
-        // Optional best-effort reverse geocoding via OpenStreetMap Nominatim (never blocks if offline/denied)
+        // Reliable backend reverse geocoding (never invents missing details)
         try {
-          const ctrl = new AbortController()
-          const timer = setTimeout(() => ctrl.abort(), 3500)
+          const base =
+            (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
+            'http://localhost:5000'
+          const apiPrefix = base.endsWith('/api') ? base : `${base.replace(/\/+$/, '')}/api`
           const resp = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`,
-            { signal: ctrl.signal }
+            `${apiPrefix}/locations/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
           )
-          clearTimeout(timer)
           if (resp.ok) {
-            const geo = await resp.json()
-            const addr = geo.address || {}
-            if (!nextValues.pickup_address && geo.display_name) {
-              nextValues.pickup_address = String(geo.display_name).slice(0, 280)
+            const payload = await resp.json()
+            const geo = payload?.data || {}
+            if (!nextValues.pickup_address && geo.formatted_address) {
+              nextValues.pickup_address = String(geo.formatted_address).slice(0, 280)
             }
-            if (!nextValues.pickup_village && (addr.village || addr.hamlet || addr.suburb)) {
-              nextValues.pickup_village = addr.village || addr.hamlet || addr.suburb
+            if (!nextValues.pickup_village && geo.village) {
+              nextValues.pickup_village = geo.village
             }
-            if (!nextValues.pickup_mandal && (addr.county || addr.state_district)) {
-              nextValues.pickup_mandal = addr.county || addr.state_district
+            if (!nextValues.pickup_mandal && geo.mandal) {
+              nextValues.pickup_mandal = geo.mandal
             }
-            if (!nextValues.pickup_district && (addr.state_district || addr.city)) {
-              nextValues.pickup_district = addr.state_district || addr.city
+            if (!nextValues.pickup_district && geo.district) {
+              nextValues.pickup_district = geo.district
             }
-            if (!nextValues.pickup_pin_code && addr.postcode && /^\d{6}$/.test(addr.postcode.trim())) {
-              nextValues.pickup_pin_code = addr.postcode.trim()
+            if (!nextValues.pickup_pin_code && geo.pin_code) {
+              nextValues.pickup_pin_code = geo.pin_code
             }
           }
         } catch {

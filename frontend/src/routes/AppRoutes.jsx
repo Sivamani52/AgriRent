@@ -48,11 +48,13 @@ const BookingMonitoring = lazy(() => import('../pages/area-admin/BookingMonitori
 const ComplaintsManagement = lazy(() => import('../pages/area-admin/ComplaintsManagement'))
 const DisputeInvestigation = lazy(() => import('../pages/area-admin/DisputeInvestigation'))
 const EscalationsManagement = lazy(() => import('../pages/area-admin/EscalationsManagement'))
+const AssistanceRequests = lazy(() => import('../pages/area-admin/AssistanceRequests'))
 
 // Lazy-loaded Super Admin Portal (Level 8)
 const SuperAdminDashboard = lazy(() => import('../pages/super-admin/SuperAdminDashboard'))
 const UserManagement = lazy(() => import('../pages/super-admin/UserManagement'))
 const AreaAdminManagement = lazy(() => import('../pages/super-admin/AreaAdminManagement'))
+const AreaAdminAllocations = lazy(() => import('../pages/super-admin/AreaAdminAllocations'))
 const SuperEquipmentManagement = lazy(() => import('../pages/super-admin/EquipmentManagement'))
 const SuperEquipmentVerification = lazy(() => import('../pages/super-admin/EquipmentVerification'))
 const BookingManagement = lazy(() => import('../pages/super-admin/BookingManagement'))
@@ -165,6 +167,7 @@ function AppRoutes() {
           <Route path="/area-admin/owners" element={<OwnerManagement />} />
           <Route path="/area-admin/equipment-verification" element={<EquipmentVerification />} />
           <Route path="/area-admin/assisted-bookings" element={<AssistedBookings />} />
+          <Route path="/area-admin/assistance" element={<AssistanceRequests />} />
           <Route path="/area-admin/bookings" element={<BookingMonitoring />} />
           <Route path="/area-admin/inspections" element={<RentalInspectionPage />} />
           <Route path="/area-admin/inspections/:bookingId" element={<RentalInspectionPage />} />
@@ -185,6 +188,7 @@ function AppRoutes() {
           <Route path="/super-admin/dashboard" element={<SuperAdminDashboard />} />
           <Route path="/super-admin/users" element={<UserManagement />} />
           <Route path="/super-admin/area-admins" element={<AreaAdminManagement />} />
+          <Route path="/super-admin/allocations" element={<AreaAdminAllocations />} />
           <Route path="/super-admin/equipment" element={<SuperEquipmentManagement />} />
           <Route path="/super-admin/equipment-verification" element={<SuperEquipmentVerification />} />
           <Route path="/super-admin/bookings" element={<BookingManagement />} />

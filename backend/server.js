@@ -14,6 +14,7 @@ import adminRoutes from "./routes/adminRoutes.js";
 import inspectionRoutes from "./routes/inspectionRoutes.js";
 import contactRoutes from "./routes/contactRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
+import allocationRoutes from "./routes/allocationRoutes.js";
 import {
     createCorsMiddleware,
     securityHeaders,
@@ -84,6 +85,7 @@ app.use("/api", adminRoutes);
 app.use("/api", inspectionRoutes);
 app.use("/api", contactRoutes);
 app.use("/api", notificationRoutes);
+app.use("/api", allocationRoutes);
 
 app.get("/", (req, res) => {
     res.status(200).json({

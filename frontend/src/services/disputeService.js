@@ -14,6 +14,26 @@ import api from './api'
  * - POST  /api/admin/super/disputes/:disputeId/decide       (SUPER_ADMIN)
  */
 export const disputeService = {
+  async submitProblemReport({ booking_id, problem_category, description, files = [] }) {
+    const formData = new FormData()
+    formData.append('booking_id', String(booking_id))
+    formData.append('problem_category', problem_category)
+    formData.append('description', String(description).trim())
+    for (const file of files.slice(0, 5)) {
+      formData.append('evidence', file)
+    }
+    const response = await api.post('/disputes/report-problem', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+    })
+    return response.data
+  },
+
+  async getMyProblemReports() {
+    const response = await api.get('/disputes/my')
+    return response.data
+  },
+
   async raiseRefundDispute(paymentId, reason) {
     const response = await api.patch(`/payments/${paymentId}/refund/dispute`, {
       reason: String(reason).trim(),

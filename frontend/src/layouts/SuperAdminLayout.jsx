@@ -21,6 +21,7 @@ import {
   ChevronRight,
   ExternalLink,
   Globe,
+  MapPinned,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useAuth from '../hooks/useAuth'
@@ -61,6 +62,11 @@ export default function SuperAdminLayout() {
       to: '/super-admin/area-admins',
       label: t('nav.sa.areaAdmins'),
       icon: UserCog,
+    },
+    {
+      to: '/super-admin/allocations',
+      label: t('nav.sa.allocations'),
+      icon: MapPinned,
     },
     {
       to: '/super-admin/equipment',

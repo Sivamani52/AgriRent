@@ -52,7 +52,11 @@ export const authenticateUser = async (req, res, next) => {
             });
         }
         const [users] = await pool.query(
-            "SELECT id, full_name, phone, email, role, status, suspended_until, suspension_reason, password_changed_at, token_invalidated_before FROM users WHERE id = ?",
+            `SELECT id, full_name, phone, email, role, status, suspended_until, suspension_reason,
+                    password_changed_at, token_invalidated_before,
+                    geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
+                    geo_latitude, geo_longitude, geo_location_source
+             FROM users WHERE id = ?`,
             [userId]
         );
 

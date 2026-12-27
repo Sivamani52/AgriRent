@@ -9,7 +9,7 @@ import {
   normalizeNotificationRow,
 } from '../services/notificationFeedService'
 
-const POLL_INTERVAL_MS = 30000
+const POLL_INTERVAL_MS = 12000
 
 export function NotificationProvider({ children }) {
   const { user, isAuthenticated } = useAuth()
@@ -60,12 +60,21 @@ export function NotificationProvider({ children }) {
     const onRefreshEvent = () => {
       refreshNotifications({ silent: true })
     }
+    const onFocusOrVisible = () => {
+      if (document.visibilityState === 'visible') {
+        refreshNotifications({ silent: true })
+      }
+    }
     window.addEventListener('agrirent:refresh-notifications', onRefreshEvent)
+    window.addEventListener('focus', onFocusOrVisible)
+    document.addEventListener('visibilitychange', onFocusOrVisible)
 
     return () => {
       clearTimeout(initTimer)
       clearInterval(interval)
       window.removeEventListener('agrirent:refresh-notifications', onRefreshEvent)
+      window.removeEventListener('focus', onFocusOrVisible)
+      document.removeEventListener('visibilitychange', onFocusOrVisible)
     }
   }, [isAuthenticated, userId, refreshNotifications])
 

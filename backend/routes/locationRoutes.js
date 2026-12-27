@@ -4,12 +4,14 @@ import {
     getLocationById,
     createLocation,
     updateLocation,
-    deleteLocation
+    deleteLocation,
+    reverseGeocodeCoordinates
 } from "../controllers/locationController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
+router.get("/locations/reverse-geocode", reverseGeocodeCoordinates);
 router.get("/locations", getLocations);
 router.get("/locations/:locationId", getLocationById);
 

@@ -19,8 +19,10 @@ import useAuth from '../../hooks/useAuth'
 import useLanguage from '../../hooks/useLanguage'
 import areaAdminService from '../../services/areaAdminService'
 import locationService from '../../services/locationService'
+import allocationService from '../../services/allocationService'
 import Badge from '../../components/common/Badge'
 import SpeakButton from '../../components/common/SpeakButton'
+import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
 
@@ -39,6 +41,7 @@ export default function AreaAdminDashboard() {
   const [bookings, setBookings] = useState([])
   const [bookingTotals, setBookingTotals] = useState({ total: null, pending: 0, active: 0, completed: 0 })
   const [disputes, setDisputes] = useState([])
+  const [assistanceRequests, setAssistanceRequests] = useState([])
 
   const loadData = useCallback(() => {
     let isMounted = true
@@ -51,11 +54,12 @@ export default function AreaAdminDashboard() {
       areaAdminService.getBookings({ status: 'IN_PROGRESS', limit: 1 }).catch(() => null),
       areaAdminService.getBookings({ status: 'COMPLETED', limit: 1 }).catch(() => null),
       areaAdminService.getRefundDisputes().catch(() => ({ data: [] })),
+      allocationService.getAssignedAssistanceRequests().catch(() => ({ data: [] })),
       adminLocationId
         ? locationService.getLocationById(adminLocationId).catch(() => null)
         : Promise.resolve(null),
     ])
-      .then(([farmersRes, pendingEqRes, bookingsRes, pendingBRes, confBRes, progBRes, compBRes, disputesRes, locRes]) => {
+      .then(([farmersRes, pendingEqRes, bookingsRes, pendingBRes, confBRes, progBRes, compBRes, disputesRes, assistRes, locRes]) => {
         if (!isMounted) return
         const bList = Array.isArray(bookingsRes?.data) ? bookingsRes.data : []
         setFarmers(Array.isArray(farmersRes?.data) ? farmersRes.data : [])
@@ -71,6 +75,7 @@ export default function AreaAdminDashboard() {
           completed: compBRes?.pagination?.total ?? bList.filter((b) => b.status === 'COMPLETED').length,
         })
         setDisputes(Array.isArray(disputesRes?.data) ? disputesRes.data : [])
+        setAssistanceRequests(Array.isArray(assistRes?.data) ? assistRes.data : [])
         if (locRes?.success && locRes.data) {
           setJurisdiction(locRes.data)
         }
@@ -120,6 +125,13 @@ export default function AreaAdminDashboard() {
       (d) => d.case_status === 'ESCALATED_TO_SUPER_ADMIN'
     ).length
 
+    const openAssistFarmer = assistanceRequests.filter(
+      (a) => a.requester_role === 'FARMER' && ['PENDING', 'IN_PROGRESS'].includes(a.status)
+    ).length
+    const openAssistOwner = assistanceRequests.filter(
+      (a) => a.requester_role === 'OWNER' && ['PENDING', 'IN_PROGRESS'].includes(a.status)
+    ).length
+
     return {
       totalFarmers: farmers.length,
       totalOwners: ownerIds.size,
@@ -130,8 +142,11 @@ export default function AreaAdminDashboard() {
       completedRentals,
       openDisputes,
       escalatedDisputes,
+      openAssistFarmer,
+      openAssistOwner,
+      openAssistTotal: openAssistFarmer + openAssistOwner,
     }
-  }, [farmers, pendingEquipment, bookings, bookingTotals, disputes])
+  }, [farmers, pendingEquipment, bookings, bookingTotals, disputes, assistanceRequests])
 
   if (loading) {
     return <DashboardSkeleton cards={8} />
@@ -202,6 +217,50 @@ export default function AreaAdminDashboard() {
           </div>
         </div>
       </div>
+
+      {/* 1B. Important Updates & Next Actions */}
+      <DashboardImportantUpdates
+        role="AREA_ADMIN"
+        actionAlerts={[
+          ...(metrics.pendingEquipmentCount > 0
+            ? [
+                {
+                  id: 'aa-eq-pending',
+                  priority: 'ACTION',
+                  title: `New Equipment Waiting for Approval (${metrics.pendingEquipmentCount})`,
+                  message:
+                    'Equipment submissions with photos/videos are waiting for your inspection and approval.',
+                  to: '/area-admin/equipment-verification',
+                  ctaLabel: 'Review Equipment',
+                },
+              ]
+            : []),
+          ...(metrics.openAssistTotal > 0
+            ? [
+                {
+                  id: 'aa-assist-open',
+                  priority: 'ACTION',
+                  title: `Help Requests Waiting (${metrics.openAssistFarmer} Farmer, ${metrics.openAssistOwner} Owner)`,
+                  message: 'Assigned farmers or owners asked for assistance. Respond and resolve.',
+                  to: '/area-admin/assistance',
+                  ctaLabel: 'Open Help Requests',
+                },
+              ]
+            : []),
+          ...(metrics.openDisputes > 0
+            ? [
+                {
+                  id: 'aa-prob-open',
+                  priority: 'ACTION',
+                  title: `Reported Problems Waiting Review (${metrics.openDisputes})`,
+                  message: 'Review booking evidence and notes or escalate unresolved issues.',
+                  to: '/area-admin/complaints',
+                  ctaLabel: 'Review Problems',
+                },
+              ]
+            : []),
+        ]}
+      />
 
       {/* 2. Stats Grid */}
       <div>
@@ -354,7 +413,7 @@ export default function AreaAdminDashboard() {
             size="sm"
           />
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <Link
             to="/area-admin/equipment-verification"
             className="p-3.5 rounded-2xl bg-amber-50 border border-amber-200 hover:border-amber-400 flex items-center justify-between transition-colors"
@@ -384,6 +443,15 @@ export default function AreaAdminDashboard() {
           >
             <span className="text-sm font-bold text-slate-800">{t('aa.card.disputes')}</span>
             <span className="text-xs font-black text-slate-700">{disputes.length}</span>
+          </Link>
+          <Link
+            to="/area-admin/assistance"
+            className="p-3.5 rounded-2xl bg-[#f0fdf4] border border-green-200 hover:border-[#166534] flex items-center justify-between transition-colors"
+          >
+            <span className="text-sm font-bold text-[#166534]">{t('nav.aa.assistance')}</span>
+            <span className="px-2.5 py-0.5 rounded-full bg-[#166534] text-white text-xs font-black">
+              {metrics.openAssistTotal}
+            </span>
           </Link>
         </div>
       </div>

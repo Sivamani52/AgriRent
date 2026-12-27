@@ -45,12 +45,12 @@ const STATUS_BADGE_VARIANT = {
 
 function getActionLabel(status, role) {
   if (status === 'CONFIRMED') {
-    return role === 'FARMER' ? 'Review & Confirm Handover' : 'Initial Inspection & Handover'
+    return role === 'FARMER' ? 'Check & Confirm Before Receiving' : 'Check Before Giving Equipment'
   }
   if (status === 'IN_PROGRESS') {
-    return role === 'FARMER' ? 'Return Equipment & Inspect' : 'Return Inspection'
+    return role === 'FARMER' ? 'Return Equipment & Check Condition' : 'Check After Returning Equipment'
   }
-  return 'View Inspection History'
+  return 'View Equipment Condition Report'
 }
 
 export default function RentalInspectionPage() {
@@ -203,11 +203,11 @@ export default function RentalInspectionPage() {
                 <ClipboardCheck className="w-5 h-5" />
               </span>
               <h1 className="text-xl sm:text-2xl font-black text-[#1e293b] tracking-tight">
-                Rental Inspections & Handover
+                Equipment Condition Check
               </h1>
             </div>
             <p className="text-xs sm:text-sm text-[#64748b] mt-1">
-              Manage Stage 1 Pre-Handover checklists, active rental returns, Stage 2 Final inspections, and Cloudinary evidence.
+              Before receiving equipment, check its condition with the owner. After returning it, check its condition again to avoid problems.
             </p>
           </div>
         </div>
@@ -368,11 +368,11 @@ export default function RentalInspectionPage() {
             className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-[#e2e8f0] bg-white hover:bg-slate-50 text-xs font-bold text-[#1e293b] cursor-pointer"
           >
             <ArrowLeft className="w-4 h-4" />
-            <span>All Inspections</span>
+            <span>All Condition Checks</span>
           </button>
           <div>
             <h1 className="text-lg sm:text-xl font-black text-[#1e293b]">
-              Inspection & Handover Console
+              Equipment Condition Check
             </h1>
             <p className="text-xs text-[#64748b]">Booking #{bookingId}</p>
           </div>
@@ -433,9 +433,9 @@ export default function RentalInspectionPage() {
           {/* Stage Selector Tabs */}
           <div className="flex items-center overflow-x-auto gap-2 pb-1">
             {[
-              { id: 'stage1', label: 'Stage 1: Initial Inspection & Handover' },
-              { id: 'stage2', label: 'Stage 2: Return & Final Inspection' },
-              { id: 'history', label: 'Full History & Side-by-Side Diff' },
+              { id: 'stage1', label: '1. Check Before Giving Equipment' },
+              { id: 'stage2', label: '2. Check After Returning Equipment' },
+              { id: 'history', label: 'Equipment Condition Report' },
             ].map((tab) => (
               <button
                 key={tab.id}

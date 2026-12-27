@@ -10,9 +10,11 @@ import {
     deleteEquipment,
     searchEquipment,
     getEquipmentByOwner,
-    getPendingVerificationEquipment
+    getPendingVerificationEquipment,
+    getEquipmentLocationHistory
 } from "../controllers/equipmentController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
+import { uploadMedia } from "../middleware/uploadMiddleware.js";
 
 const router = express.Router();
 
@@ -54,7 +56,15 @@ router.post(
     "/equipment",
     authenticateUser,
     authorizeRoles("OWNER"),
+    uploadMedia.array("media", 8),
     createEquipment
+);
+
+router.get(
+    "/equipment/:equipmentId/location-history",
+    authenticateUser,
+    authorizeRoles("OWNER", "AREA_ADMIN", "SUPER_ADMIN"),
+    getEquipmentLocationHistory
 );
 
 router.put(

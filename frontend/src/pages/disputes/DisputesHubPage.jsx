@@ -8,28 +8,35 @@ import LoadingSpinner from '../../components/common/LoadingSpinner'
 import DisputeStatusBadge from '../../components/disputes/DisputeStatusBadge'
 import RaiseComplaintForm from '../../components/disputes/RaiseComplaintForm'
 import OwnerResponseForm from '../../components/disputes/OwnerResponseForm'
+import disputeService from '../../services/disputeService'
+import useLanguage from '../../hooks/useLanguage'
 
 export default function DisputesHubPage() {
   const { user } = useAuth()
+  const { language } = useLanguage()
+  const isTe = language === 'te'
   const role = user?.role || 'FARMER'
   const isFarmer = role === 'FARMER'
 
   const [refunds, setRefunds] = useState([])
   const [bookings, setBookings] = useState([])
+  const [myProblems, setMyProblems] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [manualDisputeId, setManualDisputeId] = useState('')
 
   const fetchData = useCallback(async () => {
-    const [refRes, bkRes] = await Promise.all([
+    const [refRes, bkRes, probRes] = await Promise.all([
       paymentService.getRefunds({ limit: 100 }).catch(() => ({ data: [] })),
       isFarmer
         ? bookingService.getFarmerBookings(user?.farmer_id || user?.farmerId).catch(() => ({ data: [] }))
         : bookingService.getOwnerBookings(user?.owner_id || user?.ownerId).catch(() => ({ data: [] })),
+      disputeService.getMyProblemReports().catch(() => ({ data: [] })),
     ])
 
     setRefunds(Array.isArray(refRes?.data) ? refRes.data : [])
     setBookings(Array.isArray(bkRes?.data) ? bkRes.data : [])
+    setMyProblems(Array.isArray(probRes?.data) ? probRes.data : [])
   }, [isFarmer, user])
 
   const handleRefresh = async () => {
@@ -97,13 +104,17 @@ export default function DisputesHubPage() {
               <Scale className="w-5 h-5" />
             </span>
             <h1 className="text-xl sm:text-2xl font-black text-[#1e293b] tracking-tight">
-              {isFarmer ? 'Complaints & Dispute Resolution' : 'Booking Disputes & Responses'}
+              {isTe ? 'సమస్య నివేదికలు & సహాయం' : isFarmer ? 'Report a Problem' : 'Reported Problems & Responses'}
             </h1>
           </div>
           <p className="text-xs sm:text-sm text-[#64748b] mt-1">
             {isFarmer
-              ? 'Submit refund or equipment return complaints, upload supporting evidence, and track administrative resolution.'
-              : 'Review equipment damage and refund disputes associated with your bookings, check inspection evidence, and upload responses.'}
+              ? isTe
+                ? 'యంత్రం, చెల్లింపు లేదా రీఫండ్ సమస్యలను సులభంగా నివేదించి అడ్మిన్ సమాధానాన్ని చూడండి.'
+                : 'Report any equipment, payment, pickup, or refund problem, attach photos, and track Area Admin review.'
+              : isTe
+              ? 'మీ బుకింగ్‌లపై నమోదైన సమస్యలను చూసి సమాధానం లేదా ఆధారాలు పంపండి.'
+              : 'View reported problems linked to your equipment rentals and submit supporting details or responses.'}
           </p>
         </div>
 
@@ -118,25 +129,19 @@ export default function DisputesHubPage() {
         </button>
       </div>
 
-      {/* Backend Capability Notice */}
-      <div className="p-3.5 rounded-2xl bg-sky-50 border border-sky-200 text-xs text-sky-900 flex items-start gap-2.5">
-        <ShieldAlert className="w-4 h-4 text-sky-700 shrink-0 mt-0.5" />
+      {/* Friendly Overview Strip */}
+      <div className="p-3.5 rounded-2xl bg-[#f0fdf4] border border-green-200 text-xs text-[#14532d] flex items-start gap-2.5">
+        <ShieldAlert className="w-4 h-4 text-[#166534] shrink-0 mt-0.5" />
         <div className="leading-relaxed">
-          {isFarmer ? (
-            <span>
-              <strong>Supported Backend Workflows:</strong> Raise refund non-receipt disputes (<code>REFUND_NOT_RECEIVED</code>) on submitted/overdue refunds or report return condition damage (<code>EQUIPMENT_DAMAGE_DISPUTE</code>) during Stage 2 Return Inspection. Note: Standalone general complaint creation or direct farmer dispute-list APIs are not exposed by the backend outside these two workflows.
-            </span>
-          ) : (
-            <span>
-              <strong>Owner Dispute Scope:</strong> Review disputed rental bookings and refund disputes below. Formal owner explanations are recorded by your Area Administrator during investigation; if you received a Dispute ID via Brevo email notification, you may attach supporting files below. Owners cannot edit or delete submitted complaints.
-            </span>
-          )}
+          {isTe
+            ? 'సమస్య నివేదిక పంపిన తర్వాత మీ స్థానిక ఏరియా అడ్మిన్ పరిశీలిస్తారు. అవసరమైతే సీనియర్ అడ్మిన్‌కు పంపబడుతుంది.'
+            : 'After submitting a problem report, your Local Area Admin reviews booking and condition details and can escalate serious issues to Super Admin.'}
         </div>
       </div>
 
       {loading ? (
         <div className="p-12 text-center bg-white rounded-3xl border border-[#e2e8f0]">
-          <LoadingSpinner size="md" label="Loading dispute & refund history..." />
+          <LoadingSpinner size="md" label="Loading reported problems..." />
         </div>
       ) : error ? (
         <div className="p-8 text-center bg-red-50 rounded-3xl border border-red-200 text-red-800 space-y-3">
@@ -153,14 +158,60 @@ export default function DisputesHubPage() {
         </div>
       ) : (
         <>
-          {/* Farmer: Raise Complaint Interface */}
-          {isFarmer && (
-            <RaiseComplaintForm
-              eligibleRefunds={eligibleRefundsForDispute}
-              activeReturnBookings={activeReturnBookings}
-              onSubmitted={handleRefresh}
-            />
-          )}
+          {/* Farmer & Owner: Simple Report a Problem Interface */}
+          <RaiseComplaintForm
+            eligibleBookings={bookings}
+            eligibleRefunds={eligibleRefundsForDispute}
+            activeReturnBookings={activeReturnBookings}
+            onSubmitted={handleRefresh}
+          />
+
+          {/* Reported Problems Tracker */}
+          <div className="bg-white rounded-3xl border border-[#e2e8f0] p-5 sm:p-6 shadow-xs space-y-4">
+            <h2 className="text-base font-bold text-[#1e293b]">
+              {isTe ? `నమోదైన సమస్యలు (${myProblems.length})` : `My Reported Problems (${myProblems.length})`}
+            </h2>
+
+            {myProblems.length === 0 ? (
+              <p className="text-xs text-[#64748b] p-4 rounded-2xl bg-slate-50 border border-dashed border-[#cbd5e1] text-center">
+                {isTe ? 'ప్రస్తుతం ఎలాంటి సమస్యలు నమోదు కాలేదు.' : 'No problem reports submitted yet.'}
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {myProblems.map((prob) => (
+                  <div
+                    key={prob.id}
+                    className="p-4 rounded-2xl border border-[#e2e8f0] bg-[#f8fafc] space-y-2 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono font-bold text-[#1e293b]">
+                          Case #{prob.id} &bull; Booking #{prob.booking_id}
+                        </span>
+                        <DisputeStatusBadge status={prob.status} size="sm" />
+                        <span className="px-2 py-0.5 rounded bg-white border border-slate-200 text-[10px] font-bold text-slate-700">
+                          {String(prob.dispute_category || '').replace(/_/g, ' ')}
+                        </span>
+                      </div>
+                      <span className="text-[11px] text-[#64748b]">
+                        {new Date(prob.created_at).toLocaleString()}
+                      </span>
+                    </div>
+                    <p className="font-bold text-[#1e293b]">
+                      {prob.equipment_name} &bull; Reported by {prob.raised_by_name}
+                    </p>
+                    <p className="text-[#475569]">{prob.dispute_reason}</p>
+                    {prob.resolution_explanation && (
+                      <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-950">
+                        <strong>Final Decision: </strong>
+                        {prob.resolution_explanation}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
 
           {/* Disputed Bookings (Damage / Inspection Disputes) */}
           <div className="bg-white rounded-3xl border border-[#e2e8f0] p-5 sm:p-6 shadow-xs space-y-4">

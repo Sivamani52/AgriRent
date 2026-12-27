@@ -24,6 +24,8 @@ import LanguageToggle from '../../components/common/LanguageToggle'
 import SpeakButton from '../../components/common/SpeakButton'
 import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
 import BookingDetailsModal from '../../components/farmer/BookingDetailsModal'
+import LocalAreaAdminCard from '../../components/common/LocalAreaAdminCard'
+import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 
 export default function FarmerDashboard() {
@@ -171,6 +173,18 @@ export default function FarmerDashboard() {
       descColor: 'text-slate-600',
     },
     {
+      to: '/farmer/disputes',
+      title: t('nav.farmer.disputes'),
+      desc:
+        language === 'te'
+          ? 'యంత్రం లేదా చెల్లింపు సమస్యను సులభంగా తెలియజేయండి.'
+          : 'Report equipment, payment, or return problems quickly.',
+      icon: AlertCircle,
+      bg: 'bg-white text-slate-900 border-slate-200 hover:border-[#166534] hover:bg-[#f0fdf4]/40',
+      iconBg: 'bg-rose-50 text-rose-700',
+      descColor: 'text-slate-600',
+    },
+    {
       to: '/help',
       title: t('farmer.card.helpTitle'),
       desc: t('farmer.card.helpDesc'),
@@ -188,6 +202,79 @@ export default function FarmerDashboard() {
     { label: t('farmer.summary.inUse'), count: summary.inUse, to: '/farmer/bookings?status=active', tone: 'bg-green-50 border-green-300 text-[#14532d]' },
     { label: t('farmer.summary.returnPending'), count: summary.returnPending, to: '/farmer/inspections', tone: 'bg-purple-50 border-purple-200 text-purple-900' },
   ]
+
+  const farmerActionAlerts = useMemo(() => {
+    const alerts = []
+    const payDue = bookings.filter((b) => b.status === 'ACCEPTED')
+    if (payDue.length > 0) {
+      alerts.push({
+        id: 'pay-required',
+        priority: 'ACTION',
+        title:
+          language === 'te'
+            ? `${payDue.length} బుకింగ్‌కు 20% అడ్వాన్స్ చెల్లింపు అవసరం`
+            : `20% Advance Payment Pending (${payDue.length})`,
+        message:
+          language === 'te'
+            ? 'యజమాని మీ బుకింగ్‌ను ఆమోదించారు. యంత్రం తీసుకునే స్థలం చూసి 20% అడ్వాన్స్ చెల్లించండి.'
+            : 'The owner accepted your booking request. Check pickup location details and submit your 20% advance payment.',
+        to: '/farmer/payments',
+        ctaLabel: language === 'te' ? 'ఇప్పుడే చెల్లించండి' : 'Pay Advance Now',
+      })
+    }
+    const pickupChanged = bookings.filter((b) => Boolean(b.pickup_change_pending))
+    if (pickupChanged.length > 0) {
+      alerts.push({
+        id: 'pickup-confirm',
+        priority: 'ACTION',
+        title:
+          language === 'te'
+            ? 'పికప్ చిరునామా మార్పు నిర్ధారణ అవసరం'
+            : 'Updated Pickup Location Needs Confirmation',
+        message:
+          language === 'te'
+            ? 'యజమాని యంత్రం తీసుకునే చిరునామాను మార్చారు. దయచేసి కొత్త చిరునామాను నిర్ధారించండి.'
+            : 'An owner updated the pickup address for your booking. Review and confirm the new location.',
+        to: '/farmer/bookings',
+        ctaLabel: language === 'te' ? 'బుకింగ్ చూడండి' : 'Review Booking',
+      })
+    }
+    const handoverReady = bookings.filter((b) => b.status === 'CONFIRMED')
+    if (handoverReady.length > 0) {
+      alerts.push({
+        id: 'handover-ready',
+        priority: 'SUCCESS',
+        title:
+          language === 'te'
+            ? `${handoverReady.length} యంత్రం తీసుకోవడానికి సిద్ధంగా ఉంది`
+            : `Equipment Ready for Condition Check & Pickup (${handoverReady.length})`,
+        message:
+          language === 'te'
+            ? 'యంత్రం తీసుకునే ముందు దాని పరిస్థితిని తనిఖీ చేసి నిర్ధారించండి.'
+            : 'Before receiving your equipment, check its condition with the owner and confirm handover.',
+        to: '/farmer/inspections',
+        ctaLabel: language === 'te' ? 'పరిస్థితి తనిఖీ చూడండి' : 'Condition Check',
+      })
+    }
+    const activeRentals = bookings.filter((b) => b.status === 'IN_PROGRESS')
+    if (activeRentals.length > 0) {
+      alerts.push({
+        id: 'return-pending',
+        priority: 'INFO',
+        title:
+          language === 'te'
+            ? `${activeRentals.length} యంత్రం ప్రస్తుతం వాడుకలో ఉంది`
+            : `Equipment Currently in Use (${activeRentals.length})`,
+        message:
+          language === 'te'
+            ? 'పని పూర్తయిన తర్వాత యంత్రం వాపసు పరిస్థితి తనిఖీని పూర్తి చేయండి.'
+            : 'Complete the return condition check once your farming work finishes.',
+        to: '/farmer/inspections',
+        ctaLabel: language === 'te' ? 'వాపసు తనిఖీ' : 'Return Check',
+      })
+    }
+    return alerts
+  }, [bookings, language])
 
   return (
     <div className="space-y-6 sm:space-y-8 text-left animate-slide-up">
@@ -259,7 +346,13 @@ export default function FarmerDashboard() {
         </div>
       </div>
 
-      {/* B. Four Large Main Action Cards */}
+      {/* B. Important Updates & Next Actions */}
+      <DashboardImportantUpdates role="FARMER" actionAlerts={farmerActionAlerts} />
+
+      {/* B1. Your Local Area Admin Card */}
+      <LocalAreaAdminCard userRole="FARMER" />
+
+      {/* B2. Four Large Main Action Cards */}
       <section className="space-y-3">
         <h2 className="text-lg sm:text-xl font-black text-slate-900">{t('farmer.dash.actionsHeading')}</h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">

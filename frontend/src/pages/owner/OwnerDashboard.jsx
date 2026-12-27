@@ -24,6 +24,8 @@ import bookingService from '../../services/bookingService'
 import BookingActionModal from '../../components/owner/BookingActionModal'
 import OwnerBookingDetailsModal from '../../components/owner/OwnerBookingDetailsModal'
 import SpeakButton from '../../components/common/SpeakButton'
+import LocalAreaAdminCard from '../../components/common/LocalAreaAdminCard'
+import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 
 export default function OwnerDashboard() {
@@ -78,7 +80,7 @@ export default function OwnerDashboard() {
         }
       })
 
-    return () => {
+  return () => {
       isMounted = false
     }
   }, [ownerId])
@@ -198,6 +200,44 @@ export default function OwnerDashboard() {
     metrics.pendingRequests > 0 ? t('owner.dash.pendingAlert', { count: metrics.pendingRequests }) : ''
   }`
 
+  const ownerActionAlerts = useMemo(() => {
+    const alerts = []
+    if (metrics.pendingRequests > 0) {
+      alerts.push({
+        id: 'owner-req',
+        priority: 'ACTION',
+        title:
+          language === 'te'
+            ? `${metrics.pendingRequests} కొత్త బుకింగ్ అభ్యర్థన(లు) ఉన్నాయి`
+            : `${metrics.pendingRequests} Farmer Booking Request(s) Waiting`,
+        message:
+          language === 'te'
+            ? 'రైతు మీ యంత్రాన్ని బుక్ చేయడానికి అభ్యర్థించారు. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.'
+            : 'A farmer requested your machinery. Accept or decline quickly so they can proceed with advance payment.',
+        to: '/owner/bookings?tab=requests',
+        ctaLabel: language === 'te' ? 'అభ్యర్థనలు చూడండి' : 'Review Requests',
+      })
+    }
+    const awaitingHandover = bookings.filter((b) => b.status === 'CONFIRMED')
+    if (awaitingHandover.length > 0) {
+      alerts.push({
+        id: 'owner-handover',
+        priority: 'SUCCESS',
+        title:
+          language === 'te'
+            ? `${awaitingHandover.length} అప్పగింత తనిఖీ సిద్ధంగా ఉంది`
+            : `Prepare Equipment Condition Check & Handover (${awaitingHandover.length})`,
+        message:
+          language === 'te'
+            ? 'చెల్లింపు ఖరారైంది! రైతుకు యంత్రం ఇచ్చే ముందు పరిస్థితి తనిఖీని పూర్తి చేయండి.'
+            : 'Advance payment confirmed! Complete Check Before Giving Equipment to start the rental.',
+        to: '/owner/inspections',
+        ctaLabel: language === 'te' ? 'తనిఖీ ప్రారంభించండి' : 'Start Check',
+      })
+    }
+    return alerts
+  }, [metrics.pendingRequests, bookings, language])
+
   return (
     <div className="space-y-6 text-left animate-slide-up">
       {/* 1. Simple Welcome Banner */}
@@ -275,7 +315,13 @@ export default function OwnerDashboard() {
         </div>
       )}
 
-      {/* 2. Simple Summary Numbers (5 clear cards instead of cramped row) */}
+      {/* 2A. Important Updates & Next Actions */}
+      <DashboardImportantUpdates role="OWNER" actionAlerts={ownerActionAlerts} />
+
+      {/* 2B. Your Local Area Admin Card */}
+      <LocalAreaAdminCard userRole="OWNER" />
+
+      {/* 3. Simple Summary Numbers (5 clear cards instead of cramped row) */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3 sm:gap-4">
         <div className="bg-white p-4 sm:p-5 rounded-2xl border border-slate-200 shadow-2xs">
           <div className="flex items-center justify-between text-xs font-semibold text-slate-600">

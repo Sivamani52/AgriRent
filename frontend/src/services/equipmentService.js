@@ -55,11 +55,15 @@ export const equipmentService = {
   },
 
   /**
-   * Create new equipment listing
+   * Create new equipment listing with mandatory photo/video multipart upload
    * POST /api/equipment
    */
   async createEquipment(payload) {
-    const response = await api.post('/equipment', payload)
+    const isForm = typeof FormData !== 'undefined' && payload instanceof FormData
+    const response = await api.post('/equipment', payload, isForm ? {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 60000,
+    } : undefined)
     return response.data
   },
 
@@ -78,6 +82,16 @@ export const equipmentService = {
    */
   async updatePickupLocation(equipmentId, payload) {
     const response = await api.patch(`/equipment/${equipmentId}/pickup-location`, payload)
+    return response.data
+  },
+
+  /**
+   * Fetch location move history for equipment
+   * GET /api/equipment/:equipmentId/location-history
+   */
+  async getLocationHistory(equipmentId) {
+    if (!equipmentId) return { success: true, data: [] }
+    const response = await api.get(`/equipment/${equipmentId}/location-history`)
     return response.data
   },
 

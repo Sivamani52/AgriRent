@@ -12,10 +12,12 @@ import {
   AlertCircle,
   CheckCircle2,
   Sparkles,
+  Navigation,
 } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
 import authService from '../../services/authService'
+import locationService from '../../services/locationService'
 import Button from '../../components/common/Button'
 import Input from '../../components/common/Input'
 import Select from '../../components/common/Select'
@@ -33,8 +35,17 @@ function Register() {
     confirm_password: '',
     location_id: '',
     address: '',
+    state: '',
+    district: '',
+    mandal: '',
+    village: '',
+    pin_code: '',
+    latitude: '',
+    longitude: '',
+    location_source: 'MANUAL',
     termsAccepted: false,
   })
+  const [isDetectingGps, setIsDetectingGps] = useState(false)
 
   const [locations, setLocations] = useState([])
   const [isLoadingLocations, setIsLoadingLocations] = useState(false)
@@ -167,6 +178,14 @@ function Register() {
         role: formData.role,
         location_id: formData.location_id ? Number(formData.location_id) : undefined,
         address: formData.address,
+        state: formData.state || undefined,
+        district: formData.district || undefined,
+        mandal: formData.mandal || undefined,
+        village: formData.village || undefined,
+        pin_code: formData.pin_code || undefined,
+        latitude: formData.latitude || undefined,
+        longitude: formData.longitude || undefined,
+        location_source: formData.location_source || 'MANUAL',
       })
 
       toast.success('Registration successful! Please check your email for the 6-digit OTP.')
@@ -312,6 +331,138 @@ function Register() {
             placeholder="e.g. Near Panchayat Office, Basinikonda"
           />
         )}
+
+        {/* Optional GPS Capture + Manual Address Fields (Part 4 Reverse Geocoding + Confirmation) */}
+        <div className="p-3.5 rounded-2xl bg-[#f8fafc] border border-slate-200 space-y-3 text-left">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-bold text-[#1e293b]">
+                GPS or Manual Location Details (Recommended)
+              </p>
+              <p className="text-[11px] text-[#64748b]">
+                Detect via GPS or enter State, District, Mandal, Village and PIN code manually.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={isDetectingGps}
+              onClick={() => {
+                if (!navigator.geolocation) {
+                  toast.error('Geolocation is not supported by your browser. Enter details manually.')
+                  return
+                }
+                setIsDetectingGps(true)
+                navigator.geolocation.getCurrentPosition(
+                  async (pos) => {
+                    const lat = pos.coords.latitude.toFixed(6)
+                    const lng = pos.coords.longitude.toFixed(6)
+                    let detected = {
+                      latitude: lat,
+                      longitude: lng,
+                      location_source: 'GPS',
+                    }
+                    try {
+                      const rev = await locationService.reverseGeocode(lat, lng)
+                      const d = rev?.data || {}
+                      if (d.state) detected.state = d.state
+                      if (d.district) detected.district = d.district
+                      if (d.mandal) detected.mandal = d.mandal
+                      if (d.village) detected.village = d.village
+                      if (d.pin_code) detected.pin_code = d.pin_code
+                    } catch {
+                      // Coordinates preserved even if reverse geocoding unavailable
+                    }
+                    setFormData((prev) => ({
+                      ...prev,
+                      ...detected,
+                    }))
+                    setIsDetectingGps(false)
+                    toast.success('GPS location detected! Please confirm details below.')
+                  },
+                  () => {
+                    setIsDetectingGps(false)
+                    setFormData((prev) => ({ ...prev, location_source: 'MANUAL' }))
+                    toast.error('Could not access GPS. You can enter your location manually below.')
+                  },
+                  { enableHighAccuracy: true, timeout: 8000 }
+                )
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-white hover:bg-[#f0fdf4] border border-slate-300 hover:border-[#166534] text-xs font-bold text-[#166534] min-h-[38px] cursor-pointer"
+            >
+              <Navigation className="w-3.5 h-3.5" />
+              <span>{isDetectingGps ? 'Detecting...' : 'Use My Current Location'}</span>
+            </button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+            <input
+              type="text"
+              name="state"
+              value={formData.state}
+              onChange={handleChange}
+              placeholder="State (e.g. Andhra Pradesh)"
+              className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+            <input
+              type="text"
+              name="district"
+              value={formData.district}
+              onChange={handleChange}
+              placeholder="District (e.g. Tirupati)"
+              className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+            <input
+              type="text"
+              name="mandal"
+              value={formData.mandal}
+              onChange={handleChange}
+              placeholder="Mandal"
+              className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+            <input
+              type="text"
+              name="village"
+              value={formData.village}
+              onChange={handleChange}
+              placeholder="Village / Town"
+              className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+            <input
+              type="text"
+              name="pin_code"
+              maxLength={6}
+              value={formData.pin_code}
+              onChange={handleChange}
+              placeholder="6-digit PIN Code"
+              className="w-full px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+            />
+            <div className="text-[11px] flex items-center justify-center rounded-xl bg-white border border-slate-200 px-2 font-bold text-[#166534]">
+              Mode: {formData.location_source}
+            </div>
+          </div>
+
+          {formData.latitude && formData.longitude && (
+            <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl bg-emerald-50 border border-emerald-200 text-[11px] font-semibold text-emerald-900">
+              <span>
+                GPS Saved: {formData.latitude}, {formData.longitude}
+              </span>
+              <button
+                type="button"
+                onClick={() =>
+                  setFormData((prev) => ({
+                    ...prev,
+                    latitude: '',
+                    longitude: '',
+                    location_source: 'MANUAL',
+                  }))
+                }
+                className="text-red-700 hover:underline font-bold cursor-pointer"
+              >
+                Clear GPS
+              </button>
+            </div>
+          )}
+        </div>
 
         {/* Password */}
         <div className="text-left w-full">

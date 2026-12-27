@@ -9,7 +9,23 @@ export const authService = {
    * Register a new user (FARMER or OWNER)
    * POST /api/auth/register
    */
-  async register({ full_name, phone, email, password, role, location_id, address }) {
+  async register({
+    full_name,
+    phone,
+    email,
+    password,
+    role,
+    location_id,
+    address,
+    latitude,
+    longitude,
+    state,
+    district,
+    mandal,
+    village,
+    pin_code,
+    location_source,
+  }) {
     const payload = {
       full_name: full_name?.trim(),
       phone: phone?.trim(),
@@ -24,6 +40,17 @@ export const authService = {
     if (address && address.trim()) {
       payload.address = address.trim()
     }
+    if (latitude !== undefined && latitude !== null && latitude !== '' &&
+        longitude !== undefined && longitude !== null && longitude !== '') {
+      payload.latitude = Number(latitude)
+      payload.longitude = Number(longitude)
+    }
+    if (state && state.trim()) payload.state = state.trim()
+    if (district && district.trim()) payload.district = district.trim()
+    if (mandal && mandal.trim()) payload.mandal = mandal.trim()
+    if (village && village.trim()) payload.village = village.trim()
+    if (pin_code && String(pin_code).trim()) payload.pin_code = String(pin_code).trim()
+    if (location_source) payload.location_source = location_source
 
     const response = await api.post('/auth/register', payload)
     return response.data

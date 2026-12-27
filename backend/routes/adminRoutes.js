@@ -10,7 +10,9 @@ import {
     getUserAccountAuditHistory,
     updateDisputeInvestigation,
     uploadDisputeEvidence,
-    escalateDisputeToSuperAdmin
+    escalateDisputeToSuperAdmin,
+    submitProblemReport,
+    getMyProblemReports
 } from "../controllers/adminController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
 
@@ -21,6 +23,21 @@ const router = express.Router();
 // =========================================================================
 
 // Shared regional listing (Area Admin gets location-scoped, Super Admin gets platform-wide)
+router.post(
+    "/disputes/report-problem",
+    authenticateUser,
+    authorizeRoles("FARMER", "OWNER"),
+    uploadDocument.array("evidence", 5),
+    submitProblemReport
+);
+
+router.get(
+    "/disputes/my",
+    authenticateUser,
+    authorizeRoles("FARMER", "OWNER"),
+    getMyProblemReports
+);
+
 router.get(
     "/admin/refund-disputes",
     authenticateUser,
