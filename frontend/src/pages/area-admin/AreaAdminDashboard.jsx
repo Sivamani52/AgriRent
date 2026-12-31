@@ -25,6 +25,7 @@ import SpeakButton from '../../components/common/SpeakButton'
 import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
+import UserAvatar from '../../components/common/UserAvatar'
 
 export default function AreaAdminDashboard() {
   const { user } = useAuth()
@@ -137,6 +138,18 @@ export default function AreaAdminDashboard() {
       totalOwners: ownerIds.size,
       pendingEquipmentCount: pendingEquipment.length,
       totalBookings: bookingTotals.total ?? bookings.length,
+      assistedBookingsCount: bookings.filter(
+        (b) => b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id)
+      ).length,
+      assistedPendingCount: bookings.filter(
+        (b) => (b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id)) && b.status === 'PENDING'
+      ).length,
+      assistedAcceptedCount: bookings.filter(
+        (b) => (b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id)) && b.status === 'ACCEPTED'
+      ).length,
+      assistedRejectedCount: bookings.filter(
+        (b) => (b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id)) && b.status === 'REJECTED'
+      ).length,
       pendingRequests,
       activeRentals,
       completedRentals,
@@ -183,19 +196,22 @@ export default function AreaAdminDashboard() {
         <div className="absolute -right-12 -top-12 w-64 h-64 bg-emerald-400/10 rounded-full blur-2xl pointer-events-none" />
 
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-6">
-          <div className="space-y-2.5 max-w-2xl">
-            <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-emerald-200 text-xs font-semibold">
-              <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
-              <span>{jurisdictionTitle}</span>
+          <div className="flex items-start gap-4 max-w-2xl">
+            <UserAvatar user={user} size="lg" className="border-2 border-white/30 shadow-md hidden sm:flex" />
+            <div className="space-y-2.5">
+              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 backdrop-blur-md text-emerald-200 text-xs font-semibold">
+                <MapPin className="w-3.5 h-3.5 text-emerald-300 shrink-0" />
+                <span>{jurisdictionTitle}</span>
+              </div>
+
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
+                Welcome, {user?.full_name || user?.fullName || 'Area Administrator'}
+              </h1>
+
+              <p className="text-xs sm:text-sm text-emerald-100 leading-relaxed">
+                Regional administration desk for <strong>{jurisdictionTitle}</strong>. Verify local equipment, assist farmers with reservations, monitor field rentals, and investigate condition disputes.
+              </p>
             </div>
-
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight text-white">
-              Welcome, {user?.full_name || user?.fullName || 'Area Administrator'}
-            </h1>
-
-            <p className="text-xs sm:text-sm text-emerald-100 leading-relaxed">
-              Regional administration desk for <strong>{jurisdictionTitle}</strong>. Verify local equipment, assist farmers with reservations, monitor field rentals, and investigate condition disputes.
-            </p>
           </div>
 
           <div className="flex flex-wrap sm:flex-nowrap gap-2.5 shrink-0">
@@ -251,7 +267,7 @@ export default function AreaAdminDashboard() {
             ? [
                 {
                   id: 'aa-prob-open',
-                  priority: 'ACTION',
+                  priority: 'HIGH',
                   title: `Reported Problems Waiting Review (${metrics.openDisputes})`,
                   message: 'Review booking evidence and notes or escalate unresolved issues.',
                   to: '/area-admin/complaints',
@@ -452,6 +468,66 @@ export default function AreaAdminDashboard() {
             <span className="px-2.5 py-0.5 rounded-full bg-[#166534] text-white text-xs font-black">
               {metrics.openAssistTotal}
             </span>
+          </Link>
+        </div>
+      </div>
+
+      {/* 3B. Assisted Booking & Public Profile Management Section */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+        <div className="lg:col-span-8 bg-white rounded-3xl border-2 border-emerald-200 p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-[#f0fdf4] text-[#166534] border border-green-200 text-[11px] font-extrabold uppercase">
+                Farmer Facilitation Desk
+              </span>
+              <h2 className="text-lg font-black text-slate-900 mt-1">Assisted Booking</h2>
+              <p className="text-xs sm:text-sm text-slate-600">
+                Help farmers book agricultural machinery in 4 simple steps. Bookings belong to the farmer and still require owner acceptance.
+              </p>
+            </div>
+            <Link
+              to="/area-admin/assisted-bookings"
+              className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-[#166534] hover:bg-[#14532d] text-white text-sm font-black shadow-xs shrink-0"
+            >
+              <span>+ Create Assisted Booking</span>
+            </Link>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-center">
+            <Link to="/area-admin/bookings" className="p-3 rounded-2xl bg-slate-50 border border-slate-200 hover:border-[#166534]">
+              <span className="block text-[11px] text-slate-600 font-semibold">Assisted Total</span>
+              <span className="text-xl font-black text-slate-900">{metrics.assistedBookingsCount}</span>
+            </Link>
+            <Link to="/area-admin/bookings?status=PENDING" className="p-3 rounded-2xl bg-amber-50 border border-amber-200">
+              <span className="block text-[11px] text-amber-800 font-semibold">Pending Owner</span>
+              <span className="text-xl font-black text-amber-900">{metrics.assistedPendingCount}</span>
+            </Link>
+            <Link to="/area-admin/bookings?status=ACCEPTED" className="p-3 rounded-2xl bg-blue-50 border border-blue-200">
+              <span className="block text-[11px] text-blue-800 font-semibold">Accepted / Pay Due</span>
+              <span className="text-xl font-black text-blue-900">{metrics.assistedAcceptedCount}</span>
+            </Link>
+            <Link to="/area-admin/bookings?status=REJECTED" className="p-3 rounded-2xl bg-red-50 border border-red-200">
+              <span className="block text-[11px] text-red-800 font-semibold">Rejected</span>
+              <span className="text-xl font-black text-red-900">{metrics.assistedRejectedCount}</span>
+            </Link>
+          </div>
+        </div>
+
+        <div className="lg:col-span-4 bg-gradient-to-br from-[#f0fdf4] to-white rounded-3xl border border-green-300 p-5 sm:p-6 shadow-xs flex flex-col justify-between gap-4">
+          <div className="space-y-2">
+            <span className="inline-block px-2.5 py-0.5 rounded-full bg-white text-[#166534] border border-green-200 text-[11px] font-extrabold">
+              Visible to Assigned Farmers &amp; Owners
+            </span>
+            <h2 className="text-lg font-black text-slate-900">My Public Profile</h2>
+            <p className="text-xs text-slate-600 leading-relaxed">
+              Manage your optional Cloudinary photo, official phone/email, working hours, and separate office address + GPS coordinates.
+            </p>
+          </div>
+          <Link
+            to="/area-admin/public-profile"
+            className="inline-flex items-center justify-center gap-2 px-4 py-3 rounded-2xl bg-white hover:bg-green-50 text-[#166534] border-2 border-[#166534] text-sm font-black transition-colors"
+          >
+            <span>Manage Public Profile</span>
           </Link>
         </div>
       </div>

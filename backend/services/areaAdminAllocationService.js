@@ -198,9 +198,10 @@ async function getEligibleActiveAreaAdmins({ excludeAreaAdminIds = [] } = {}, co
         `SELECT aa.id AS area_admin_id,
                 aa.user_id,
                 aa.location_id,
-                u.full_name,
-                u.phone,
-                u.email,
+                COALESCE(aa.public_name, u.full_name) AS full_name,
+                COALESCE(aa.official_phone, u.phone) AS phone,
+                COALESCE(aa.official_email, u.email) AS email,
+                u.profile_image_url,
                 u.status AS account_status,
                 l.state,
                 l.district,
@@ -208,8 +209,8 @@ async function getEligibleActiveAreaAdmins({ excludeAreaAdminIds = [] } = {}, co
                 l.panchayat,
                 l.village,
                 l.pin_code,
-                l.latitude,
-                l.longitude,
+                COALESCE(aa.office_latitude, l.latitude) AS latitude,
+                COALESCE(aa.office_longitude, l.longitude) AS longitude,
                 (
                     SELECT COUNT(*)
                     FROM area_admin_assignments aaa
@@ -690,21 +691,46 @@ export async function getAssignedAreaAdminDetailsForUser(userId, role) {
                     aaa.notes,
                     aaa.assigned_at,
                     aa.location_id AS admin_location_id,
+                    aa.public_name,
+                    aa.official_email,
+                    aa.official_phone,
+                    aa.office_name,
+                    aa.office_address,
+                    aa.office_village,
+                    aa.office_mandal,
+                    aa.office_district,
+                    aa.office_state,
+                    aa.office_pin_code,
+                    aa.office_latitude,
+                    aa.office_longitude,
+                    aa.office_working_hours,
                     u.id AS admin_user_id,
                     u.full_name AS admin_name,
                     u.phone AS admin_phone,
                     u.email AS admin_email,
+                    u.profile_image_url AS admin_profile_image_url,
                     u.status AS admin_account_status,
                     l.state,
                     l.district,
                     l.mandal,
                     l.panchayat,
                     l.village,
-                    l.pin_code
+                    l.pin_code,
+                    l.latitude AS hub_latitude,
+                    l.longitude AS hub_longitude,
+                    COALESCE(uf.latitude, u_caller.geo_latitude, ul.latitude) AS caller_latitude,
+                    COALESCE(uf.longitude, u_caller.geo_longitude, ul.longitude) AS caller_longitude
              FROM area_admin_assignments aaa
              LEFT JOIN area_admins aa ON aa.id = aaa.area_admin_id
              LEFT JOIN users u ON u.id = aa.user_id
              LEFT JOIN locations l ON l.id = aa.location_id
+             JOIN users u_caller ON u_caller.id = aaa.user_id
+             LEFT JOIN (
+                 SELECT user_id, location_id, latitude, longitude FROM farmers
+                 UNION ALL
+                 SELECT user_id, location_id, latitude, longitude FROM owners
+             ) uf ON uf.user_id = aaa.user_id
+             LEFT JOIN locations ul ON ul.id = uf.location_id
              WHERE aaa.user_id = ?
              LIMIT 1`,
             [userId]
@@ -728,27 +754,72 @@ export async function getAssignedAreaAdminDetailsForUser(userId, role) {
         return {
             status: "AWAITING_ASSIGNMENT",
             assignmentMethod: row?.assignment_method || "UNASSIGNED",
-            notes: row?.notes || "Awaiting Area Admin Assignment",
+            notes: row?.notes || "Your local Area Admin has not been assigned yet.",
             assignedDistanceKm: null,
             areaAdmin: null
         };
     }
 
+    const effectiveOfficeLat =
+        row.office_latitude !== null && row.office_latitude !== undefined
+            ? Number(row.office_latitude)
+            : row.hub_latitude !== null && row.hub_latitude !== undefined
+                ? Number(row.hub_latitude)
+                : null;
+    const effectiveOfficeLon =
+        row.office_longitude !== null && row.office_longitude !== undefined
+            ? Number(row.office_longitude)
+            : row.hub_longitude !== null && row.hub_longitude !== undefined
+                ? Number(row.hub_longitude)
+                : null;
+
+    const liveOfficeDistanceKm =
+        isValidCoordinatePair(row.caller_latitude, row.caller_longitude) &&
+        isValidCoordinatePair(effectiveOfficeLat, effectiveOfficeLon)
+            ? calculateHaversineDistanceKm(
+                row.caller_latitude,
+                row.caller_longitude,
+                effectiveOfficeLat,
+                effectiveOfficeLon
+            )
+            : row.assigned_distance_km !== null
+                ? Number(row.assigned_distance_km)
+                : null;
+
+    const displayName = row.public_name || row.admin_name;
+    const displayPhone = row.official_phone || row.admin_phone;
+    const displayEmail = row.official_email || row.admin_email;
+    const officeVillage = row.office_village || row.village || null;
+    const officeMandal = row.office_mandal || row.mandal || null;
+    const officeDistrict = row.office_district || row.district || null;
+    const officeState = row.office_state || row.state || null;
+    const officePinCode = row.office_pin_code || row.pin_code || null;
+    const officeAddress =
+        row.office_address ||
+        [officeVillage, officeMandal, officeDistrict, officeState].filter(Boolean).join(", ") ||
+        null;
+
+    // Strictly expose ONLY public office & contact information (never personal home address/geo)
     return {
         status: row.assignment_status,
         assignmentMethod: row.assignment_method,
-        assignedDistanceKm: row.assigned_distance_km !== null ? Number(row.assigned_distance_km) : null,
+        assignedDistanceKm: liveOfficeDistanceKm,
         distanceLabel:
-            row.assigned_distance_km !== null
-                ? `Approx. ${Number(row.assigned_distance_km)} km geographical distance`
+            liveOfficeDistanceKm !== null
+                ? `Approx. ${liveOfficeDistanceKm} km geographical distance`
                 : "Matched by verified area jurisdiction",
         assignedAt: row.assigned_at,
         areaAdmin: {
             areaAdminId: row.area_admin_id,
             userId: row.admin_user_id,
-            fullName: row.admin_name,
-            phone: row.admin_phone,
-            email: row.admin_email,
+            designation: "Area Admin",
+            fullName: displayName,
+            publicName: displayName,
+            phone: displayPhone,
+            officialPhone: displayPhone,
+            email: displayEmail,
+            officialEmail: displayEmail,
+            profileImageUrl: row.admin_profile_image_url || null,
             accountStatus: row.admin_account_status,
             isAvailable: row.admin_account_status === "ACTIVE",
             assignedArea: [row.village, row.mandal, row.district].filter(Boolean).join(", "),
@@ -756,7 +827,19 @@ export async function getAssignedAreaAdminDetailsForUser(userId, role) {
             mandal: row.mandal,
             district: row.district,
             state: row.state,
-            pinCode: row.pin_code
+            pinCode: row.pin_code,
+            officeName:
+                row.office_name ||
+                `${row.mandal || row.district || "Regional"} AgriRent Facilitation Office`,
+            officeAddress,
+            officeVillage,
+            officeMandal,
+            officeDistrict,
+            officeState,
+            officePinCode,
+            officeLatitude: effectiveOfficeLat,
+            officeLongitude: effectiveOfficeLon,
+            workingHours: row.office_working_hours || "Mon–Sat, 9:00 AM – 6:00 PM"
         }
     };
 }

@@ -28,6 +28,7 @@ import useAuth from '../hooks/useAuth'
 import useLanguage from '../hooks/useLanguage'
 import LanguageToggle from '../components/common/LanguageToggle'
 import NotificationBell from '../components/notifications/NotificationBell'
+import UserAvatar from '../components/common/UserAvatar'
 
 export default function SuperAdminLayout() {
   const { user, logout } = useAuth()
@@ -62,6 +63,11 @@ export default function SuperAdminLayout() {
       to: '/super-admin/area-admins',
       label: t('nav.sa.areaAdmins'),
       icon: UserCog,
+    },
+    {
+      to: '/super-admin/area-admin-applications',
+      label: 'Area Admin Applications',
+      icon: ShieldCheck,
     },
     {
       to: '/super-admin/allocations',
@@ -189,9 +195,7 @@ export default function SuperAdminLayout() {
         {/* User Card & Sign Out */}
         <div className="p-4 border-t border-[#e2e8f0] bg-slate-50/70 space-y-2">
           <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-[#e2e8f0]">
-            <div className="w-9 h-9 rounded-xl bg-[#166534] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
-              {(user?.full_name || user?.fullName)?.charAt(0) || 'S'}
-            </div>
+            <UserAvatar user={user} size="sm" className="shadow-2xs" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-[#1e293b] truncate">
                 {user?.full_name || user?.fullName || 'Super Administrator'}
@@ -306,9 +310,7 @@ export default function SuperAdminLayout() {
             {/* Mobile Footer */}
             <div className="p-4 border-t border-[#e2e8f0] bg-slate-50 space-y-2">
               <div className="flex items-center gap-3 p-2 bg-white rounded-xl border border-[#e2e8f0]">
-                <div className="w-8 h-8 rounded-lg bg-[#166534] text-white flex items-center justify-center font-bold text-xs shrink-0">
-                  {(user?.full_name || user?.fullName)?.charAt(0) || 'S'}
-                </div>
+                <UserAvatar user={user} size="sm" />
                 <div className="min-w-0 flex-1">
                   <p className="text-xs font-bold text-[#1e293b] truncate">
                     {user?.full_name || user?.fullName || 'Super Admin'}
@@ -371,9 +373,7 @@ export default function SuperAdminLayout() {
               to="/profile"
               className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] bg-white hover:bg-slate-50 text-xs font-semibold text-[#1e293b] transition-colors"
             >
-              <div className="w-6 h-6 rounded-lg bg-[#166534] text-white flex items-center justify-center text-[10px] font-bold">
-                {(user?.full_name || user?.fullName)?.charAt(0) || 'S'}
-              </div>
+              <UserAvatar user={user} size="xs" />
               <span className="hidden sm:inline max-w-[120px] truncate">
                 {user?.full_name || user?.fullName || 'Super Admin'}
               </span>

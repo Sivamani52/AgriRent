@@ -19,7 +19,7 @@ function PublicOnlyRoute() {
   }
 
   if (isAuthenticated && user?.role) {
-    const dashboardPath = getRoleDashboardPath(user.role)
+    const dashboardPath = getRoleDashboardPath(user.role, user.status)
     return <Navigate to={dashboardPath} replace />
   }
 

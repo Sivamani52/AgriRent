@@ -1710,8 +1710,8 @@ export const submitProblemReport = async (req, res) => {
 
         const [bookingRows] = await connection.query(
             `SELECT b.id, b.status,
-                    f.user_id AS farmer_user_id, fu.full_name AS farmer_name,
-                    o.user_id AS owner_user_id, ou.full_name AS owner_name,
+                    f.user_id AS farmer_user_id, fu.full_name AS farmer_name, fu.email AS farmer_email,
+                    o.user_id AS owner_user_id, ou.full_name AS owner_name, ou.email AS owner_email,
                     e.name AS equipment_name, e.location_id
              FROM bookings b
              JOIN farmers f ON f.id = b.farmer_id
@@ -1891,6 +1891,34 @@ export const submitProblemReport = async (req, res) => {
         }
 
         await Promise.allSettled(notifs);
+
+        // Dispatch Brevo emails to local Area Admin and counterparty safely (non-blocking)
+        if (assignedAdminId) {
+            pool.query(
+                `SELECT u.email, u.full_name FROM area_admins aa JOIN users u ON u.id = aa.user_id WHERE aa.id = ? LIMIT 1`,
+                [assignedAdminId]
+            ).then(([aaEmailRows]) => {
+                if (aaEmailRows[0]?.email) {
+                    sendAreaAdminDisputeEmail({
+                        adminEmail: aaEmailRows[0].email,
+                        adminName: aaEmailRows[0].full_name,
+                        bookingId,
+                        disputeId,
+                        disputeReason: trimmedDesc
+                    }).catch((err) => console.error("Problem report AA email error:", err));
+                }
+            }).catch(() => {});
+        }
+        const otherPartyEmail = isFarmerParty ? booking.owner_email : booking.farmer_email;
+        const otherPartyName = isFarmerParty ? booking.owner_name : booking.farmer_name;
+        if (otherPartyEmail) {
+            sendRefundDisputeEmail({
+                recipientEmail: otherPartyEmail,
+                recipientName: otherPartyName,
+                bookingId,
+                disputeReason: trimmedDesc
+            }).catch((err) => console.error("Problem report party email error:", err));
+        }
 
         return res.status(201).json({
             success: true,

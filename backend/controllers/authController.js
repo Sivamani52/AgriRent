@@ -12,9 +12,11 @@ import { isValidEmail } from "../services/emailService.js";
 import { extractClientIp, monitorFailedLogin } from "../services/securityAuditService.js";
 import {
     allocateNearestAreaAdminForUser,
-    isValidCoordinatePair,
-    resolveUserCoordinatesAndLocation
+    isValidCoordinatePair
 } from "../services/areaAdminAllocationService.js";
+import cloudinary from "../config/cloudinary.js";
+import { notifySuperAdmins } from "../services/inAppNotificationService.js";
+import { resolveOrCreateMandatoryLocation } from "../utils/userLocationHelper.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
 const PHONE_REGEX = /^[6-9]\d{9}$/;
@@ -32,6 +34,18 @@ const signAuthToken = (user) => {
         { id: user.id, role: user.role, issuedAtMs: Date.now() },
         secret,
         { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
+    );
+};
+
+const signApplicantStatusToken = (user) => {
+    const secret = process.env.JWT_SECRET;
+    if (!secret) {
+        throw new Error("JWT_SECRET is not configured");
+    }
+    return jwt.sign(
+        { id: user.id, role: user.role, scope: "APPLICANT_STATUS", issuedAtMs: Date.now() },
+        secret,
+        { expiresIn: "24h" }
     );
 };
 
@@ -108,63 +122,7 @@ export const register = async (req, res) => {
             });
         }
 
-        const hasCoordsInput =
-            latitude !== undefined && latitude !== null && latitude !== "" &&
-            longitude !== undefined && longitude !== null && longitude !== "";
-
-        if ((latitude !== undefined && latitude !== null && latitude !== "") !== (longitude !== undefined && longitude !== null && longitude !== "")) {
-            return res.status(400).json({
-                success: false,
-                message: "Both latitude and longitude must be provided together"
-            });
-        }
-        if (hasCoordsInput && !isValidCoordinatePair(latitude, longitude)) {
-            return res.status(400).json({
-                success: false,
-                message: "Invalid GPS coordinates (latitude/longitude out of range)"
-            });
-        }
-
-        let validatedLocationId = null;
-        if (location_id !== undefined && location_id !== null && location_id !== "") {
-            validatedLocationId = parsePositiveInt(location_id);
-            if (!validatedLocationId) {
-                return res.status(400).json({
-                    success: false,
-                    message: "Invalid location_id"
-                });
-            }
-        }
-
-        if (validatedLocationId) {
-            const [locRows] = await connection.query(
-                "SELECT id FROM locations WHERE id = ?",
-                [validatedLocationId]
-            );
-            if (locRows.length === 0) {
-                return res.status(404).json({
-                    success: false,
-                    message: "Selected location not found"
-                });
-            }
-        } else if (district || mandal || village || pin_code) {
-            const resolved = await resolveUserCoordinatesAndLocation(
-                { district, mandal, village, pinCode: pin_code },
-                connection
-            );
-            if (resolved.location?.id) {
-                validatedLocationId = resolved.location.id;
-            }
-        }
-
-        if (upperRole === "OWNER" && !validatedLocationId) {
-            return res.status(400).json({
-                success: false,
-                message: "A valid location_id is required for OWNER registration"
-            });
-        }
-
-        // 2. Check duplicate phone or email
+        // 2. Check duplicate phone or email before creating any location records
         const [existingUsers] = await connection.query(
             "SELECT id, phone, email FROM users WHERE phone = ? OR email = ?",
             [trimmedPhone, trimmedEmail]
@@ -180,23 +138,36 @@ export const register = async (req, res) => {
 
         await connection.beginTransaction();
 
-        // 3. Hash password
-        const passwordHash = await bcrypt.hash(password, 10);
+        // 2B. Mandatory location resolution & validation for EVERY registered user (FARMER & OWNER)
+        const locResolved = await resolveOrCreateMandatoryLocation(
+            {
+                location_id,
+                state,
+                district,
+                mandal,
+                village,
+                pin_code,
+                latitude,
+                longitude,
+                location_source
+            },
+            connection
+        );
 
-        const cleanPin = pin_code !== undefined && pin_code !== null && String(pin_code).trim() !== ""
-            ? String(pin_code).trim()
-            : null;
-        if (cleanPin && !/^\d{6}$/.test(cleanPin)) {
-            return res.status(400).json({
+        if (locResolved.errorStatus) {
+            await connection.rollback();
+            return res.status(locResolved.errorStatus).json({
                 success: false,
-                message: "PIN code must be a valid 6-digit number"
+                message: locResolved.errorMessage
             });
         }
 
-        const geoSource =
-            String(location_source || (hasCoordsInput ? "GPS" : "MANUAL")).toUpperCase() === "GPS" && hasCoordsInput
-                ? "GPS"
-                : "MANUAL";
+        const validatedLocationId = locResolved.locationId;
+        const normalizedLat = locResolved.latitude;
+        const normalizedLon = locResolved.longitude;
+
+        // 3. Hash password
+        const passwordHash = await bcrypt.hash(password, 10);
 
         // 4. Insert into users table
         const [userResult] = await connection.query(
@@ -212,20 +183,17 @@ export const register = async (req, res) => {
                 trimmedEmail,
                 passwordHash,
                 upperRole,
-                state ? String(state).trim().slice(0, 100) : null,
-                district ? String(district).trim().slice(0, 100) : null,
-                mandal ? String(mandal).trim().slice(0, 100) : null,
-                village ? String(village).trim().slice(0, 100) : null,
-                cleanPin,
-                hasCoordsInput ? Number(Number(latitude).toFixed(7)) : null,
-                hasCoordsInput ? Number(Number(longitude).toFixed(7)) : null,
-                geoSource
+                locResolved.geoState,
+                locResolved.geoDistrict,
+                locResolved.geoMandal,
+                locResolved.geoVillage,
+                locResolved.geoPinCode,
+                normalizedLat,
+                normalizedLon,
+                locResolved.geoSource
             ]
         );
         const userId = userResult.insertId;
-
-        const normalizedLat = hasCoordsInput ? Number(Number(latitude).toFixed(7)) : null;
-        const normalizedLon = hasCoordsInput ? Number(Number(longitude).toFixed(7)) : null;
 
         // 5. Insert role-specific profile
         if (upperRole === "FARMER") {
@@ -268,10 +236,10 @@ export const register = async (req, res) => {
             locationId: validatedLocationId,
             latitude: normalizedLat,
             longitude: normalizedLon,
-            district,
-            mandal,
-            village,
-            pinCode: pin_code,
+            district: locResolved.geoDistrict,
+            mandal: locResolved.geoMandal,
+            village: locResolved.geoVillage,
+            pinCode: locResolved.geoPinCode,
             reason: "Automatic nearest Area Admin allocation on registration"
         });
 
@@ -642,6 +610,59 @@ export const login = async (req, res) => {
             });
         }
 
+        // Handle Area Admin applicants (PENDING_APPROVAL or REJECTED) safely with status-only scoped token
+        if (user.role === "AREA_ADMIN" && (user.status === "PENDING_APPROVAL" || user.status === "REJECTED")) {
+            const isMatchApplicant = await bcrypt.compare(password, user.password_hash);
+            if (!isMatchApplicant) {
+                await monitorFailedLogin({
+                    userId: user.id,
+                    identifier: loginId,
+                    ipAddress: extractClientIp(req)
+                });
+                return res.status(401).json({
+                    success: false,
+                    message: "Invalid phone number or password"
+                });
+            }
+
+            const [appRows] = await pool.query(
+                `SELECT id, proposed_state, proposed_district, proposed_mandal, proposed_village,
+                        proposed_pin_code, proposed_office_address, application_reason, status,
+                        rejection_reason, can_reapply, submitted_at, reviewed_at
+                 FROM area_admin_applications
+                 WHERE user_id = ?
+                 ORDER BY submitted_at DESC, id DESC
+                 LIMIT 1`,
+                [user.id]
+            );
+            const app = appRows[0] || null;
+            const statusToken = signApplicantStatusToken(user);
+
+            return res.status(200).json({
+                success: true,
+                message: user.status === "PENDING_APPROVAL"
+                    ? "Your Area Admin application is awaiting Super Admin verification."
+                    : "Your Area Admin application was rejected.",
+                data: {
+                    token: statusToken,
+                    applicationStatusOnly: true,
+                    user: {
+                        id: user.id,
+                        fullName: user.full_name,
+                        phone: user.phone,
+                        email: user.email,
+                        role: user.role,
+                        status: user.status,
+                        profile_image_url: user.profile_image_url || null,
+                        applicationStatus: app?.status || user.status,
+                        rejectionReason: app?.rejection_reason || null,
+                        canReapply: app ? Boolean(app.can_reapply) : false
+                    },
+                    application: app
+                }
+            });
+        }
+
         if (user.status !== "ACTIVE") {
             return res.status(403).json({
                 success: false,
@@ -691,6 +712,15 @@ export const login = async (req, res) => {
                     email: user.email,
                     role: user.role,
                     status: user.status,
+                    profile_image_url: user.profile_image_url || null,
+                    geo_state: user.geo_state || null,
+                    geo_district: user.geo_district || null,
+                    geo_mandal: user.geo_mandal || null,
+                    geo_village: user.geo_village || null,
+                    geo_pin_code: user.geo_pin_code || null,
+                    geo_latitude: user.geo_latitude || null,
+                    geo_longitude: user.geo_longitude || null,
+                    geo_location_source: user.geo_location_source || "MANUAL",
                     ...profileDetails
                 }
             }
@@ -783,6 +813,13 @@ export const getCurrentUser = async (req, res) => {
 export const updateProfile = async (req, res) => {
     const connection = await pool.getConnection();
     try {
+        if (req.body?.role !== undefined && String(req.body.role).trim().toUpperCase() !== req.user.role) {
+            connection.release();
+            return res.status(403).json({
+                success: false,
+                message: "Account role cannot be modified through profile settings"
+            });
+        }
         const {
             full_name,
             address,
@@ -1100,7 +1137,7 @@ export const updateProfile = async (req, res) => {
         }
 
         const [rows] = await connection.query(
-            `SELECT id, full_name, phone, email, role, status,
+            `SELECT id, full_name, phone, email, role, status, profile_image_url,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                     geo_latitude, geo_longitude, geo_location_source
              FROM users WHERE id = ?`,
@@ -1586,14 +1623,528 @@ export const resetPassword = async (req, res) => {
     }
 };
 
+/**
+ * Upload or replace optional profile picture for SUPER_ADMIN or AREA_ADMIN
+ * Stored via Cloudinary in folder: agrirent/profiles
+ * Route: POST /api/auth/profile/avatar
+ */
+export const uploadAdminProfilePicture = async (req, res) => {
+    if (!["SUPER_ADMIN", "AREA_ADMIN"].includes(req.user?.role)) {
+        return res.status(403).json({
+            success: false,
+            message: "Profile photo upload on this endpoint is restricted to Administrator accounts"
+        });
+    }
+
+    if (!req.file || !req.file.buffer) {
+        return res.status(400).json({
+            success: false,
+            message: "Please select an image file (JPG, JPEG, PNG, or WEBP, max 5MB)"
+        });
+    }
+
+    let uploadedAsset = null;
+    try {
+        uploadedAsset = await new Promise((resolve, reject) => {
+            const stream = cloudinary.uploader.upload_stream(
+                {
+                    folder: "agrirent/profiles",
+                    resource_type: "image"
+                },
+                (err, result) => {
+                    if (err) return reject(err);
+                    resolve(result);
+                }
+            );
+            stream.end(req.file.buffer);
+        });
+
+        const [existingRows] = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id = ? LIMIT 1",
+            [req.user.id]
+        );
+        const previousPublicId = existingRows[0]?.profile_image_public_id || null;
+
+        await pool.query(
+            "UPDATE users SET profile_image_url = ?, profile_image_public_id = ? WHERE id = ?",
+            [uploadedAsset.secure_url, uploadedAsset.public_id, req.user.id]
+        );
+
+        if (previousPublicId && previousPublicId !== uploadedAsset.public_id) {
+            cloudinary.uploader
+                .destroy(previousPublicId, { resource_type: "image" })
+                .catch((err) => console.warn("Old avatar cleanup warning:", err?.message || err));
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile picture updated successfully",
+            data: {
+                profile_image_url: uploadedAsset.secure_url
+            }
+        });
+    } catch (error) {
+        if (uploadedAsset?.public_id) {
+            cloudinary.uploader
+                .destroy(uploadedAsset.public_id, { resource_type: "image" })
+                .catch(() => {});
+        }
+        console.error("Admin profile picture upload error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to upload profile picture"
+        });
+    }
+};
+
+/**
+ * Remove optional profile picture for SUPER_ADMIN or AREA_ADMIN (reverts to default avatar)
+ * Route: DELETE /api/auth/profile/avatar
+ */
+export const removeAdminProfilePicture = async (req, res) => {
+    if (!["SUPER_ADMIN", "AREA_ADMIN"].includes(req.user?.role)) {
+        return res.status(403).json({
+            success: false,
+            message: "Profile photo removal on this endpoint is restricted to Administrator accounts"
+        });
+    }
+
+    try {
+        const [rows] = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id = ? LIMIT 1",
+            [req.user.id]
+        );
+        const publicId = rows[0]?.profile_image_public_id || null;
+
+        await pool.query(
+            "UPDATE users SET profile_image_url = NULL, profile_image_public_id = NULL WHERE id = ?",
+            [req.user.id]
+        );
+
+        if (publicId) {
+            cloudinary.uploader
+                .destroy(publicId, { resource_type: "image" })
+                .catch((err) => console.warn("Avatar Cloudinary destroy warning:", err?.message || err));
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Profile picture removed. Reverted to default avatar.",
+            data: {
+                profile_image_url: null
+            }
+        });
+    } catch (error) {
+        console.error("Admin profile picture remove error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to remove profile picture"
+        });
+    }
+};
+
+/**
+ * Self-Registration / Application for Area Admin (requires Super Admin approval)
+ * Route: POST /api/auth/area-admin/apply
+ * Public (supports JSON or multipart FormData with optional 'profile_image')
+ */
+export const applyAreaAdmin = async (req, res) => {
+    const connection = await pool.getConnection();
+    let uploadedAvatar = null;
+    try {
+        const {
+            full_name,
+            email,
+            phone,
+            password,
+            role,
+            location_id,
+            state,
+            district,
+            mandal,
+            village,
+            pin_code,
+            latitude,
+            longitude,
+            location_source,
+            proposed_office_address,
+            application_reason
+        } = req.body;
+
+        if (role && String(role).trim().toUpperCase() === "SUPER_ADMIN") {
+            connection.release();
+            return res.status(403).json({
+                success: false,
+                message: "SUPER_ADMIN cannot be requested via public registration"
+            });
+        }
+
+        if (role && String(role).trim().toUpperCase() !== "AREA_ADMIN") {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Use standard registration for FARMER or OWNER roles"
+            });
+        }
+
+        if (
+            !full_name ||
+            !email ||
+            !phone ||
+            !password ||
+            !state ||
+            !district ||
+            !mandal ||
+            !village ||
+            !pin_code ||
+            !proposed_office_address ||
+            !application_reason
+        ) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message:
+                    "Full name, email, mobile number, password, State, District, Mandal, Village, PIN code, proposed office address, and application reason are all required"
+            });
+        }
+
+        const trimmedName = String(full_name).trim();
+        const trimmedEmail = String(email).trim().toLowerCase();
+        const trimmedPhone = String(phone).trim();
+        const trimmedState = String(state).trim();
+        const trimmedDistrict = String(district).trim();
+        const trimmedMandal = String(mandal).trim();
+        const trimmedVillage = String(village).trim();
+        const trimmedPin = String(pin_code).trim();
+        const trimmedOffice = String(proposed_office_address).trim();
+        const trimmedReason = String(application_reason).trim();
+
+        if (trimmedName.length < 2 || trimmedName.length > 100) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "Full name must be between 2 and 100 characters" });
+        }
+        if (!isValidEmail(trimmedEmail)) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "Please enter a valid email address" });
+        }
+        if (!PHONE_REGEX.test(trimmedPhone)) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "Please enter a valid 10-digit Indian mobile number" });
+        }
+        if (typeof password !== "string" || !REGISTER_PASSWORD_REGEX.test(password)) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Password must be at least 8 characters and include uppercase, lowercase, and a number"
+            });
+        }
+        if (!/^\d{6}$/.test(trimmedPin)) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "PIN code must be a valid 6-digit number" });
+        }
+        if (trimmedOffice.length < 5 || trimmedOffice.length > 300) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Proposed office address must be between 5 and 300 characters"
+            });
+        }
+        if (trimmedReason.length < 10 || trimmedReason.length > 2000) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "Reason for becoming an Area Admin must be between 10 and 2000 characters"
+            });
+        }
+
+        const [existingUsers] = await connection.query(
+            "SELECT id, phone, email, role, status, password_hash, profile_image_public_id FROM users WHERE phone = ? OR email = ?",
+            [trimmedPhone, trimmedEmail]
+        );
+
+        let reapplyUser = null;
+        if (existingUsers.length > 0) {
+            const match = existingUsers[0];
+            if (match.role === "AREA_ADMIN" && match.status === "REJECTED" && match.email === trimmedEmail && match.phone === trimmedPhone) {
+                const [prevApps] = await connection.query(
+                    `SELECT id, can_reapply FROM area_admin_applications
+                     WHERE user_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1`,
+                    [match.id]
+                );
+                if (prevApps.length > 0 && !prevApps[0].can_reapply) {
+                    connection.release();
+                    return res.status(403).json({
+                        success: false,
+                        message: "Re-application is disabled for your previously rejected Area Admin application."
+                    });
+                }
+                const pwdMatch = await bcrypt.compare(password, match.password_hash);
+                if (!pwdMatch) {
+                    connection.release();
+                    return res.status(409).json({
+                        success: false,
+                        message: "An account with this email or mobile number already exists. To reapply after rejection, enter your original password."
+                    });
+                }
+                reapplyUser = match;
+            } else {
+                const conflict = match.phone === trimmedPhone ? "mobile number" : "email address";
+                connection.release();
+                return res.status(409).json({
+                    success: false,
+                    message: `An account or pending application with this ${conflict} already exists`
+                });
+            }
+        }
+
+        if (req.file && req.file.buffer) {
+            uploadedAvatar = await new Promise((resolve, reject) => {
+                const stream = cloudinary.uploader.upload_stream(
+                    { folder: "agrirent/profiles", resource_type: "image" },
+                    (err, resAsset) => (err ? reject(err) : resolve(resAsset))
+                );
+                stream.end(req.file.buffer);
+            });
+        }
+
+        await connection.beginTransaction();
+
+        const locResolved = await resolveOrCreateMandatoryLocation(
+            {
+                location_id,
+                state: trimmedState,
+                district: trimmedDistrict,
+                mandal: trimmedMandal,
+                village: trimmedVillage,
+                pin_code: trimmedPin,
+                latitude,
+                longitude,
+                location_source
+            },
+            connection
+        );
+        if (locResolved.errorStatus) {
+            await connection.rollback();
+            if (uploadedAvatar?.public_id) {
+                cloudinary.uploader.destroy(uploadedAvatar.public_id, { resource_type: "image" }).catch(() => {});
+            }
+            connection.release();
+            return res.status(locResolved.errorStatus).json({
+                success: false,
+                message: locResolved.errorMessage
+            });
+        }
+
+        let applicantUserId;
+        if (reapplyUser) {
+            applicantUserId = reapplyUser.id;
+            await connection.query(
+                `UPDATE users
+                 SET full_name = ?, status = 'PENDING_APPROVAL',
+                     profile_image_url = COALESCE(?, profile_image_url),
+                     profile_image_public_id = COALESCE(?, profile_image_public_id),
+                     geo_state = ?, geo_district = ?, geo_mandal = ?, geo_village = ?,
+                     geo_pin_code = ?, geo_latitude = ?, geo_longitude = ?, geo_location_source = ?
+                 WHERE id = ?`,
+                [
+                    trimmedName,
+                    uploadedAvatar?.secure_url || null,
+                    uploadedAvatar?.public_id || null,
+                    locResolved.geoState,
+                    locResolved.geoDistrict,
+                    locResolved.geoMandal,
+                    locResolved.geoVillage,
+                    locResolved.geoPinCode,
+                    locResolved.latitude,
+                    locResolved.longitude,
+                    locResolved.geoSource,
+                    applicantUserId
+                ]
+            );
+        } else {
+            const passwordHash = await bcrypt.hash(password, 10);
+            const [insUser] = await connection.query(
+                `INSERT INTO users (
+                    full_name, phone, email, password_hash, role, status,
+                    profile_image_url, profile_image_public_id,
+                    geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
+                    geo_latitude, geo_longitude, geo_location_source
+                 )
+                 VALUES (?, ?, ?, ?, 'AREA_ADMIN', 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    trimmedName,
+                    trimmedPhone,
+                    trimmedEmail,
+                    passwordHash,
+                    uploadedAvatar?.secure_url || null,
+                    uploadedAvatar?.public_id || null,
+                    locResolved.geoState,
+                    locResolved.geoDistrict,
+                    locResolved.geoMandal,
+                    locResolved.geoVillage,
+                    locResolved.geoPinCode,
+                    locResolved.latitude,
+                    locResolved.longitude,
+                    locResolved.geoSource
+                ]
+            );
+            applicantUserId = insUser.insertId;
+        }
+
+        // NOTE: Do NOT insert into area_admins until Super Admin explicitly approves.
+        const [appIns] = await connection.query(
+            `INSERT INTO area_admin_applications (
+                user_id, proposed_location_id, proposed_state, proposed_district,
+                proposed_mandal, proposed_village, proposed_pin_code,
+                proposed_latitude, proposed_longitude, proposed_office_address,
+                application_reason, status
+             )
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL')`,
+            [
+                applicantUserId,
+                locResolved.locationId,
+                trimmedState,
+                trimmedDistrict,
+                trimmedMandal,
+                trimmedVillage,
+                trimmedPin,
+                locResolved.latitude,
+                locResolved.longitude,
+                trimmedOffice,
+                trimmedReason
+            ]
+        );
+        const applicationId = appIns.insertId;
+
+        await connection.commit();
+
+        notifySuperAdmins({
+            title: `New Area Admin Application (#${applicationId})`,
+            titleTe: `కొత్త ఏరియా అడ్మిన్ దరఖాస్తు (#${applicationId})`,
+            message: `${trimmedName} applied to serve ${trimmedVillage}, ${trimmedMandal}, ${trimmedDistrict}. Review & approve in Area Admin Applications.`,
+            messageTe: `${trimmedDistrict} జిల్లా ${trimmedMandal} మండలం కోసం ${trimmedName} ఏరియా అడ్మిన్ పదవికి దరఖాస్తు చేశారు.`,
+            notificationType: "AREA_ADMIN_APPLICATION_SUBMITTED",
+            category: "USER",
+            priority: "ACTION",
+            relatedEntityType: "USER",
+            relatedEntityId: applicantUserId,
+            actionUrl: "/super-admin/area-admin-applications",
+            dedupKey: `aa-app-${applicationId}`
+        }).catch((err) => console.warn("Super Admin application notify warning:", err?.message || err));
+
+        return res.status(201).json({
+            success: true,
+            message:
+                "Your Area Admin application has been submitted successfully. Your account will become active after Super Admin verification.",
+            data: {
+                applicationId,
+                userId: applicantUserId,
+                role: "AREA_ADMIN",
+                status: "PENDING_APPROVAL",
+                profileImageUrl: uploadedAvatar?.secure_url || null,
+                proposedLocation: {
+                    locationId: locResolved.locationId,
+                    state: trimmedState,
+                    district: trimmedDistrict,
+                    mandal: trimmedMandal,
+                    village: trimmedVillage,
+                    pin_code: trimmedPin,
+                    proposed_office_address: trimmedOffice
+                }
+            }
+        });
+    } catch (error) {
+        try {
+            await connection.rollback();
+        } catch {
+            // ignore
+        }
+        if (uploadedAvatar?.public_id) {
+            cloudinary.uploader.destroy(uploadedAvatar.public_id, { resource_type: "image" }).catch(() => {});
+        }
+        console.error("applyAreaAdmin error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to submit Area Admin application"
+        });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * Authenticated applicant reads their own Area Admin application status
+ * Route: GET /api/auth/area-admin/application-status
+ * Access: authenticateApplicantStatus (read-only status check for PENDING_APPROVAL / REJECTED / ACTIVE applicants)
+ */
+export const getMyAreaAdminApplicationStatus = async (req, res) => {
+    try {
+        const [rows] = await pool.query(
+            `SELECT aaa.id AS application_id,
+                    aaa.user_id,
+                    aaa.proposed_location_id,
+                    aaa.proposed_state,
+                    aaa.proposed_district,
+                    aaa.proposed_mandal,
+                    aaa.proposed_village,
+                    aaa.proposed_pin_code,
+                    aaa.proposed_office_address,
+                    aaa.application_reason,
+                    aaa.status,
+                    aaa.rejection_reason,
+                    aaa.can_reapply,
+                    aaa.review_notes,
+                    aaa.submitted_at,
+                    aaa.reviewed_at,
+                    u.full_name,
+                    u.email,
+                    u.phone,
+                    u.role,
+                    u.status AS account_status,
+                    u.profile_image_url
+             FROM area_admin_applications aaa
+             JOIN users u ON u.id = aaa.user_id
+             WHERE aaa.user_id = ?
+             ORDER BY aaa.submitted_at DESC, aaa.id DESC
+             LIMIT 1`,
+            [req.user.id]
+        );
+
+        const latest = rows[0] || null;
+        return res.status(200).json({
+            success: true,
+            data: {
+                userId: req.user.id,
+                fullName: req.user.full_name,
+                email: req.user.email,
+                phone: req.user.phone,
+                role: req.user.role,
+                accountStatus: req.user.status,
+                profileImageUrl: req.user.profile_image_url,
+                application: latest
+            }
+        });
+    } catch (error) {
+        console.error("getMyAreaAdminApplicationStatus error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to load Area Admin application status"
+        });
+    }
+};
+
 export default {
     register,
+    applyAreaAdmin,
+    getMyAreaAdminApplicationStatus,
     sendOTP,
     verifyOTP,
     login,
     logout,
     getCurrentUser,
     updateProfile,
+    uploadAdminProfilePicture,
+    removeAdminProfilePicture,
     changePassword,
     requestPasswordResetOTP,
     verifyPasswordResetOTP,

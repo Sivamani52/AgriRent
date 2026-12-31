@@ -57,5 +57,28 @@ export const uploadDocument = multer({
     }
 });
 
+const profileImageMimeTypes = [
+    "image/jpeg",
+    "image/png",
+    "image/jpg",
+    "image/webp"
+];
+
+const profileImageFilter = (req, file, cb) => {
+    if (profileImageMimeTypes.includes(file.mimetype)) {
+        cb(null, true);
+    } else {
+        cb(createValidationError("Only JPG, JPEG, PNG, and WEBP image files are allowed for profile pictures"), false);
+    }
+};
+
+export const uploadProfileImage = multer({
+    storage,
+    fileFilter: profileImageFilter,
+    limits: {
+        fileSize: 5 * 1024 * 1024 // 5MB
+    }
+});
+
 // Default export uses media filter (image/video only) for equipment and inspection media
 export default uploadMedia;

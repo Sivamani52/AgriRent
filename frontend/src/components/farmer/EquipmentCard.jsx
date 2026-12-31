@@ -2,6 +2,7 @@ import { Link } from 'react-router-dom'
 import { Tractor, MapPin, Tag, ArrowRight, CheckCircle2, Navigation, ShieldCheck } from 'lucide-react'
 import useLanguage from '../../hooks/useLanguage'
 import { getFriendlyEquipmentStatus } from '../../i18n/statusLabels'
+import { StarRatingDisplay } from '../common/StarRating'
 
 export default function EquipmentCard({ equipment }) {
   const { language, t } = useLanguage()
@@ -21,6 +22,8 @@ export default function EquipmentCard({ equipment }) {
     pin_code,
     distance_km,
     thumbnail_url,
+    average_rating,
+    total_reviews,
   } = equipment
 
   const hasDistance =
@@ -72,6 +75,13 @@ export default function EquipmentCard({ equipment }) {
           <h3 className="text-base sm:text-lg font-extrabold text-slate-900 line-clamp-2 group-hover:text-[#166534] transition-colors">
             {name}
           </h3>
+
+          <StarRatingDisplay
+            averageRating={average_rating}
+            totalReviews={total_reviews}
+            compact
+            isTe={language === 'te'}
+          />
 
           <div className="space-y-1.5">
             <div className="flex items-start text-xs sm:text-sm text-slate-600">

@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { MapPin, Navigation, Edit3, Loader2, ShieldCheck, ExternalLink } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useLanguage from '../../hooks/useLanguage'
+import locationService from '../../services/locationService'
 
 /**
  * Reusable Equipment Pickup Location selector for AddEquipment and EditEquipment.
@@ -52,15 +53,8 @@ export default function PickupLocationPicker({
 
         // Reliable backend reverse geocoding (never invents missing details)
         try {
-          const base =
-            (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
-            'http://localhost:5000'
-          const apiPrefix = base.endsWith('/api') ? base : `${base.replace(/\/+$/, '')}/api`
-          const resp = await fetch(
-            `${apiPrefix}/locations/reverse-geocode?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
-          )
-          if (resp.ok) {
-            const payload = await resp.json()
+          const payload = await locationService.reverseGeocode(lat, lng)
+          if (payload?.success) {
             const geo = payload?.data || {}
             if (!nextValues.pickup_address && geo.formatted_address) {
               nextValues.pickup_address = String(geo.formatted_address).slice(0, 280)

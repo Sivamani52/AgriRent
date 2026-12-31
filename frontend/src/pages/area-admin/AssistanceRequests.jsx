@@ -243,6 +243,19 @@ export default function AssistanceRequests() {
                 {item.description}
               </p>
 
+              {item.attachment_url && (
+                <div>
+                  <a
+                    href={item.attachment_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-bold text-[#166534] border border-slate-200"
+                  >
+                    <span>View User Attachment</span>
+                  </a>
+                </div>
+              )}
+
               {item.admin_response && (
                 <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs sm:text-sm text-emerald-950">
                   <span className="font-extrabold">Admin Response: </span>

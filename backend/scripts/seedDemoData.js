@@ -138,10 +138,31 @@ async function ensureEnvDemoUsers(connection, defaultLocationId) {
         await connection.beginTransaction();
         try {
             const passwordHash = await bcrypt.hash(acct.password, 10);
+            const [locRows] = await connection.query(
+                `SELECT state, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1`,
+                [defaultLocationId]
+            );
+            const baseLoc = locRows[0] || {};
             const [uRes] = await connection.query(
-                `INSERT INTO users (full_name, phone, email, password_hash, role, status)
-                 VALUES (?, ?, ?, ?, ?, 'ACTIVE')`,
-                [acct.name.trim(), String(acct.phone).trim(), acct.email.trim().toLowerCase(), passwordHash, acct.role]
+                `INSERT INTO users (
+                    full_name, phone, email, password_hash, role, status,
+                    geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_latitude, geo_longitude
+                 )
+                 VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)`,
+                [
+                    acct.name.trim(),
+                    String(acct.phone).trim(),
+                    acct.email.trim().toLowerCase(),
+                    passwordHash,
+                    acct.role,
+                    baseLoc.state || null,
+                    baseLoc.district || null,
+                    baseLoc.mandal || null,
+                    baseLoc.village || null,
+                    baseLoc.pin_code || null,
+                    baseLoc.latitude || null,
+                    baseLoc.longitude || null
+                ]
             );
             const userId = uRes.insertId;
 

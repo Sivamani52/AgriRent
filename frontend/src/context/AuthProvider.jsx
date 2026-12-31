@@ -9,10 +9,13 @@ function normalizeUser(raw) {
   const ownerId = raw.ownerId ?? raw.owner_id ?? null
   const areaAdminId = raw.areaAdminId ?? raw.area_admin_id ?? null
   const locationId = raw.locationId ?? raw.location_id ?? null
+  const profileImageUrl = raw.profile_image_url ?? raw.profileImageUrl ?? null
   return {
     ...raw,
     fullName,
     full_name: fullName,
+    profile_image_url: profileImageUrl,
+    profileImageUrl,
     ...(farmerId !== null ? { farmerId, farmer_id: farmerId } : {}),
     ...(ownerId !== null ? { ownerId, owner_id: ownerId } : {}),
     ...(areaAdminId !== null ? { areaAdminId, area_admin_id: areaAdminId } : {}),
@@ -26,13 +29,26 @@ export function AuthProvider({ children }) {
   const [isLoading, setIsLoading] = useState(true)
 
   // Helper to map role to corresponding dashboard URL
-  const getRoleDashboardPath = useCallback((userRole) => {
-    switch (userRole?.toUpperCase()) {
+  const getRoleDashboardPath = useCallback((userOrRole, explicitStatus) => {
+    const roleStr =
+      typeof userOrRole === 'string'
+        ? userOrRole?.toUpperCase()
+        : userOrRole?.role?.toUpperCase()
+    const statusStr = (
+      explicitStatus ||
+      (typeof userOrRole === 'object' ? userOrRole?.status : null) ||
+      ''
+    ).toUpperCase()
+
+    switch (roleStr) {
       case 'FARMER':
         return '/farmer/dashboard'
       case 'OWNER':
         return '/owner/dashboard'
       case 'AREA_ADMIN':
+        if (['PENDING_APPROVAL', 'REJECTED'].includes(statusStr)) {
+          return '/area-admin/application-status'
+        }
         return '/area-admin/dashboard'
       case 'SUPER_ADMIN':
         return '/super-admin/dashboard'
@@ -86,27 +102,66 @@ export function AuthProvider({ children }) {
       }
 
       setToken(storedToken)
+      let parsedStored = null
       if (storedUser) {
         try {
-          setUser(normalizeUser(JSON.parse(storedUser)))
+          parsedStored = normalizeUser(JSON.parse(storedUser))
+          setUser(parsedStored)
         } catch {
           // ignore corrupted local state
         }
       }
 
+      const isApplicantSession =
+        parsedStored?.role === 'AREA_ADMIN' &&
+        (['PENDING_APPROVAL', 'REJECTED'].includes(parsedStored?.status) ||
+          parsedStored?.applicationStatusOnly)
+
       // Verify token with backend
       try {
-        const res = await authService.getCurrentUser()
-        if (isMounted && res.success && res.data) {
-          setUser((prev) => {
-            const merged = normalizeUser({ ...(prev || {}), ...res.data })
-            if (localStorage.getItem('token')) {
-              localStorage.setItem('user', JSON.stringify(merged))
+        if (isApplicantSession) {
+          const res = await authService.getAreaAdminApplicationStatus()
+          if (isMounted && res.success && res.data) {
+            if (res.data.accountStatus === 'ACTIVE') {
+              // Application approved; clear limited status-only session so user logs in for full JWT
+              clearSession()
             } else {
-              sessionStorage.setItem('user', JSON.stringify(merged))
+              const app = res.data.application || {}
+              const merged = normalizeUser({
+                ...(parsedStored || {}),
+                id: res.data.userId,
+                fullName: res.data.fullName,
+                email: res.data.email,
+                phone: res.data.phone,
+                role: res.data.role,
+                status: res.data.accountStatus,
+                profile_image_url: res.data.profileImageUrl,
+                applicationStatusOnly: true,
+                applicationStatus: app.status || res.data.accountStatus,
+                rejectionReason: app.rejection_reason || null,
+                canReapply: Boolean(app.can_reapply),
+              })
+              setUser(merged)
+              if (localStorage.getItem('token')) {
+                localStorage.setItem('user', JSON.stringify(merged))
+              } else {
+                sessionStorage.setItem('user', JSON.stringify(merged))
+              }
             }
-            return merged
-          })
+          }
+        } else {
+          const res = await authService.getCurrentUser()
+          if (isMounted && res.success && res.data) {
+            setUser((prev) => {
+              const merged = normalizeUser({ ...(prev || {}), ...res.data })
+              if (localStorage.getItem('token')) {
+                localStorage.setItem('user', JSON.stringify(merged))
+              } else {
+                sessionStorage.setItem('user', JSON.stringify(merged))
+              }
+              return merged
+            })
+          }
         }
       } catch {
         if (isMounted) {
@@ -139,7 +194,10 @@ export function AuthProvider({ children }) {
     async ({ email, phone, identifier, password, rememberMe = true }) => {
       const res = await authService.login({ email, phone, identifier, password })
       if (res.success && res.data?.token && res.data?.user) {
-        saveSession(res.data.token, res.data.user, rememberMe)
+        const sessionUser = res.data.applicationStatusOnly
+          ? { ...res.data.user, applicationStatusOnly: true }
+          : res.data.user
+        saveSession(res.data.token, sessionUser, rememberMe)
         return res
       }
       throw new Error(res.message || 'Login failed')
@@ -191,11 +249,18 @@ export function AuthProvider({ children }) {
   // Logout handler
   const logout = useCallback(async () => {
     try {
-      await authService.logout()
+      if (
+        user?.applicationStatusOnly ||
+        ['PENDING_APPROVAL', 'REJECTED'].includes(user?.status)
+      ) {
+        await authService.logoutApplicantStatus()
+      } else {
+        await authService.logout()
+      }
     } finally {
       clearSession()
     }
-  }, [clearSession])
+  }, [clearSession, user?.applicationStatusOnly, user?.status])
 
   const value = useMemo(
     () => ({

@@ -404,6 +404,11 @@ export default function OwnerBookings() {
                       <BadgeIcon className="w-3 h-3 mr-1" />
                       {badgeMeta.label}
                     </span>
+                    {(b.booking_source === 'AREA_ADMIN_ASSISTED' || b.assisted_by_user_id) && (
+                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[11px] font-extrabold bg-emerald-50 text-[#166534] border border-emerald-200">
+                        Booking created with Area Admin assistance{b.assisted_by_name ? ` (${b.assisted_by_name})` : ''}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center text-xs text-slate-600 font-medium">

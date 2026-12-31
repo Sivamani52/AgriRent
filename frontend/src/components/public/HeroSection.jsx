@@ -41,7 +41,7 @@ function HeroSection() {
                 <>
                   Rent the Right Equipment.{' '}
                   <span className="text-[#166534] block sm:inline">
-                    Grow Your Farm.
+                    Grow Your Farm Better.
                   </span>
                 </>
               )}
@@ -51,7 +51,7 @@ function HeroSection() {
             <p className="text-sm sm:text-base lg:text-lg text-[#64748b] leading-relaxed max-w-2xl mx-auto lg:mx-0">
               {isTe
                 ? 'మీ ఊరి దగ్గరలో నమ్మకమైన ట్రాక్టర్లు మరియు వ్యవసాయ యంత్రాలను కనుగొనండి. యజమానులతో నేరుగా కనెక్ట్ అయ్యి అగ్రిరెంట్‌తో సులభంగా సాగు చేయండి.'
-                : 'Find reliable agricultural equipment near you. Connect with equipment owners and make farming easier with AgriRent.'}
+                : 'Find and rent agricultural equipment near your location with a simple, reliable and transparent booking process.'}
             </p>
 
             {/* CTA Action Buttons */}
@@ -63,10 +63,10 @@ function HeroSection() {
                 className="w-full sm:w-auto px-7 py-3.5 text-sm sm:text-base font-bold shadow-sm"
                 icon={Tractor}
               >
-                {isTe ? 'యంత్రాలు వెతకండి' : 'Find Equipment'}
+                {isTe ? 'యంత్రాలు వెతకండి' : 'Explore Equipment'}
               </Button>
 
-              <Link to="/register?role=OWNER" className="w-full sm:w-auto">
+              <Link to="/register" className="w-full sm:w-auto">
                 <Button
                   variant="outline"
                   size="lg"
@@ -74,7 +74,7 @@ function HeroSection() {
                   icon={ArrowRight}
                   iconPosition="right"
                 >
-                  {isTe ? 'మీ యంత్రాన్ని చేర్చండి' : 'List Your Equipment'}
+                  {isTe ? 'ప్రారంభించండి (Get Started)' : 'Get Started'}
                 </Button>
               </Link>
             </div>

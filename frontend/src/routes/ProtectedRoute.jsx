@@ -10,7 +10,7 @@ import AccessDenied from '../pages/public/AccessDenied'
  * 2. Redirects unauthenticated users to /login preserving current route in state.
  * 3. Enforces authorized roles matching backend roles.
  */
-function ProtectedRoute({ allowedRoles = [] }) {
+function ProtectedRoute({ allowedRoles = [], allowApplicantStatus = false }) {
   const { isAuthenticated, isLoading, user } = useAuth()
   const location = useLocation()
 
@@ -24,6 +24,15 @@ function ProtectedRoute({ allowedRoles = [] }) {
 
   if (!isAuthenticated) {
     return <Navigate to="/login" state={{ from: location }} replace />
+  }
+
+  // Block PENDING_APPROVAL or REJECTED Area Admin applicants from normal dashboards & profile routes
+  const isNonActiveApplicant =
+    user?.role === 'AREA_ADMIN' &&
+    (['PENDING_APPROVAL', 'REJECTED'].includes(user?.status) || user?.applicationStatusOnly)
+
+  if (isNonActiveApplicant && !allowApplicantStatus) {
+    return <Navigate to="/area-admin/application-status" replace />
   }
 
   // If role restrictions apply and user role is not authorized

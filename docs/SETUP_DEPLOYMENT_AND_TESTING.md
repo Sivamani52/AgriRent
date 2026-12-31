@@ -11,6 +11,7 @@ Copy `backend/.env.example` to `backend/.env`:
 | `PORT` | Optional | HTTP port (default `5000`) |
 | `CORS_ORIGINS` | Production | Comma-separated allowed frontend URLs (defaults locally to `localhost:3000`, `5173`, `4173`) |
 | `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME` | **Yes** | MySQL connection parameters (`agrirent` schema) |
+| `DB_CONNECTION_LIMIT`, `DB_SSL`, `DB_SSL_REJECT_UNAUTHORIZED` | Production | Pool limit (default `10`) and managed MySQL TLS/SSL toggles |
 | `JWT_SECRET` | **Yes** | High-entropy secret key for signing JWTs |
 | `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | **Yes** | Cloudinary media upload credentials (`agrirent/*` folders) |
 | `BREVO_API_KEY`, `BREVO_SENDER_EMAIL`, `BREVO_SENDER_NAME` | For email | Brevo transactional email configuration |
@@ -37,27 +38,19 @@ npm run build
 ```
 Vite splits routes lazily via `React.lazy` + `Suspense` (`frontend/src/routes/AppRoutes.jsx`) and groups shared runtime dependencies into `vendor-react`, `vendor-icons`, and `vendor-utils` (`frontend/vite.config.js`).
 
-### Backend Health & Role-Based Integration Suites
+### Backend Health & Automated Verification Suites
 1. Verify health & DB connection:
-   - `GET /api/health` → `200 OK`
+   - `GET /api/health` → `200 OK` (verifies MySQL `SELECT 1` + sanitized Cloudinary/Brevo readiness)
    - `GET /api/db-check` → `200 OK` (`solution: 2`)
-2. Run database schema & integrity audit:
-   ```bash
-   node scratch/inspect_db.mjs
-   ```
-3. Run safe idempotent seed dry-run:
+2. Run safe idempotent seed dry-run:
    ```bash
    node backend/scripts/seedDemoData.js --dry-run
    ```
-4. Run automated end-to-end backend & workflow verification suites against a running backend server:
-   - `backend/test_all_fixes.js` (`npm test` in `backend/`)
-   - `scratch/test_qa_complete.mjs`
-   - `scratch/test_level7_area_admin.js`
-   - `scratch/test_level8_super_admin.js`
-   - `scratch/test_level9_payments.js`
-   - `scratch/test_level10_inspections.mjs`
-   - `scratch/test_level11_disputes.mjs`
-   - `scratch/test_level12_notifications.mjs`
+3. Run automated backend integration test suite (requires running MySQL server):
+   ```bash
+   npm --prefix backend test
+   ```
+4. For full step-by-step cloud hosting, SSL database setup, Brevo IP authorization, and security hardening instructions, see [DEPLOYMENT_GUIDE.md](../DEPLOYMENT_GUIDE.md).
 
 ---
 

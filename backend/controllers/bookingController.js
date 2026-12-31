@@ -71,7 +71,10 @@ export const createBooking = async (req, res) => {
             equipment_id,
             farmer_id,
             start_date,
-            end_date
+            end_date,
+            notes,
+            assistance_notes,
+            delivery_preference
         } = req.body;
 
         if (
@@ -161,9 +164,10 @@ export const createBooking = async (req, res) => {
         } else if (req.user.role === "AREA_ADMIN") {
             // Assisted booking: Area Admin booking on behalf of a farmer
             const [farmerRows] = await pool.query(
-                `SELECT id, user_id, location_id
-                 FROM farmers
-                 WHERE id = ?`,
+                `SELECT f.id, f.user_id, f.location_id,
+                        (SELECT area_admin_id FROM area_admin_assignments aaa WHERE aaa.user_id = f.user_id AND aaa.status = 'ACTIVE' LIMIT 1) AS assigned_area_admin_id
+                 FROM farmers f
+                 WHERE f.id = ?`,
                 [farmer_id]
             );
 
@@ -179,15 +183,17 @@ export const createBooking = async (req, res) => {
             effectiveFarmerUserId = assistedFarmer.user_id;
             assistedByUserId = req.user.id;
 
-            // Restrict Area Admin to assigned area
+            // Restrict Area Admin to farmers in their assigned jurisdiction or active assignment
             const adminLocationId = req.user.location_id;
-            if (adminLocationId) {
-                if (assistedFarmer.location_id && assistedFarmer.location_id !== adminLocationId) {
-                    return res.status(403).json({
-                        success: false,
-                        message: "Area Admin cannot create bookings for farmers outside their assigned area"
-                    });
-                }
+            const adminProfileId = req.user.area_admin_id;
+            const matchesAssignment = Boolean(adminProfileId && assistedFarmer.assigned_area_admin_id && Number(assistedFarmer.assigned_area_admin_id) === Number(adminProfileId));
+            const matchesLocation = Boolean(adminLocationId && assistedFarmer.location_id && Number(assistedFarmer.location_id) === Number(adminLocationId));
+
+            if (!matchesAssignment && assistedFarmer.location_id && !matchesLocation) {
+                return res.status(403).json({
+                    success: false,
+                    message: "Area Admin cannot create bookings for farmers outside their assigned area"
+                });
             }
         } else {
             return res.status(403).json({
@@ -309,11 +315,21 @@ export const createBooking = async (req, res) => {
 
             const advanceAmount = Number((totalAmount * 0.20).toFixed(2));
 
+            const bookingSource = assistedByUserId ? "AREA_ADMIN_ASSISTED" : "SELF";
+            const ALLOWED_DELIVERY_PREFS = ["SELF_PICKUP", "OWNER_DELIVERY", "AREA_HUB_PICKUP"];
+            const rawPref = String(delivery_preference || "SELF_PICKUP").trim().toUpperCase();
+            const normalizedDeliveryPref = ALLOWED_DELIVERY_PREFS.includes(rawPref) ? rawPref : "SELF_PICKUP";
+            const rawNotes = assistance_notes !== undefined ? assistance_notes : notes;
+            const normalizedNotes = rawNotes ? String(rawNotes).trim().slice(0, 1000) : null;
+
             const [result] = await connection.query(
                 `INSERT INTO bookings (
                     equipment_id,
                     farmer_id,
                     assisted_by_user_id,
+                    booking_source,
+                    delivery_preference,
+                    assistance_notes,
                     start_date,
                     end_date,
                     price_per_day,
@@ -321,11 +337,14 @@ export const createBooking = async (req, res) => {
                     advance_amount,
                     status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
                 [
                     equipment_id,
                     effectiveFarmerId,
                     assistedByUserId,
+                    bookingSource,
+                    normalizedDeliveryPref,
+                    normalizedNotes,
                     start_date,
                     end_date,
                     pricePerDay,
@@ -347,16 +366,25 @@ export const createBooking = async (req, res) => {
 
             // Persistent notifications for Farmer, Owner, and Area Admin (if assisted booking)
             const notifTasks = [];
+            const isAssisted = bookingSource === "AREA_ADMIN_ASSISTED";
             if (effectiveFarmerUserId) {
                 notifTasks.push(createNotification({
                     userId: effectiveFarmerUserId,
-                    title: `Booking Request Sent (#${result.insertId})`,
-                    titleTe: `బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`,
-                    message: `Your request for ${selectedEquipment.name} (${start_date} to ${end_date}) has been sent to the owner.`,
-                    messageTe: `${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) కోసం మీ అభ్యర్థన యజమానికి పంపబడింది.`,
+                    title: isAssisted
+                        ? `Your Booking Request Has Been Submitted (#${result.insertId})`
+                        : `Booking Request Sent (#${result.insertId})`,
+                    titleTe: isAssisted
+                        ? `మీ సహాయ బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`
+                        : `బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`,
+                    message: isAssisted
+                        ? `Area Admin ${req.user.full_name} submitted a booking request on your behalf for ${selectedEquipment.name} (${start_date} to ${end_date}).`
+                        : `Your request for ${selectedEquipment.name} (${start_date} to ${end_date}) has been sent to the owner.`,
+                    messageTe: isAssisted
+                        ? `ఏరియా అడ్మిన్ ${req.user.full_name} మీ తరఫున ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అభ్యర్థనను పంపారు.`
+                        : `${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) కోసం మీ అభ్యర్థన యజమానికి పంపబడింది.`,
                     notificationType: "BOOKING_SUBMITTED",
                     category: "BOOKING",
-                    priority: "INFO",
+                    priority: isAssisted ? "ACTION" : "INFO",
                     relatedEntityType: "BOOKING",
                     relatedEntityId: result.insertId,
                     actionUrl: "/farmer/bookings",
@@ -367,10 +395,16 @@ export const createBooking = async (req, res) => {
             if (selectedEquipment.owner_user_id) {
                 notifTasks.push(createNotification({
                     userId: selectedEquipment.owner_user_id,
-                    title: `New Booking Request (#${result.insertId})`,
+                    title: isAssisted
+                        ? `New Assisted Booking Request (#${result.insertId})`
+                        : `New Booking Request (#${result.insertId})`,
                     titleTe: `కొత్త బుకింగ్ అభ్యర్థన (#${result.insertId})`,
-                    message: `A farmer requested ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`,
-                    messageTe: `ఒక రైతు ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అడిగారు. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`,
+                    message: isAssisted
+                        ? `Booking created with Area Admin assistance for ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`
+                        : `A farmer requested ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`,
+                    messageTe: isAssisted
+                        ? `ఏరియా అడ్మిన్ సహాయంతో ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అభ్యర్థన పంపబడింది. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`
+                        : `ఒక రైతు ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అడిగారు. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`,
                     notificationType: "BOOKING_REQUEST_RECEIVED",
                     category: "BOOKING",
                     priority: "ACTION",
@@ -414,6 +448,9 @@ export const createBooking = async (req, res) => {
                     equipmentId: Number(equipment_id),
                     farmerId: Number(effectiveFarmerId),
                     assistedByUserId: assistedByUserId ? Number(assistedByUserId) : null,
+                    bookingSource,
+                    deliveryPreference: normalizedDeliveryPref,
+                    assistanceNotes: normalizedNotes,
                     startDate: start_date,
                     endDate: end_date,
                     rentalDays,
@@ -1039,7 +1076,12 @@ export const getBookingById = async (req, res) => {
                 b.status,
                 b.payment_deadline,
                 b.assisted_by_user_id,
-                au.full_name AS assisted_by_name,
+                b.booking_source,
+                b.delivery_preference,
+                b.assistance_notes,
+                COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
+                COALESCE(aa_assist.official_phone, au.phone) AS assisted_by_phone,
+                COALESCE(aa_assist.official_email, au.email) AS assisted_by_email,
                 b.cancellation_reason,
                 b.pickup_address,
                 b.pickup_village,
@@ -1104,6 +1146,9 @@ export const getBookingById = async (req, res) => {
 
              LEFT JOIN users au
                 ON b.assisted_by_user_id = au.id
+
+             LEFT JOIN area_admins aa_assist
+                ON aa_assist.user_id = au.id
 
              WHERE b.id = ?`,
             [bookingId]
@@ -1264,6 +1309,18 @@ export const getFarmerBookings = async (req, res) => {
                 e.id AS equipment_id,
                 e.name AS equipment_name,
                 e.equipment_type,
+                (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS equipment_image,
+                (SELECT bp.status FROM booking_payments bp WHERE bp.booking_id = b.id ORDER BY bp.id DESC LIMIT 1) AS latest_payment_status,
+                er.id AS rating_id,
+                er.rating AS farmer_rating,
+                er.review_text AS farmer_review_text,
+                b.assisted_by_user_id,
+                b.booking_source,
+                b.delivery_preference,
+                b.assistance_notes,
+                COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
+                COALESCE(aa_assist.official_phone, au.phone) AS assisted_by_phone,
+                COALESCE(aa_assist.official_email, au.email) AS assisted_by_email,
 
                 o.id AS owner_id,
                 o.upi_id AS owner_upi_id,
@@ -1284,6 +1341,15 @@ export const getFarmerBookings = async (req, res) => {
 
              JOIN users ou
                 ON o.user_id = ou.id
+
+             LEFT JOIN equipment_ratings er
+                ON er.booking_id = b.id
+
+             LEFT JOIN users au
+                ON b.assisted_by_user_id = au.id
+
+             LEFT JOIN area_admins aa_assist
+                ON aa_assist.user_id = au.id
 
              WHERE b.farmer_id = ?
 
@@ -1391,6 +1457,12 @@ export const getOwnerBookings = async (req, res) => {
                 e.id AS equipment_id,
                 e.name AS equipment_name,
                 e.equipment_type,
+                b.assisted_by_user_id,
+                b.booking_source,
+                b.delivery_preference,
+                b.assistance_notes,
+                COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
+                COALESCE(aa_assist.official_phone, au.phone) AS assisted_by_phone,
 
                 f.id AS farmer_id,
                 fu.full_name AS farmer_name,
@@ -1406,6 +1478,12 @@ export const getOwnerBookings = async (req, res) => {
 
              JOIN users fu
                 ON f.user_id = fu.id
+
+             LEFT JOIN users au
+                ON b.assisted_by_user_id = au.id
+
+             LEFT JOIN area_admins aa_assist
+                ON aa_assist.user_id = au.id
 
              WHERE e.owner_id = ?
 
@@ -1545,6 +1623,9 @@ export const getAllBookings = async (req, res) => {
                 b.handover_completed_at,
                 b.return_completed_at,
                 b.assisted_by_user_id,
+                b.booking_source,
+                b.delivery_preference,
+                b.assistance_notes,
                 b.created_at,
                 b.updated_at,
 
@@ -1563,7 +1644,8 @@ export const getAllBookings = async (req, res) => {
                 ou.phone AS owner_phone,
                 ou.email AS owner_email,
 
-                au.full_name AS assisted_by_name
+                COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
+                COALESCE(aa_assist.official_phone, au.phone) AS assisted_by_phone
 
              FROM bookings b
              JOIN equipment e ON b.equipment_id = e.id
@@ -1572,6 +1654,7 @@ export const getAllBookings = async (req, res) => {
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
              LEFT JOIN users au ON b.assisted_by_user_id = au.id
+             LEFT JOIN area_admins aa_assist ON aa_assist.user_id = au.id
              ${whereClause}
              ORDER BY b.created_at DESC
              LIMIT ? OFFSET ?`,

@@ -20,6 +20,7 @@ import bookingService from '../../services/bookingService'
 import BookingDetailsModal from '../../components/farmer/BookingDetailsModal'
 import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
 import SpeakButton from '../../components/common/SpeakButton'
+import { BookingRatingWidget } from '../../components/common/StarRating'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 
 export default function FarmerBookings() {
@@ -294,6 +295,13 @@ export default function FarmerBookings() {
                       <span className={`w-2 h-2 rounded-full mr-2 ${statusInfo.dot}`} />
                       {statusInfo.label}
                     </span>
+                    {(b.booking_source === 'AREA_ADMIN_ASSISTED' || b.assisted_by_user_id) && (
+                      <span className="inline-flex items-center px-2.5 py-1 rounded-full text-xs font-bold bg-[#f0fdf4] text-[#166534] border border-green-200">
+                        {language === 'te'
+                          ? `ఏరియా అడ్మిన్ సహాయం${b.assisted_by_name ? `: ${b.assisted_by_name}` : ''}`
+                          : `Area Admin Assisted${b.assisted_by_name ? ` • ${b.assisted_by_name}` : ''}`}
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex items-center text-xs sm:text-sm text-slate-600 font-semibold">
@@ -395,6 +403,24 @@ export default function FarmerBookings() {
                 </div>
 
                 <BookingProgressSteps bookingStatus={b.status} compact />
+
+                {b.status === 'COMPLETED' && (
+                  <BookingRatingWidget
+                    bookingId={id}
+                    equipmentName={b.equipment_name}
+                    initialRating={b.farmer_rating || 0}
+                    initialReviewText={b.farmer_review_text || ''}
+                    hasRated={Boolean(b.rating_id)}
+                    isTe={language === 'te'}
+                    onRated={(saved) =>
+                      handleBookingUpdated(id, b.status, {
+                        rating_id: saved?.id || b.rating_id || true,
+                        farmer_rating: saved?.rating,
+                        farmer_review_text: saved?.review_text,
+                      })
+                    }
+                  />
+                )}
 
                 {b.cancellation_reason && (
                   <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-700">

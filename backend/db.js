@@ -1,6 +1,8 @@
 import "./config/env.js";
 import mysql from "mysql2/promise";
 
+const useSsl = String(process.env.DB_SSL || "").toLowerCase() === "true";
+
 // Create MySQL connection pool
 const db = mysql.createPool({
   host: process.env.DB_HOST || "localhost",
@@ -9,8 +11,16 @@ const db = mysql.createPool({
   password: process.env.DB_PASSWORD || "",
   database: process.env.DB_NAME || "agrirent",
   waitForConnections: true,
-  connectionLimit: 10,
+  connectionLimit: Number(process.env.DB_CONNECTION_LIMIT) || 10,
   queueLimit: 0,
+  ...(useSsl
+    ? {
+        ssl: {
+          rejectUnauthorized:
+            String(process.env.DB_SSL_REJECT_UNAUTHORIZED || "true").toLowerCase() !== "false",
+        },
+      }
+    : {}),
 });
 
 // Function to test the database connection

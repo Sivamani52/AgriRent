@@ -16,6 +16,8 @@ const SuperAdminLayout = lazy(() => import('../layouts/SuperAdminLayout'))
 
 // Lazy-loaded Public Pages
 const Help = lazy(() => import('../pages/public/Help'))
+const Terms = lazy(() => import('../pages/public/Terms'))
+const Privacy = lazy(() => import('../pages/public/Privacy'))
 const NotFound = lazy(() => import('../pages/public/NotFound'))
 
 // Lazy-loaded Authentication Pages
@@ -24,6 +26,7 @@ const Register = lazy(() => import('../pages/auth/Register'))
 const VerifyOTP = lazy(() => import('../pages/auth/VerifyOTP'))
 const ForgotPassword = lazy(() => import('../pages/auth/ForgotPassword'))
 const ResetPassword = lazy(() => import('../pages/auth/ResetPassword'))
+const AreaAdminApplicationStatus = lazy(() => import('../pages/auth/AreaAdminApplicationStatus'))
 
 // Lazy-loaded Farmer Portal (Level 5)
 const FarmerDashboard = lazy(() => import('../pages/farmer/FarmerDashboard'))
@@ -44,6 +47,7 @@ const FarmerManagement = lazy(() => import('../pages/area-admin/FarmerManagement
 const OwnerManagement = lazy(() => import('../pages/area-admin/OwnerManagement'))
 const EquipmentVerification = lazy(() => import('../pages/area-admin/EquipmentVerification'))
 const AssistedBookings = lazy(() => import('../pages/area-admin/AssistedBookings'))
+const AreaAdminPublicProfile = lazy(() => import('../pages/area-admin/AreaAdminPublicProfile'))
 const BookingMonitoring = lazy(() => import('../pages/area-admin/BookingMonitoring'))
 const ComplaintsManagement = lazy(() => import('../pages/area-admin/ComplaintsManagement'))
 const DisputeInvestigation = lazy(() => import('../pages/area-admin/DisputeInvestigation'))
@@ -54,6 +58,7 @@ const AssistanceRequests = lazy(() => import('../pages/area-admin/AssistanceRequ
 const SuperAdminDashboard = lazy(() => import('../pages/super-admin/SuperAdminDashboard'))
 const UserManagement = lazy(() => import('../pages/super-admin/UserManagement'))
 const AreaAdminManagement = lazy(() => import('../pages/super-admin/AreaAdminManagement'))
+const AreaAdminApplications = lazy(() => import('../pages/super-admin/AreaAdminApplications'))
 const AreaAdminAllocations = lazy(() => import('../pages/super-admin/AreaAdminAllocations'))
 const SuperEquipmentManagement = lazy(() => import('../pages/super-admin/EquipmentManagement'))
 const SuperEquipmentVerification = lazy(() => import('../pages/super-admin/EquipmentVerification'))
@@ -104,6 +109,8 @@ function AppRoutes() {
         <Route path="/equipment" element={<Navigate to="/#equipment" replace />} />
         <Route path="/contact" element={<Navigate to="/#contact" replace />} />
         <Route path="/help" element={<Help />} />
+        <Route path="/terms" element={<Terms />} />
+        <Route path="/privacy" element={<Privacy />} />
         <Route path="/access-denied" element={<AccessDenied />} />
         <Route path="/unauthorized" element={<AccessDenied />} />
       </Route>
@@ -158,7 +165,12 @@ function AppRoutes() {
         </Route>
       </Route>
 
-      {/* Area Admin Portal (Level 7) */}
+      {/* Area Admin Applicant Status Route (accessible only to AREA_ADMIN including PENDING_APPROVAL / REJECTED) */}
+      <Route element={<ProtectedRoute allowedRoles={['AREA_ADMIN']} allowApplicantStatus />}>
+        <Route path="/area-admin/application-status" element={<AreaAdminApplicationStatus />} />
+      </Route>
+
+      {/* Area Admin Portal (Level 7 - strictly requires ACTIVE Area Admin) */}
       <Route element={<ProtectedRoute allowedRoles={['AREA_ADMIN']} />}>
         <Route element={<AreaAdminLayout />}>
           <Route path="/area-admin" element={<Navigate to="/area-admin/dashboard" replace />} />
@@ -167,6 +179,7 @@ function AppRoutes() {
           <Route path="/area-admin/owners" element={<OwnerManagement />} />
           <Route path="/area-admin/equipment-verification" element={<EquipmentVerification />} />
           <Route path="/area-admin/assisted-bookings" element={<AssistedBookings />} />
+          <Route path="/area-admin/public-profile" element={<AreaAdminPublicProfile />} />
           <Route path="/area-admin/assistance" element={<AssistanceRequests />} />
           <Route path="/area-admin/bookings" element={<BookingMonitoring />} />
           <Route path="/area-admin/inspections" element={<RentalInspectionPage />} />
@@ -188,6 +201,7 @@ function AppRoutes() {
           <Route path="/super-admin/dashboard" element={<SuperAdminDashboard />} />
           <Route path="/super-admin/users" element={<UserManagement />} />
           <Route path="/super-admin/area-admins" element={<AreaAdminManagement />} />
+          <Route path="/super-admin/area-admin-applications" element={<AreaAdminApplications />} />
           <Route path="/super-admin/allocations" element={<AreaAdminAllocations />} />
           <Route path="/super-admin/equipment" element={<SuperEquipmentManagement />} />
           <Route path="/super-admin/equipment-verification" element={<SuperEquipmentVerification />} />

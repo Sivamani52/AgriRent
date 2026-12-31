@@ -1,3 +1,4 @@
+import { useState, useRef } from 'react'
 import {
   User,
   ShieldCheck,
@@ -6,15 +7,90 @@ import {
   MapPin,
   Calendar,
   Sparkles,
+  Camera,
+  Trash2,
+  Upload,
+  X,
 } from 'lucide-react'
+import toast from 'react-hot-toast'
+import useAuth from '../../hooks/useAuth'
+import authService from '../../services/authService'
+import UserAvatar from '../common/UserAvatar'
+
+const ALLOWED_AVATAR_TYPES = ['image/jpeg', 'image/png', 'image/jpg', 'image/webp']
+const MAX_AVATAR_BYTES = 5 * 1024 * 1024
 
 export default function ProfileHeader({ user, activeTab, onSelectTab, locationData }) {
-  // Generate user initials for avatar
-  const getInitials = (name) => {
-    if (!name) return 'AR'
-    const parts = name.trim().split(/\s+/)
-    if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase()
-    return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase()
+  const { refreshUser } = useAuth()
+  const fileInputRef = useRef(null)
+  const [selectedFile, setSelectedFile] = useState(null)
+  const [previewUrl, setPreviewUrl] = useState(null)
+  const [isUploadingAvatar, setIsUploadingAvatar] = useState(false)
+
+  const isAdminRole = ['SUPER_ADMIN', 'AREA_ADMIN'].includes(user?.role?.toUpperCase())
+  const hasSavedPhoto = Boolean(user?.profile_image_url)
+
+  const clearPreview = () => {
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    setPreviewUrl(null)
+    setSelectedFile(null)
+    if (fileInputRef.current) fileInputRef.current.value = ''
+  }
+
+  const handleFilePicked = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (!ALLOWED_AVATAR_TYPES.includes(file.type)) {
+      toast.error('Please select a JPG, PNG, or WEBP image file.')
+      e.target.value = ''
+      return
+    }
+    if (file.size > MAX_AVATAR_BYTES) {
+      toast.error('Profile picture must be 5 MB or smaller.')
+      e.target.value = ''
+      return
+    }
+    if (previewUrl) URL.revokeObjectURL(previewUrl)
+    setSelectedFile(file)
+    setPreviewUrl(URL.createObjectURL(file))
+  }
+
+  const handleUploadAvatar = async () => {
+    if (!selectedFile || isUploadingAvatar) return
+    try {
+      setIsUploadingAvatar(true)
+      const res = await authService.uploadAdminAvatar(selectedFile)
+      if (res?.success) {
+        await refreshUser()
+        clearPreview()
+        toast.success('Admin profile picture updated!')
+      } else {
+        toast.error(res?.message || 'Failed to upload profile picture')
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Failed to upload profile picture')
+    } finally {
+      setIsUploadingAvatar(false)
+    }
+  }
+
+  const handleRemoveAvatar = async () => {
+    if (isUploadingAvatar) return
+    try {
+      setIsUploadingAvatar(true)
+      const res = await authService.removeAdminAvatar()
+      if (res?.success) {
+        clearPreview()
+        await refreshUser()
+        toast.success('Profile picture removed. Using default avatar.')
+      } else {
+        toast.error(res?.message || 'Failed to remove profile picture')
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Failed to remove profile picture')
+    } finally {
+      setIsUploadingAvatar(false)
+    }
   }
 
   // Format role label & color
@@ -75,17 +151,93 @@ export default function ProfileHeader({ user, activeTab, onSelectTab, locationDa
       <div className="px-6 pb-6 pt-0 relative">
         <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between -mt-16 sm:-mt-12 mb-6 gap-4">
           {/* Avatar and Basic Identifiers */}
-          <div className="flex items-end space-x-4">
-            <div className="relative group">
-              <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-2xl bg-gradient-to-br from-emerald-600 to-green-800 border-4 border-white shadow-md flex items-center justify-center text-white text-3xl font-bold tracking-wider select-none">
-                {getInitials(user?.full_name)}
+          <div className="flex flex-col sm:flex-row sm:items-end gap-4">
+            <div className="flex flex-col items-start gap-2">
+              <div className="relative group">
+                <UserAvatar
+                  user={user}
+                  previewUrl={previewUrl}
+                  size="xl"
+                  className="border-4 border-white shadow-md"
+                />
+                {isAdminRole && (
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isUploadingAvatar}
+                    title={hasSavedPhoto ? 'Change profile picture' : 'Upload optional profile picture'}
+                    className="absolute -bottom-1 -right-1 w-8 h-8 rounded-full bg-[#166534] hover:bg-[#14532d] text-white shadow flex items-center justify-center border-2 border-white cursor-pointer disabled:opacity-60"
+                    aria-label="Choose admin profile picture"
+                  >
+                    <Camera className="w-4 h-4" />
+                  </button>
+                )}
+                {!isAdminRole && (
+                  <div
+                    className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-white shadow flex items-center justify-center border border-slate-200"
+                    title="Account Status: Active"
+                  >
+                    <span className="w-3.5 h-3.5 rounded-full bg-emerald-500 animate-pulse" />
+                  </div>
+                )}
               </div>
-              <div
-                className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-white shadow flex items-center justify-center border border-slate-200"
-                title="Account Status: Active"
-              >
-                <span className="w-3.5 h-3.5 rounded-full bg-emerald-500 animate-pulse" />
-              </div>
+
+              {isAdminRole && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+                    onChange={handleFilePicked}
+                    className="hidden"
+                  />
+                  {previewUrl ? (
+                    <>
+                      <button
+                        type="button"
+                        onClick={handleUploadAvatar}
+                        disabled={isUploadingAvatar}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#166534] text-white text-[11px] font-bold hover:bg-[#14532d] cursor-pointer disabled:opacity-50"
+                      >
+                        <Upload className="w-3 h-3" />
+                        <span>{isUploadingAvatar ? 'Saving...' : 'Save Photo'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={clearPreview}
+                        disabled={isUploadingAvatar}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-slate-700 text-[11px] font-semibold hover:bg-slate-200 cursor-pointer"
+                      >
+                        <X className="w-3 h-3" />
+                        <span>Cancel</span>
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={isUploadingAvatar}
+                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#166534] text-[11px] font-bold hover:bg-emerald-100 cursor-pointer"
+                      >
+                        <Camera className="w-3 h-3" />
+                        <span>{hasSavedPhoto ? 'Change Photo' : 'Add Photo (Optional)'}</span>
+                      </button>
+                      {hasSavedPhoto && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveAvatar}
+                          disabled={isUploadingAvatar}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-red-50 border border-red-200 text-red-700 text-[11px] font-semibold hover:bg-red-100 cursor-pointer disabled:opacity-50"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                          <span>Remove</span>
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
             </div>
 
             <div className="pt-2 sm:pt-0">

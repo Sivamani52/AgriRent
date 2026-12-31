@@ -75,6 +75,7 @@ export const areaAdminService = {
       farmer_id: Number(payload.farmer_id),
       start_date: payload.start_date,
       end_date: payload.end_date,
+      delivery_preference: payload.delivery_preference || 'SELF_PICKUP',
       notes: payload.notes || 'Created via Area Admin assisted booking desk',
     })
     return response.data

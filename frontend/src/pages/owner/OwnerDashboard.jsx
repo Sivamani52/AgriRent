@@ -16,11 +16,17 @@ import {
   ClipboardCheck,
   History,
   HelpCircle,
+  Star,
+  ShieldCheck,
+  Loader2,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
 import useLanguage from '../../hooks/useLanguage'
 import equipmentService from '../../services/equipmentService'
 import bookingService from '../../services/bookingService'
+import paymentService from '../../services/paymentService'
+import ratingService from '../../services/ratingService'
+import { StarRatingDisplay } from '../../components/common/StarRating'
 import BookingActionModal from '../../components/owner/BookingActionModal'
 import OwnerBookingDetailsModal from '../../components/owner/OwnerBookingDetailsModal'
 import SpeakButton from '../../components/common/SpeakButton'
@@ -38,6 +44,10 @@ export default function OwnerDashboard() {
 
   const [equipmentList, setEquipmentList] = useState([])
   const [bookings, setBookings] = useState([])
+  const [payments, setPayments] = useState([])
+  const [ownerRatings, setOwnerRatings] = useState({ averageRating: 0, totalReviews: 0, reviews: [] })
+  const [verifyingPaymentId, setVerifyingPaymentId] = useState(null)
+  const [paymentToast, setPaymentToast] = useState(null)
   const [loading, setLoading] = useState(Boolean(ownerId))
   const [error, setError] = useState(null)
 
@@ -45,6 +55,16 @@ export default function OwnerDashboard() {
   const [selectedBooking, setSelectedBooking] = useState(null)
   const [isDetailsOpen, setIsDetailsOpen] = useState(false)
   const [actionModal, setActionModal] = useState({ isOpen: false, booking: null, type: 'ACCEPT' })
+
+  const loadDashboardData = async () => {
+    const [eqRes, bkRes, payRes, ratRes] = await Promise.all([
+      equipmentService.getEquipmentByOwner(ownerId),
+      bookingService.getOwnerBookings(ownerId),
+      paymentService.getOwnerPayments({ limit: 50 }).catch(() => null),
+      ratingService.getOwnerRatings().catch(() => null),
+    ])
+    return { eqRes, bkRes, payRes, ratRes }
+  }
 
   useEffect(() => {
     let isMounted = true
@@ -55,8 +75,10 @@ export default function OwnerDashboard() {
     Promise.all([
       equipmentService.getEquipmentByOwner(ownerId),
       bookingService.getOwnerBookings(ownerId),
+      paymentService.getOwnerPayments({ limit: 50 }).catch(() => null),
+      ratingService.getOwnerRatings().catch(() => null),
     ])
-      .then(([eqRes, bkRes]) => {
+      .then(([eqRes, bkRes, payRes, ratRes]) => {
         if (isMounted) {
           if (eqRes?.success && Array.isArray(eqRes.data)) {
             setEquipmentList(eqRes.data)
@@ -69,6 +91,16 @@ export default function OwnerDashboard() {
           } else {
             setBookings([])
           }
+
+          if (payRes?.success && Array.isArray(payRes.data)) {
+            setPayments(payRes.data)
+          } else {
+            setPayments([])
+          }
+
+          if (ratRes?.success && ratRes.data) {
+            setOwnerRatings(ratRes.data)
+          }
           setLoading(false)
         }
       })
@@ -80,7 +112,7 @@ export default function OwnerDashboard() {
         }
       })
 
-  return () => {
+    return () => {
       isMounted = false
     }
   }, [ownerId])
@@ -90,17 +122,46 @@ export default function OwnerDashboard() {
     setLoading(true)
     setError(null)
     try {
-      const [eqRes, bkRes] = await Promise.all([
-        equipmentService.getEquipmentByOwner(ownerId),
-        bookingService.getOwnerBookings(ownerId),
-      ])
+      const { eqRes, bkRes, payRes, ratRes } = await loadDashboardData()
       if (eqRes?.success && Array.isArray(eqRes.data)) setEquipmentList(eqRes.data)
       if (bkRes?.success && Array.isArray(bkRes.data)) setBookings(bkRes.data)
+      if (payRes?.success && Array.isArray(payRes.data)) setPayments(payRes.data)
+      if (ratRes?.success && ratRes.data) setOwnerRatings(ratRes.data)
     } catch (err) {
       console.error('Retry error:', err)
       setError(err.message || 'Unable to load dashboard data')
     } finally {
       setLoading(false)
+    }
+  }
+
+  const handleVerifyPayment = async (paymentId) => {
+    if (!paymentId || verifyingPaymentId) return
+    setVerifyingPaymentId(paymentId)
+    setPaymentToast(null)
+    try {
+      const res = await paymentService.verifyPayment(paymentId)
+      if (res?.success) {
+        setPaymentToast({
+          type: 'success',
+          message:
+            language === 'te'
+              ? 'చెల్లింపు ధృవీకరించబడింది! బుకింగ్ నిర్ధారించబడింది.'
+              : 'Payment verified successfully! Booking is now confirmed.',
+        })
+        const { eqRes, bkRes, payRes, ratRes } = await loadDashboardData()
+        if (eqRes?.success && Array.isArray(eqRes.data)) setEquipmentList(eqRes.data)
+        if (bkRes?.success && Array.isArray(bkRes.data)) setBookings(bkRes.data)
+        if (payRes?.success && Array.isArray(payRes.data)) setPayments(payRes.data)
+        if (ratRes?.success && ratRes.data) setOwnerRatings(ratRes.data)
+      }
+    } catch (err) {
+      setPaymentToast({
+        type: 'error',
+        message: err?.message || (language === 'te' ? 'చెల్లింపు ధృవీకరణ విఫలమైంది' : 'Failed to verify payment'),
+      })
+    } finally {
+      setVerifyingPaymentId(null)
     }
   }
 
@@ -200,8 +261,28 @@ export default function OwnerDashboard() {
     metrics.pendingRequests > 0 ? t('owner.dash.pendingAlert', { count: metrics.pendingRequests }) : ''
   }`
 
+  const pendingPayments = useMemo(() => {
+    return payments.filter((p) => p.payment_status === 'PAYMENT_PENDING')
+  }, [payments])
+
   const ownerActionAlerts = useMemo(() => {
     const alerts = []
+    if (pendingPayments.length > 0) {
+      alerts.push({
+        id: 'owner-pay-verify',
+        priority: 'HIGH',
+        title:
+          language === 'te'
+            ? `${pendingPayments.length} చెల్లింపు ధృవీకరణ అవసరం`
+            : `Payment Verification Required (${pendingPayments.length})`,
+        message:
+          language === 'te'
+            ? 'రైతు అడ్వాన్స్ చెల్లింపు వివరాలను సమర్పించారు. దయచేసి మీ ఖాతాను తనిఖీ చేసి చెల్లింపును నిర్ధారించండి.'
+            : 'Farmer submitted advance payment proof. Check your UPI/bank statement and verify payment to confirm the booking.',
+        to: '/owner/payments',
+        ctaLabel: language === 'te' ? 'చెల్లింపు ధృవీకరించండి' : 'Verify Payments',
+      })
+    }
     if (metrics.pendingRequests > 0) {
       alerts.push({
         id: 'owner-req',
@@ -222,7 +303,7 @@ export default function OwnerDashboard() {
     if (awaitingHandover.length > 0) {
       alerts.push({
         id: 'owner-handover',
-        priority: 'SUCCESS',
+        priority: 'ACTION',
         title:
           language === 'te'
             ? `${awaitingHandover.length} అప్పగింత తనిఖీ సిద్ధంగా ఉంది`
@@ -236,7 +317,7 @@ export default function OwnerDashboard() {
       })
     }
     return alerts
-  }, [metrics.pendingRequests, bookings, language])
+  }, [pendingPayments.length, metrics.pendingRequests, bookings, language])
 
   return (
     <div className="space-y-6 text-left animate-slide-up">
@@ -270,6 +351,134 @@ export default function OwnerDashboard() {
           </Link>
         </div>
       </div>
+
+      {/* CRITICAL TOP ALERT: Payment Verification Required */}
+      {!loading && paymentToast && (
+        <div
+          className={`p-4 rounded-2xl border text-sm font-bold flex items-center justify-between gap-3 ${
+            paymentToast.type === 'success'
+              ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+              : 'bg-red-50 border-red-300 text-red-900'
+          }`}
+        >
+          <span>{paymentToast.message}</span>
+          <button
+            type="button"
+            onClick={() => setPaymentToast(null)}
+            className="text-xs underline shrink-0"
+          >
+            {language === 'te' ? 'మూసివేయండి' : 'Dismiss'}
+          </button>
+        </div>
+      )}
+
+      {!loading && pendingPayments.length > 0 && (
+        <div className="bg-gradient-to-r from-red-50 via-amber-50 to-white border-2 border-red-300 rounded-3xl p-5 sm:p-6 shadow-sm space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-3">
+              <div className="w-11 h-11 rounded-2xl bg-red-600 text-white flex items-center justify-center shrink-0 shadow-xs">
+                <Wallet className="w-5 h-5" />
+              </div>
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="px-2.5 py-0.5 rounded-full text-[11px] font-black tracking-wide bg-red-600 text-white uppercase">
+                    {language === 'te' ? 'అత్యవసర చర్య' : 'HIGH PRIORITY'}
+                  </span>
+                  <span className="px-2.5 py-0.5 rounded-full text-xs font-extrabold bg-amber-100 text-amber-900 border border-amber-300">
+                    {pendingPayments.length} {language === 'te' ? 'పెండింగ్ చెల్లింపు' : 'Pending Verification'}
+                  </span>
+                </div>
+                <h2 className="text-lg sm:text-xl font-black text-slate-900 mt-1">
+                  {language === 'te' ? 'చెల్లింపు ధృవీకరణ అవసరం' : 'PAYMENT VERIFICATION REQUIRED'}
+                </h2>
+                <p className="text-sm text-slate-600">
+                  {language === 'te'
+                    ? 'రైతు పంపిన అడ్వాన్స్ చెల్లింపు వివరాలను తనిఖీ చేసి వెంటనే ధృవీకరించండి.'
+                    : 'A farmer submitted advance payment details. Verify against your UPI or Bank statement to confirm the rental.'}
+                </p>
+              </div>
+            </div>
+            <Link
+              to="/owner/payments"
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white border border-slate-300 hover:border-[#166534] text-slate-800 text-sm font-bold shrink-0"
+            >
+              <span>{language === 'te' ? 'అన్ని చెల్లింపులు చూడండి' : 'Open Payments Page'}</span>
+              <ChevronRight className="w-4 h-4" />
+            </Link>
+          </div>
+
+          <div className="space-y-3">
+            {pendingPayments.slice(0, 3).map((p) => {
+              const isVerifying = verifyingPaymentId === p.payment_id
+              return (
+                <div
+                  key={p.payment_id}
+                  className="bg-white rounded-2xl border border-amber-200 p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4 shadow-2xs"
+                >
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs sm:text-sm flex-1">
+                    <div>
+                      <p className="text-slate-500 font-medium">
+                        {language === 'te' ? 'రైతు & యంత్రం' : 'Farmer & Equipment'}
+                      </p>
+                      <p className="font-extrabold text-slate-900 mt-0.5 truncate">{p.farmer_name || 'Farmer'}</p>
+                      <p className="text-xs font-semibold text-[#166534] truncate">
+                        {p.equipment_name || 'Equipment'} • #BK-{String(p.booking_id).padStart(5, '0')}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500 font-medium">
+                        {language === 'te' ? 'చెల్లించిన మొత్తం' : 'Amount Paid'}
+                      </p>
+                      <p className="text-base font-black text-[#166534] mt-0.5">
+                        ₹{Number(p.amount || 0).toLocaleString('en-IN')}
+                      </p>
+                      <p className="text-xs text-slate-600">{p.payment_method || 'UPI'}</p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500 font-medium">
+                        {language === 'te' ? 'లావాదేవీ నంబర్' : 'Transaction Reference'}
+                      </p>
+                      <p className="font-mono font-bold text-slate-900 mt-0.5 break-all">
+                        {p.transaction_id || 'N/A'}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-slate-500 font-medium">
+                        {language === 'te' ? 'సమర్పించిన తేదీ' : 'Submitted Date'}
+                      </p>
+                      <p className="font-semibold text-slate-800 mt-0.5">
+                        {p.submitted_at ? formatDate(p.submitted_at) : 'Recently'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      disabled={isVerifying}
+                      onClick={() => handleVerifyPayment(p.payment_id)}
+                      className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#166534] hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-black shadow-xs transition-colors"
+                    >
+                      {isVerifying ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <ShieldCheck className="w-4 h-4" />
+                      )}
+                      <span>{language === 'te' ? 'చెల్లింపును ధృవీకరించండి' : 'Verify Payment'}</span>
+                    </button>
+                    <Link
+                      to={`/owner/payments`}
+                      className="px-4 py-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs sm:text-sm font-bold"
+                    >
+                      {language === 'te' ? 'వివరాలు' : 'Review'}
+                    </Link>
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Pending Requests Priority Alert */}
       {!loading && metrics.pendingRequests > 0 && (
@@ -512,6 +721,63 @@ export default function OwnerDashboard() {
                 </div>
               )
             })}
+          </div>
+        )}
+      </div>
+
+      {/* 5B. Equipment Ratings & Farmer Reviews Summary */}
+      <div className="bg-white rounded-3xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900 flex items-center gap-2">
+              <Star className="w-5 h-5 text-amber-500 fill-amber-400" />
+              <span>{language === 'te' ? 'యంత్రాల రేటింగ్‌లు & రైతు సమీక్షలు' : 'Equipment Ratings & Farmer Reviews'}</span>
+            </h2>
+            <p className="text-sm text-slate-500">
+              {language === 'te'
+                ? 'మీ యంత్రాలపై రైతులు ఇచ్చిన 5-స్టార్ రేటింగ్‌లు మరియు అభిప్రాయాలు'
+                : 'Verified 5-star ratings and reviews submitted by farmers after completed rentals'}
+            </p>
+          </div>
+          <div className="bg-amber-50 border border-amber-200 px-3.5 py-2 rounded-2xl">
+            <StarRatingDisplay
+              averageRating={ownerRatings.averageRating}
+              totalReviews={ownerRatings.totalReviews}
+              isTe={language === 'te'}
+            />
+          </div>
+        </div>
+
+        {Array.isArray(ownerRatings.reviews) && ownerRatings.reviews.length > 0 ? (
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+            {ownerRatings.reviews.slice(0, 3).map((rev) => (
+              <div
+                key={rev.id}
+                className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-[#166534] truncate">
+                    {rev.equipment_name || 'Equipment'}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-black">
+                    <Star className="w-3 h-3 fill-amber-400 text-amber-500" />
+                    {rev.rating}/5
+                  </span>
+                </div>
+                {rev.review_text && (
+                  <p className="text-sm text-slate-700 line-clamp-3">"{rev.review_text}"</p>
+                )}
+                <p className="text-xs text-slate-500 font-medium">
+                  — {rev.farmer_name || 'Farmer'} • {formatDate(rev.created_at)}
+                </p>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <div className="p-5 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-sm text-slate-600 text-center">
+            {language === 'te'
+              ? 'ఇంకా రైతుల నుండి రేటింగ్‌లు రాలేదు.'
+              : 'No equipment ratings received yet. Ratings appear here after farmers review completed rentals.'}
           </div>
         )}
       </div>

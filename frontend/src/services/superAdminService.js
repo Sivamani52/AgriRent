@@ -68,6 +68,33 @@ export const superAdminService = {
     return response.data
   },
 
+  async getAreaAdminApplications(params = {}) {
+    const response = await api.get('/admin/super/area-admin-applications', { params })
+    return response.data
+  },
+
+  async getAreaAdminApplicationDetails(applicationId) {
+    if (!applicationId) return null
+    const response = await api.get(`/admin/super/area-admin-applications/${applicationId}`)
+    return response.data
+  },
+
+  async approveAreaAdminApplication(applicationId, payload = {}) {
+    const response = await api.post(
+      `/admin/super/area-admin-applications/${applicationId}/approve`,
+      payload
+    )
+    return response.data
+  },
+
+  async rejectAreaAdminApplication(applicationId, payload) {
+    const response = await api.post(
+      `/admin/super/area-admin-applications/${applicationId}/reject`,
+      payload
+    )
+    return response.data
+  },
+
   // =========================================================================
   // EQUIPMENT & VERIFICATION
   // =========================================================================

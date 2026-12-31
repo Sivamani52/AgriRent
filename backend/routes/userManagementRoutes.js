@@ -3,6 +3,10 @@ import {
     createAreaAdmin,
     getAreaAdmins,
     updateAreaAdminLocation,
+    getAreaAdminApplications,
+    getAreaAdminApplicationDetails,
+    approveAreaAdminApplication,
+    rejectAreaAdminApplication,
     getUsersList,
     searchFarmers
 } from "../controllers/userManagementController.js";
@@ -30,6 +34,35 @@ router.patch(
     authenticateUser,
     authorizeRoles("SUPER_ADMIN"),
     updateAreaAdminLocation
+);
+
+// Super Admin: Area Admin self-registration applications management
+router.get(
+    "/admin/super/area-admin-applications",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    getAreaAdminApplications
+);
+
+router.get(
+    "/admin/super/area-admin-applications/:applicationId",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    getAreaAdminApplicationDetails
+);
+
+router.post(
+    "/admin/super/area-admin-applications/:applicationId/approve",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    approveAreaAdminApplication
+);
+
+router.post(
+    "/admin/super/area-admin-applications/:applicationId/reject",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    rejectAreaAdminApplication
 );
 
 // Super Admin: Platform user monitoring

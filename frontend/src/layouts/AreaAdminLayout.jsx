@@ -29,6 +29,7 @@ import useLanguage from '../hooks/useLanguage'
 import LanguageToggle from '../components/common/LanguageToggle'
 import locationService from '../services/locationService'
 import NotificationBell from '../components/notifications/NotificationBell'
+import UserAvatar from '../components/common/UserAvatar'
 
 export default function AreaAdminLayout() {
   const { user, logout } = useAuth()
@@ -103,6 +104,11 @@ export default function AreaAdminLayout() {
       to: '/area-admin/assisted-bookings',
       label: t('nav.aa.assistedBooking'),
       icon: PhoneCall,
+    },
+    {
+      to: '/area-admin/public-profile',
+      label: 'My Public Profile',
+      icon: User,
     },
     {
       to: '/area-admin/assistance',
@@ -229,9 +235,7 @@ export default function AreaAdminLayout() {
         {/* User Card & Sign Out (Bottom Sidebar) */}
         <div className="p-4 border-t border-[#e2e8f0] bg-slate-50/70 space-y-2">
           <div className="flex items-center gap-3 p-2 rounded-xl bg-white border border-[#e2e8f0]">
-            <div className="w-9 h-9 rounded-xl bg-[#166534] text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-2xs">
-              {(user?.full_name || user?.fullName)?.charAt(0) || 'A'}
-            </div>
+            <UserAvatar user={user} size="sm" className="shadow-2xs" />
             <div className="min-w-0 flex-1">
               <p className="text-xs font-bold text-[#1e293b] truncate">
                 {user?.full_name || user?.fullName || 'Area Administrator'}
@@ -332,8 +336,14 @@ export default function AreaAdminLayout() {
 
             {/* Mobile Footer */}
             <div className="p-4 border-t border-[#e2e8f0] bg-slate-50 space-y-2">
-              <div className="text-xs font-bold text-[#1e293b] truncate">
-                {user?.full_name || user?.fullName || 'Area Administrator'}
+              <div className="flex items-center gap-2.5 p-2 rounded-xl bg-white border border-[#e2e8f0]">
+                <UserAvatar user={user} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <p className="text-xs font-bold text-[#1e293b] truncate">
+                    {user?.full_name || user?.fullName || 'Area Administrator'}
+                  </p>
+                  <p className="text-[11px] text-[#64748b] truncate">{user?.email}</p>
+                </div>
               </div>
               <button
                 type="button"
@@ -387,10 +397,10 @@ export default function AreaAdminLayout() {
 
             <Link
               to="/profile"
-              className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#e2e8f0] text-xs font-semibold text-[#1e293b] hover:bg-slate-50 hover:border-[#cbd5e1] transition-colors shrink-0 whitespace-nowrap"
+              className="hidden sm:flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-[#e2e8f0] text-xs font-semibold text-[#1e293b] hover:bg-slate-50 hover:border-[#cbd5e1] transition-colors shrink-0 whitespace-nowrap"
               title={t('common.myProfile')}
             >
-              <User className="w-4 h-4 text-[#166534] shrink-0" />
+              <UserAvatar user={user} size="xs" />
               <span className="hidden xl:inline">{t('common.myProfile')}</span>
             </Link>
 

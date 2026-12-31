@@ -1,12 +1,10 @@
 import { useState } from 'react'
 import {
   Search,
-  CheckCircle,
   Calendar,
   CreditCard,
   UserPlus,
   Tractor,
-  Inbox,
   TrendingUp,
   Sparkles,
 } from 'lucide-react'
@@ -18,52 +16,40 @@ function HowItWorksSection() {
     {
       step: '1',
       title: 'Find Equipment',
-      description: 'Search for tractors, harvesters, or tillers available in your local village or district.',
+      description: 'Search tractors, harvesters, rotavators, or tillers sorted nearest to your village and mandal.',
       icon: Search,
     },
     {
       step: '2',
-      title: 'Select Your Equipment',
-      description: 'Compare machine horsepower, specifications, and daily or hourly rental rates.',
-      icon: CheckCircle,
-    },
-    {
-      step: '3',
-      title: 'Request a Booking',
-      description: 'Pick your required farming dates and send a direct booking request to the owner.',
+      title: 'Book and Confirm',
+      description: 'Select rental dates, get owner acceptance, and pay a transparent 20% advance via UPI or bank transfer.',
       icon: Calendar,
     },
     {
-      step: '4',
-      title: 'Pay Advance & Farm',
-      description: 'Pay the 20% advance via UPI once accepted, complete pickup inspection, and farm.',
-      icon: CreditCard,
+      step: '3',
+      title: 'Collect and Use',
+      description: 'View the verified pickup location with Google Maps directions, complete condition check, and farm with confidence.',
+      icon: Tractor,
     },
   ]
 
   const ownerSteps = [
     {
       step: '1',
-      title: 'Create an Account',
-      description: 'Register as an equipment owner with your contact details and operating location.',
+      title: 'List Equipment',
+      description: 'Create an owner account, upload machinery photos and pickup location, and get verified by your local Area Admin.',
       icon: UserPlus,
     },
     {
       step: '2',
-      title: 'List Your Equipment',
-      description: 'Add machine specifications, upload clear photos, and define your daily or hourly rates.',
-      icon: Tractor,
+      title: 'Accept & Verify Advance',
+      description: 'Review incoming farmer booking requests, accept suitable dates, and verify the 20% advance payment.',
+      icon: CreditCard,
     },
     {
       step: '3',
-      title: 'Receive Requests',
-      description: 'Review incoming booking requests from local farmers and accept dates that suit you.',
-      icon: Inbox,
-    },
-    {
-      step: '4',
-      title: 'Earn from Machinery',
-      description: 'Verify the advance payment, hand over machinery with checklist, and earn steady income.',
+      title: 'Handover & Earn',
+      description: 'Complete the condition check before handover, track the rental, and earn reliable income from your machinery.',
       icon: TrendingUp,
     },
   ]
@@ -77,7 +63,7 @@ function HowItWorksSection() {
         <div className="text-center max-w-3xl mx-auto mb-8 sm:mb-12 space-y-2 sm:space-y-3">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#f0fdf4] text-[#166534] text-xs font-bold uppercase tracking-wider">
             <Sparkles className="w-3.5 h-3.5 text-[#22c55e]" />
-            <span>Simple 4-Step Process</span>
+            <span>Simple 3-Step Process</span>
           </div>
 
           <h2 className="text-2xl sm:text-3xl lg:text-4xl font-black text-[#1e293b] tracking-tight">
@@ -117,8 +103,8 @@ function HowItWorksSection() {
           </div>
         </div>
 
-        {/* 4 Steps Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-6">
+        {/* 3 Steps Grid */}
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-6">
           {currentSteps.map((item) => {
             const Icon = item.icon
             return (
@@ -146,7 +132,7 @@ function HowItWorksSection() {
                 </div>
 
                 <div className="pt-3 border-t border-slate-100 flex items-center gap-1.5 text-[11px] font-semibold text-[#166534]">
-                  <span>Step {item.step} of 4</span>
+                  <span>Step {item.step} of 3</span>
                 </div>
               </div>
             )

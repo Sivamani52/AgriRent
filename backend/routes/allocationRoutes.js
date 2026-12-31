@@ -1,16 +1,21 @@
 import express from "express";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
+import { uploadDocument } from "../middleware/uploadMiddleware.js";
 import {
     createAssistanceRequest,
     getAssignedAssistanceRequests,
     getAssistanceRequestById,
     getMyAreaAdmin,
+    getMyAreaAdminPublicProfile,
     getMyAssistanceRequests,
     getSuperAdminAllocationsOverview,
+    getSuperAdminAreaAdminPublicProfile,
     manualReassignUserAreaAdmin,
     triggerAutoAssignForUser,
     updateAreaAdminMaxWorkload,
-    updateAssistanceRequestStatus
+    updateAssistanceRequestStatus,
+    updateMyAreaAdminPublicProfile,
+    updateSuperAdminAreaAdminPublicProfile
 } from "../controllers/allocationController.js";
 
 const router = express.Router();
@@ -23,11 +28,42 @@ router.get(
     getMyAreaAdmin
 );
 
-// Farmer & Owner: create & track assistance requests
+// Area Admin: view & manage own public profile & separate office address
+router.get(
+    "/area-admin/public-profile",
+    authenticateUser,
+    authorizeRoles("AREA_ADMIN"),
+    getMyAreaAdminPublicProfile
+);
+
+router.put(
+    "/area-admin/public-profile",
+    authenticateUser,
+    authorizeRoles("AREA_ADMIN"),
+    updateMyAreaAdminPublicProfile
+);
+
+// Super Admin: view & manage any Area Admin public profile & office address
+router.get(
+    "/admin/super/area-admins/:areaAdminId/public-profile",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    getSuperAdminAreaAdminPublicProfile
+);
+
+router.put(
+    "/admin/super/area-admins/:areaAdminId/public-profile",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    updateSuperAdminAreaAdminPublicProfile
+);
+
+// Farmer & Owner: create & track assistance requests (optional attachment supported)
 router.post(
     "/assistance-requests",
     authenticateUser,
     authorizeRoles("FARMER", "OWNER"),
+    uploadDocument.single("attachment"),
     createAssistanceRequest
 );
 

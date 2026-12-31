@@ -74,10 +74,21 @@ function Login() {
       })
 
       const user = res.data?.user
-      toast.success(`Welcome back, ${user?.fullName || 'Farmer'}!`)
+      if (user?.role === 'AREA_ADMIN' && user?.status === 'PENDING_APPROVAL') {
+        toast('Your Area Admin application is awaiting Super Admin approval.')
+      } else if (user?.role === 'AREA_ADMIN' && user?.status === 'REJECTED') {
+        toast.error('Your Area Admin application was not approved. View details below.')
+      } else {
+        toast.success(`Welcome back, ${user?.fullName || 'Farmer'}!`)
+      }
 
-      // Redirect to target or role-based dashboard
-      const targetDashboard = from || getRoleDashboardPath(user?.role)
+      // Redirect to target or role-based dashboard (or application status page for applicants)
+      const isApplicant =
+        user?.role === 'AREA_ADMIN' &&
+        ['PENDING_APPROVAL', 'REJECTED'].includes(user?.status)
+      const targetDashboard = isApplicant
+        ? '/area-admin/application-status'
+        : from || getRoleDashboardPath(user?.role, user?.status)
       navigate(targetDashboard, { replace: true })
     } catch (err) {
       const msg = err.message || 'Login failed. Please check your credentials.'

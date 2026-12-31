@@ -96,6 +96,11 @@ export default function OwnerBookingDetailsModal({
                 <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${badgeMeta.dot}`} />
                 {badgeMeta.label}
               </span>
+              {(booking.booking_source === 'AREA_ADMIN_ASSISTED' || booking.assisted_by_user_id) && (
+                <span className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-50 text-[#166534] border border-emerald-200">
+                  Booking created with Area Admin assistance
+                </span>
+              )}
             </div>
             <h3 className="text-base font-bold text-slate-900 mt-1">
               {booking.equipment_name || 'Machinery Rental'}
@@ -141,6 +146,13 @@ export default function OwnerBookingDetailsModal({
                 </a>
               )}
             </div>
+
+            {(booking.booking_source === 'AREA_ADMIN_ASSISTED' || booking.assisted_by_user_id) && (
+              <div className="pt-2 border-t border-slate-200/60 text-emerald-900 bg-emerald-50/70 p-2 rounded-xl text-[11px] font-semibold">
+                Booked via Area Admin assistance{booking.assisted_by_name ? `: ${booking.assisted_by_name}` : ''}
+                {booking.assisted_by_phone ? ` (${booking.assisted_by_phone})` : ''}
+              </div>
+            )}
           </div>
 
           {/* Schedule */}

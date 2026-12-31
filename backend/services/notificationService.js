@@ -669,6 +669,81 @@ export const sendAdditionalEvidenceRequestedEmail = async ({ adminEmail, adminNa
 };
 
 /**
+ * Equipment Pickup Location Change Notification (for affected farmers)
+ */
+export const sendEquipmentLocationChangedEmail = async ({ farmerEmail, farmerName, bookingId, equipmentName, newAddress }) => {
+  return sendEmail({
+    to: farmerEmail,
+    toName: farmerName || "Farmer",
+    subject: `Action Required: Pickup Location Updated for Booking #${bookingId} - AgriRent`,
+    template: "bookingNotification.html",
+    templateData: {
+      title: "Pickup Location Changed",
+      badgeClass: "badge-warning",
+      statusTitle: "Please Confirm New Pickup Location",
+      statusMessage: `The owner updated the pickup location for "${equipmentName || "Equipment"}" (${newAddress || "updated yard address"}). Your original booking pickup address remains locked until you confirm.`,
+      bookingId,
+      equipmentName: equipmentName || "Agricultural Equipment",
+      startDate: "Existing Booking Dates",
+      endDate: "Unchanged",
+      totalAmount: "Unchanged",
+      alertBoxClass: "warning-box",
+      actionGuidance: "Log in to AgriRent -> My Bookings to review and confirm the updated pickup location."
+    }
+  });
+};
+
+/**
+ * Area Admin Assistance Request Notification (when Farmer or Owner requests help)
+ */
+export const sendAssistanceRequestEmail = async ({ adminEmail, adminName, requesterName, requesterRole, requestId, category, description }) => {
+  return sendEmail({
+    to: adminEmail,
+    toName: adminName || "Area Administrator",
+    subject: `New Assistance Request #${requestId} (${requesterRole || "User"}) - AgriRent`,
+    template: "bookingNotification.html",
+    templateData: {
+      title: "New User Assistance Request",
+      badgeClass: "badge-info",
+      statusTitle: `Assistance Request #${requestId}`,
+      statusMessage: `${requesterName || "A platform user"} (${requesterRole || "User"}) requested help (${String(category || "SUPPORT").replace(/_/g, " ")}): ${String(description || "").slice(0, 220)}`,
+      bookingId: `REQ-${requestId}`,
+      equipmentName: String(category || "Assistance").replace(/_/g, " "),
+      startDate: new Date().toLocaleDateString(),
+      endDate: "Pending Response",
+      totalAmount: "Free Support",
+      alertBoxClass: "info-box",
+      actionGuidance: "Open Area Admin Portal -> Help Requests to respond and resolve this inquiry."
+    }
+  });
+};
+
+/**
+ * Assistance Request Update / Resolution Email (for requester)
+ */
+export const sendAssistanceResolvedEmail = async ({ recipientEmail, recipientName, requestId, status, responseText }) => {
+  return sendEmail({
+    to: recipientEmail,
+    toName: recipientName || "User",
+    subject: `Update on Your Help Request #${requestId} - AgriRent`,
+    template: "bookingNotification.html",
+    templateData: {
+      title: "Assistance Request Update",
+      badgeClass: status === "RESOLVED" ? "badge-success" : "badge-info",
+      statusTitle: `Help Request #${requestId}: ${status}`,
+      statusMessage: `Your local Area Admin updated your help request (#${requestId}): ${responseText || "Please check your dashboard for details."}`,
+      bookingId: `REQ-${requestId}`,
+      equipmentName: "Local Area Admin Support",
+      startDate: new Date().toLocaleDateString(),
+      endDate: status || "Updated",
+      totalAmount: "Free Support",
+      alertBoxClass: "info-box",
+      actionGuidance: "Log in to your AgriRent dashboard to view the complete response."
+    }
+  });
+};
+
+/**
  * Account Action Event: Warning, suspension, block, reactivation
  */
 export const sendAccountActionEmail = async ({ recipientEmail, recipientName, actionType, reason, duration }) => {
@@ -693,6 +768,99 @@ export const sendAccountActionEmail = async ({ recipientEmail, recipientName, ac
       actionGuidance: isSuspension
         ? "Access to certain platform functions is restricted. Contact support if you wish to appeal."
         : "Please ensure continued compliance with AgriRent policies and rental agreements."
+    }
+  });
+};
+
+/**
+ * Area Admin Application Approved Email Notification
+ */
+export const sendAreaAdminApplicationApprovedEmail = async ({
+  applicantEmail,
+  applicantName,
+  approvedArea,
+  officeAddress
+}) => {
+  return sendEmail({
+    to: applicantEmail,
+    toName: applicantName || "Area Admin",
+    subject: "Area Admin Application Approved - AgriRent",
+    template: "accountActionNotification.html",
+    templateData: {
+      title: "Area Admin Application Approved",
+      badgeClass: "badge-success",
+      actionTitle: "Application Approved",
+      actionMessage: `Congratulations! Your AgriRent Area Admin application has been verified and approved by the Super Admin.`,
+      accountStatus: "ACTIVE (AREA_ADMIN)",
+      effectiveDate: new Date().toLocaleDateString(),
+      reason: `Assigned Area: ${approvedArea || "Assigned Jurisdiction"}${officeAddress ? ` | Office: ${officeAddress}` : ""}`,
+      alertBoxClass: "info-box",
+      actionGuidance:
+        "You can now log in to access your Area Admin Dashboard, manage your Public Profile, verify local equipment, and assist Farmers and Owners in your area."
+    }
+  });
+};
+
+/**
+ * Area Admin Application Rejected Email Notification
+ */
+export const sendAreaAdminApplicationRejectedEmail = async ({
+  applicantEmail,
+  applicantName,
+  reason,
+  canReapply = true
+}) => {
+  return sendEmail({
+    to: applicantEmail,
+    toName: applicantName || "Applicant",
+    subject: "Area Admin Application Status Update - AgriRent",
+    template: "accountActionNotification.html",
+    templateData: {
+      title: "Area Admin Application Rejected",
+      badgeClass: "badge-danger",
+      actionTitle: "Application Not Approved",
+      actionMessage:
+        "Thank you for applying to become an AgriRent Area Admin. After review, your application was not approved at this time.",
+      accountStatus: "REJECTED",
+      effectiveDate: new Date().toLocaleDateString(),
+      reason: reason || "Application requirements were not satisfied.",
+      alertBoxClass: "alert-box",
+      actionGuidance: canReapply
+        ? "You may log in to review the feedback and submit an updated Area Admin application with corrected details."
+        : "Your applicant account cannot re-apply at this time. Contact Super Admin support if you need clarification."
+    }
+  });
+};
+
+/**
+ * Equipment Rating Received Email Notification (for Equipment Owner)
+ */
+export const sendEquipmentRatingReceivedEmail = async ({
+  ownerEmail,
+  ownerName,
+  farmerName,
+  equipmentName,
+  bookingId,
+  rating,
+  reviewText
+}) => {
+  return sendEmail({
+    to: ownerEmail,
+    toName: ownerName || "Owner",
+    subject: `New ${rating}-Star Review for "${equipmentName || "Equipment"}" - AgriRent`,
+    template: "bookingNotification.html",
+    templateData: {
+      title: `New ${rating}-Star Review Received`,
+      badgeClass: "badge-success",
+      statusTitle: `Rated ${rating} / 5 Stars`,
+      statusMessage: `${farmerName || "A farmer"} rated "${equipmentName || "your equipment"}" ${rating}/5 for Booking #${bookingId}.${reviewText ? ` Review: "${String(reviewText).slice(0, 220)}"` : ""}`,
+      bookingId,
+      equipmentName: equipmentName || "Equipment",
+      startDate: "Completed Rental",
+      endDate: `${rating} / 5 Stars`,
+      totalAmount: "Verified Booking Review",
+      alertBoxClass: "info-box",
+      actionGuidance: "View your equipment rating and feedback in your Owner Dashboard."
     }
   });
 };
@@ -770,6 +938,12 @@ export default {
   sendReturnDamageDisputeEmail,
   sendSuperAdminDisputeDecisionEmail,
   sendAdditionalEvidenceRequestedEmail,
+  sendEquipmentLocationChangedEmail,
+  sendAssistanceRequestEmail,
+  sendAssistanceResolvedEmail,
+  sendEquipmentRatingReceivedEmail,
+  sendAreaAdminApplicationApprovedEmail,
+  sendAreaAdminApplicationRejectedEmail,
   sendAccountActionEmail,
   sendEquipmentStatusEmail,
   // Backward compatibility

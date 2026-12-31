@@ -14,6 +14,8 @@ import {
   RotateCcw,
   ChevronRight,
   AlertCircle,
+  Navigation,
+  Star,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
 import useLanguage from '../../hooks/useLanguage'
@@ -26,6 +28,7 @@ import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
 import BookingDetailsModal from '../../components/farmer/BookingDetailsModal'
 import LocalAreaAdminCard from '../../components/common/LocalAreaAdminCard'
 import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
+import { BookingRatingWidget } from '../../components/common/StarRating'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 
 export default function FarmerDashboard() {
@@ -203,13 +206,44 @@ export default function FarmerDashboard() {
     { label: t('farmer.summary.returnPending'), count: summary.returnPending, to: '/farmer/inspections', tone: 'bg-purple-50 border-purple-200 text-purple-900' },
   ]
 
+  const acceptedBookings = useMemo(
+    () => bookings.filter((b) => b.status === 'ACCEPTED'),
+    [bookings]
+  )
+
+  const pendingBookings = useMemo(
+    () => bookings.filter((b) => b.status === 'PENDING'),
+    [bookings]
+  )
+
+  const unratedCompletedBookings = useMemo(
+    () => bookings.filter((b) => b.status === 'COMPLETED' && !b.rating_id),
+    [bookings]
+  )
+
+  const getRentalDurationDays = (startDate, endDate) => {
+    if (!startDate || !endDate) return 1
+    const diff = Math.ceil((new Date(endDate) - new Date(startDate)) / (1000 * 60 * 60 * 24))
+    return diff > 0 ? diff : 1
+  }
+
+  const handleBookingRated = (bookingId, ratingVal, reviewText) => {
+    setBookings((prev) =>
+      prev.map((b) =>
+        Number(b.booking_id || b.id) === Number(bookingId)
+          ? { ...b, rating_id: Date.now(), farmer_rating: ratingVal, farmer_review_text: reviewText }
+          : b
+      )
+    )
+  }
+
   const farmerActionAlerts = useMemo(() => {
     const alerts = []
-    const payDue = bookings.filter((b) => b.status === 'ACCEPTED')
+    const payDue = bookings.filter((b) => b.status === 'ACCEPTED' && b.latest_payment_status !== 'PAYMENT_PENDING')
     if (payDue.length > 0) {
       alerts.push({
         id: 'pay-required',
-        priority: 'ACTION',
+        priority: 'HIGH',
         title:
           language === 'te'
             ? `${payDue.length} బుకింగ్‌కు 20% అడ్వాన్స్ చెల్లింపు అవసరం`
@@ -218,7 +252,7 @@ export default function FarmerDashboard() {
           language === 'te'
             ? 'యజమాని మీ బుకింగ్‌ను ఆమోదించారు. యంత్రం తీసుకునే స్థలం చూసి 20% అడ్వాన్స్ చెల్లించండి.'
             : 'The owner accepted your booking request. Check pickup location details and submit your 20% advance payment.',
-        to: '/farmer/payments',
+        to: `/farmer/payments?booking_id=${payDue[0].booking_id || payDue[0].id}`,
         ctaLabel: language === 'te' ? 'ఇప్పుడే చెల్లించండి' : 'Pay Advance Now',
       })
     }
@@ -226,7 +260,7 @@ export default function FarmerDashboard() {
     if (pickupChanged.length > 0) {
       alerts.push({
         id: 'pickup-confirm',
-        priority: 'ACTION',
+        priority: 'HIGH',
         title:
           language === 'te'
             ? 'పికప్ చిరునామా మార్పు నిర్ధారణ అవసరం'
@@ -243,7 +277,7 @@ export default function FarmerDashboard() {
     if (handoverReady.length > 0) {
       alerts.push({
         id: 'handover-ready',
-        priority: 'SUCCESS',
+        priority: 'ACTION',
         title:
           language === 'te'
             ? `${handoverReady.length} యంత్రం తీసుకోవడానికి సిద్ధంగా ఉంది`
@@ -254,6 +288,22 @@ export default function FarmerDashboard() {
             : 'Before receiving your equipment, check its condition with the owner and confirm handover.',
         to: '/farmer/inspections',
         ctaLabel: language === 'te' ? 'పరిస్థితి తనిఖీ చూడండి' : 'Condition Check',
+      })
+    }
+    if (unratedCompletedBookings.length > 0) {
+      alerts.push({
+        id: 'rating-pending',
+        priority: 'ACTION',
+        title:
+          language === 'te'
+            ? `${unratedCompletedBookings.length} పూర్తయిన బుకింగ్‌కు రేటింగ్ పెండింగ్‌లో ఉంది`
+            : `Rating Pending for Completed Rental (${unratedCompletedBookings.length})`,
+        message:
+          language === 'te'
+            ? 'మీ అద్దె అనుభవాన్ని 5 నక్షత్రాలలో రేట్ చేయండి.'
+            : 'Rate your recently completed rental out of 5 stars below or under My Bookings.',
+        to: '/farmer/bookings?status=completed',
+        ctaLabel: language === 'te' ? 'రేటింగ్ ఇవ్వండి' : 'Rate Equipment',
       })
     }
     const activeRentals = bookings.filter((b) => b.status === 'IN_PROGRESS')
@@ -274,7 +324,7 @@ export default function FarmerDashboard() {
       })
     }
     return alerts
-  }, [bookings, language])
+  }, [bookings, unratedCompletedBookings.length, language])
 
   return (
     <div className="space-y-6 sm:space-y-8 text-left animate-slide-up">
@@ -345,6 +395,228 @@ export default function FarmerDashboard() {
           </Link>
         </div>
       </div>
+
+      {/* B. Critical Farmer Accepted Booking Highlight (Part 7 Fix) */}
+      {!loading && acceptedBookings.length > 0 && (
+        <section className="space-y-3">
+          {acceptedBookings.map((bk) => {
+            const bkId = bk.booking_id || bk.id
+            const totalAmt = Number(bk.total_amount || 0)
+            const advAmt = Number(
+              bk.advance_amount !== undefined && bk.advance_amount !== null
+                ? bk.advance_amount
+                : (totalAmt * 0.2).toFixed(2)
+            )
+            const remAmt = Math.max(0, Number((totalAmt - advAmt).toFixed(2)))
+            const durationDays = getRentalDurationDays(bk.start_date, bk.end_date)
+            const isPayPending = bk.latest_payment_status === 'PAYMENT_PENDING'
+            const pickupSummary = [
+              bk.pickup_address,
+              bk.pickup_village,
+              bk.pickup_mandal,
+              bk.pickup_district,
+            ]
+              .filter(Boolean)
+              .join(', ')
+
+            return (
+              <div
+                key={`accepted-${bkId}`}
+                className="rounded-3xl bg-gradient-to-br from-emerald-50 via-white to-green-50 border-2 border-[#166534] p-5 sm:p-6 shadow-sm space-y-4 animate-scale-in"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-emerald-200">
+                  <div className="flex items-center gap-2.5">
+                    <span className="w-9 h-9 rounded-xl bg-[#166534] text-white flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </span>
+                    <div>
+                      <span className="inline-block px-2 py-0.5 rounded-full bg-[#166534] text-white text-[10px] font-black uppercase tracking-wider">
+                        {isPayPending
+                          ? language === 'te' ? 'యజమాని నిర్ధారణ పెండింగ్' : 'PAYMENT SUBMITTED'
+                          : language === 'te' ? 'చర్య అవసరం' : 'ACTION REQUIRED'}
+                      </span>
+                      <h2 className="text-base sm:text-lg font-black text-[#14532d] mt-0.5">
+                        {language === 'te'
+                          ? 'మీ బుకింగ్ ఆమోదించబడింది!'
+                          : 'YOUR BOOKING HAS BEEN ACCEPTED!'}
+                      </h2>
+                    </div>
+                  </div>
+                  <span className="font-mono text-xs font-bold px-2.5 py-1 rounded-lg bg-white border border-emerald-200 text-slate-800">
+                    #BK-{String(bkId).padStart(5, '0')}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                  {/* Equipment image & identity */}
+                  <div className="md:col-span-5 flex items-center gap-3.5">
+                    <div className="w-20 h-20 rounded-2xl bg-slate-100 border border-slate-200 overflow-hidden flex items-center justify-center shrink-0">
+                      {bk.equipment_image ? (
+                        <img
+                          src={bk.equipment_image}
+                          alt={bk.equipment_name}
+                          className="w-full h-full object-cover"
+                        />
+                      ) : (
+                        <Tractor className="w-9 h-9 text-[#166534]" />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h3 className="text-base font-black text-slate-900 truncate">
+                        {bk.equipment_name}
+                      </h3>
+                      <p className="text-xs text-slate-600 mt-0.5">
+                        {language === 'te' ? 'యజమాని' : 'Owner'}: <strong>{bk.owner_name || 'Owner'}</strong>
+                      </p>
+                      <p className="text-xs text-slate-700 mt-0.5 font-semibold">
+                        {formatDate(bk.start_date)} &rarr; {formatDate(bk.end_date)} ({durationDays}{' '}
+                        {durationDays === 1 ? 'day' : 'days'})
+                      </p>
+                    </div>
+                  </div>
+
+                  {/* Financial summary */}
+                  <div className="md:col-span-4 grid grid-cols-3 gap-2 text-center bg-white rounded-2xl border border-emerald-200 p-3">
+                    <div>
+                      <span className="text-[10px] text-slate-500 block font-semibold">Total</span>
+                      <span className="text-sm font-black text-slate-900">
+                        ₹{totalAmt.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div className="border-x border-slate-200 px-1">
+                      <span className="text-[10px] text-[#166534] block font-bold">20% Advance</span>
+                      <span className="text-sm font-black text-[#166534]">
+                        ₹{advAmt.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] text-slate-500 block font-semibold">Remaining</span>
+                      <span className="text-sm font-bold text-slate-800">
+                        ₹{remAmt.toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Actions */}
+                  <div className="md:col-span-3 flex flex-col gap-2">
+                    {isPayPending ? (
+                      <span className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-amber-100 text-amber-900 border border-amber-300 text-xs font-bold text-center">
+                        <Clock className="w-4 h-4 shrink-0" />
+                        <span>
+                          {language === 'te'
+                            ? 'చెల్లింపు పంపబడింది • నిర్ధారణ కోసం వేచి ఉంది'
+                            : 'Payment Verification Pending'}
+                        </span>
+                      </span>
+                    ) : (
+                      <Link
+                        to={`/farmer/payments?booking_id=${bkId}`}
+                        className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs sm:text-sm font-black shadow-xs transition-colors"
+                      >
+                        <CreditCard className="w-4 h-4" />
+                        <span>{language === 'te' ? '20% అడ్వాన్స్ చెల్లించండి' : 'Pay 20% Advance'}</span>
+                      </Link>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedBooking(bk)
+                        setIsDetailsOpen(true)
+                      }}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-white hover:bg-slate-50 border border-slate-300 text-slate-800 text-xs font-bold cursor-pointer"
+                    >
+                      <Navigation className="w-3.5 h-3.5 text-[#166534]" />
+                      <span>{language === 'te' ? 'పికప్ & వివరాలు చూడండి' : 'Pickup Location & Details'}</span>
+                    </button>
+                  </div>
+                </div>
+
+                {pickupSummary && (
+                  <div className="flex items-start gap-2 px-3.5 py-2.5 rounded-xl bg-white/90 border border-emerald-200 text-xs text-slate-700">
+                    <MapPin className="w-4 h-4 text-[#166534] shrink-0 mt-0.5" />
+                    <span>
+                      <strong>{language === 'te' ? 'పికప్ చిరునామా' : 'Pickup Location'}:</strong>{' '}
+                      {pickupSummary}
+                      {bk.pickup_pin_code ? ` (${bk.pickup_pin_code})` : ''}
+                    </span>
+                  </div>
+                )}
+              </div>
+            )
+          })}
+        </section>
+      )}
+
+      {/* B-PENDING: Submitted Booking Request Summary (including Assisted Booking Admin Info) */}
+      {!loading && pendingBookings.length > 0 && (
+        <section className="space-y-3">
+          {pendingBookings.slice(0, 2).map((bk) => {
+            const bkId = bk.booking_id || bk.id
+            const isAssisted = bk.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(bk.assisted_by_user_id)
+            return (
+              <div
+                key={`pending-${bkId}`}
+                className="rounded-3xl bg-amber-50/70 border border-amber-300 p-5 shadow-2xs flex flex-col md:flex-row md:items-center justify-between gap-4"
+              >
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="px-2.5 py-0.5 rounded-full bg-amber-600 text-white text-[10px] font-black uppercase">
+                      {language === 'te' ? 'యజమాని ఆమోదం పెండింగ్' : 'PENDING OWNER APPROVAL'}
+                    </span>
+                    <span className="font-mono text-xs font-bold text-slate-700 bg-white px-2 py-0.5 rounded border border-amber-200">
+                      #BK-{String(bkId).padStart(5, '0')}
+                    </span>
+                    {isAssisted && (
+                      <span className="px-2.5 py-0.5 rounded-full bg-emerald-100 text-[#166534] text-[11px] font-bold border border-emerald-200">
+                        {language === 'te' ? 'ఏరియా అడ్మిన్ సహాయ బుకింగ్' : 'Created with Area Admin Assistance'}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="text-base font-black text-slate-900">
+                    {language === 'te' ? 'మీ బుకింగ్ అభ్యర్థన పంపబడింది' : 'Your Booking Request Has Been Submitted'}
+                  </h3>
+                  <p className="text-xs sm:text-sm text-slate-700">
+                    <strong>{bk.equipment_name}</strong> &bull; Owner: <strong>{bk.owner_name || 'Owner'}</strong> &bull;{' '}
+                    {formatDate(bk.start_date)} &rarr; {formatDate(bk.end_date)} &bull; Total:{' '}
+                    <strong>₹{Number(bk.total_amount || 0).toLocaleString('en-IN')}</strong>
+                  </p>
+                  {isAssisted && bk.assisted_by_name && (
+                    <p className="text-xs font-semibold text-[#166534]">
+                      Assisting Area Admin: {bk.assisted_by_name}
+                      {bk.assisted_by_phone ? ` (${bk.assisted_by_phone})` : ''}
+                    </p>
+                  )}
+                </div>
+                <Link
+                  to={`/farmer/bookings?booking_id=${bkId}`}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-50 border border-amber-300 text-amber-950 text-xs sm:text-sm font-bold shrink-0"
+                >
+                  <span>{language === 'te' ? 'బుకింగ్ చూడండి' : 'Track Booking'}</span>
+                  <ChevronRight className="w-4 h-4" />
+                </Link>
+              </div>
+            )
+          })}
+        </section>
+      )}
+
+      {/* B0. Unrated Completed Rental Experience Prompt (Part 9) */}
+      {!loading && unratedCompletedBookings.length > 0 && (
+        <section className="space-y-3">
+          <div className="flex items-center gap-2 text-slate-900">
+            <Star className="w-5 h-5 text-amber-500 fill-amber-400" />
+            <h2 className="text-base sm:text-lg font-black">
+              {language === 'te' ? 'పూర్తయిన అద్దె అనుభవాన్ని రేట్ చేయండి' : 'Rate Your Completed Rental'}
+            </h2>
+          </div>
+          <BookingRatingWidget
+            bookingId={unratedCompletedBookings[0].booking_id || unratedCompletedBookings[0].id}
+            equipmentName={unratedCompletedBookings[0].equipment_name}
+            isTe={language === 'te'}
+            onRated={handleBookingRated}
+          />
+        </section>
+      )}
 
       {/* B. Important Updates & Next Actions */}
       <DashboardImportantUpdates role="FARMER" actionAlerts={farmerActionAlerts} />

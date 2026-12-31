@@ -35,10 +35,22 @@ export default function DashboardImportantUpdates({
 
   const getToneStyle = (priority) => {
     switch (String(priority || '').toUpperCase()) {
+      case 'HIGH':
+      case 'HIGH_PRIORITY':
+        return {
+          wrap: 'bg-red-50 border-red-300 text-red-950',
+          badge: 'bg-red-700 text-white',
+          badgeLabel: isTe ? 'అత్యవసరం' : 'HIGH PRIORITY',
+          icon: AlertTriangle,
+          iconClass: 'text-red-700',
+          btn: 'bg-red-700 hover:bg-red-800 text-white',
+        }
       case 'ACTION':
       case 'WARNING':
         return {
           wrap: 'bg-amber-50 border-amber-300 text-amber-950',
+          badge: 'bg-amber-700 text-white',
+          badgeLabel: isTe ? 'చర్య అవసరం' : 'ACTION REQUIRED',
           icon: AlertTriangle,
           iconClass: 'text-amber-700',
           btn: 'bg-amber-700 hover:bg-amber-800 text-white',
@@ -46,6 +58,8 @@ export default function DashboardImportantUpdates({
       case 'SUCCESS':
         return {
           wrap: 'bg-emerald-50 border-emerald-300 text-emerald-950',
+          badge: 'bg-[#166534] text-white',
+          badgeLabel: isTe ? 'సిద్ధంగా ఉంది' : 'ACTION REQUIRED',
           icon: CheckCircle2,
           iconClass: 'text-[#166534]',
           btn: 'bg-[#166534] hover:bg-[#14532d] text-white',
@@ -53,6 +67,8 @@ export default function DashboardImportantUpdates({
       default:
         return {
           wrap: 'bg-blue-50 border-blue-200 text-slate-900',
+          badge: 'bg-blue-700 text-white',
+          badgeLabel: isTe ? 'సమాచారం' : 'INFORMATION',
           icon: Info,
           iconClass: 'text-blue-700',
           btn: 'bg-blue-700 hover:bg-blue-800 text-white',
@@ -106,6 +122,9 @@ export default function DashboardImportantUpdates({
                 <div className="flex items-start gap-2.5">
                   <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${style.iconClass}`} />
                   <div className="min-w-0">
+                    <span className={`inline-block px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider mb-1 ${style.badge}`}>
+                      {style.badgeLabel}
+                    </span>
                     <p className="text-sm font-black">{alert.title}</p>
                     <p className="text-xs opacity-90 mt-0.5 leading-relaxed">{alert.message}</p>
                   </div>

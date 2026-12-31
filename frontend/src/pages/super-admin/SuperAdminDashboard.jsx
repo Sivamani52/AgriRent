@@ -25,6 +25,7 @@ import SpeakButton from '../../components/common/SpeakButton'
 import DashboardImportantUpdates from '../../components/notifications/DashboardImportantUpdates'
 import { getFriendlyBookingStatus } from '../../i18n/statusLabels'
 import { DashboardSkeleton } from '../../components/common/Skeleton'
+import UserAvatar from '../../components/common/UserAvatar'
 
 export default function SuperAdminDashboard() {
   const { user } = useAuth()
@@ -48,6 +49,8 @@ export default function SuperAdminDashboard() {
     pendingComplaints: 0,
     unresolvedEscalations: 0,
     unassignedUsers: 0,
+    pendingAreaAdminApps: 0,
+    totalAreaAdminApps: 0,
   })
 
   const [recentUsers, setRecentUsers] = useState([])
@@ -72,6 +75,7 @@ export default function SuperAdminDashboard() {
       superAdminService.getBookings({ status: 'COMPLETED', limit: 1 }).catch(() => null),
       superAdminService.getDisputesDashboard().catch(() => null),
       allocationService.getSuperAdminAllocationsOverview().catch(() => null),
+      superAdminService.getAreaAdminApplications().catch(() => null),
     ])
       .then(([
         usersRes,
@@ -87,6 +91,7 @@ export default function SuperAdminDashboard() {
         completedBRes,
         disputesRes,
         allocRes,
+        aaAppsRes,
       ]) => {
         if (!isMounted) return
 
@@ -120,6 +125,8 @@ export default function SuperAdminDashboard() {
           unassignedUsers: Array.isArray(allocRes?.data?.awaitingUsers)
             ? allocRes.data.awaitingUsers.length
             : 0,
+          pendingAreaAdminApps: aaAppsRes?.stats?.pending ?? 0,
+          totalAreaAdminApps: aaAppsRes?.stats?.total ?? 0,
         })
 
         setRecentUsers(usersList.slice(0, 5))
@@ -316,20 +323,23 @@ export default function SuperAdminDashboard() {
       {/* Welcome Banner */}
       <div className="rounded-3xl bg-[#166534] text-white p-6 sm:p-8 shadow-sm relative overflow-hidden">
         <div className="relative z-10 flex flex-col lg:flex-row lg:items-center justify-between gap-5">
-          <div className="space-y-2">
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold text-[#f0fdf4]">
-                <Shield className="w-3.5 h-3.5 text-[#22c55e]" />
-                <span>Platform Governance &bull; SUPER_ADMIN</span>
+          <div className="flex items-start gap-4">
+            <UserAvatar user={user} size="lg" className="border-2 border-white/30 shadow-md hidden sm:flex" />
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-white/15 text-xs font-bold text-[#f0fdf4]">
+                  <Shield className="w-3.5 h-3.5 text-[#22c55e]" />
+                  <span>Platform Governance &bull; SUPER_ADMIN</span>
+                </div>
+                <SpeakButton text={`${t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Admin' })}. ${t('sa.dash.subtitle')}`} size="sm" />
               </div>
-              <SpeakButton text={`${t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Admin' })}. ${t('sa.dash.subtitle')}`} size="sm" />
+              <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
+                {t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Administrator' })}
+              </h1>
+              <p className="text-sm text-emerald-100 max-w-2xl leading-relaxed">
+                {t('sa.dash.subtitle')}
+              </p>
             </div>
-            <h1 className="text-2xl sm:text-3xl font-black tracking-tight">
-              {t('common.welcome', { name: user?.full_name || user?.fullName || 'Super Administrator' })}
-            </h1>
-            <p className="text-sm text-emerald-100 max-w-2xl leading-relaxed">
-              {t('sa.dash.subtitle')}
-            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
@@ -360,7 +370,7 @@ export default function SuperAdminDashboard() {
             ? [
                 {
                   id: 'sa-escalations',
-                  priority: 'ACTION',
+                  priority: 'HIGH',
                   title: `${stats.unresolvedEscalations} Escalated Problem(s) Need Final Decision`,
                   message: 'Problems escalated by Area Admins await your binding resolution.',
                   to: '/super-admin/escalations',
@@ -368,11 +378,23 @@ export default function SuperAdminDashboard() {
                 },
               ]
             : []),
+          ...(stats.pendingAreaAdminApps > 0
+            ? [
+                {
+                  id: 'sa-aa-apps',
+                  priority: 'HIGH',
+                  title: `${stats.pendingAreaAdminApps} Area Admin Application(s) Pending Verification`,
+                  message: 'Review self-registered Area Admin applicants and assign jurisdictions.',
+                  to: '/super-admin/area-admin-applications',
+                  ctaLabel: 'Review Applications',
+                },
+              ]
+            : []),
           ...(stats.unassignedUsers > 0
             ? [
                 {
                   id: 'sa-unassigned',
-                  priority: 'ACTION',
+                  priority: 'HIGH',
                   title: `${stats.unassignedUsers} Farmer/Owner(s) Awaiting Area Admin Assignment`,
                   message: 'Assign an eligible Area Admin or adjust workload limits.',
                   to: '/super-admin/allocations',
@@ -409,6 +431,7 @@ export default function SuperAdminDashboard() {
           {[
             { label: t('sa.sec.overview'), to: '/super-admin/dashboard' },
             { label: t('sa.sec.areaAdmins'), to: '/super-admin/area-admins' },
+            { label: 'AREA ADMIN APPLICATIONS', to: '/super-admin/area-admin-applications' },
             { label: t('nav.sa.allocations'), to: '/super-admin/allocations' },
             { label: t('sa.sec.owners'), to: '/super-admin/users?role=OWNER' },
             { label: t('sa.sec.farmers'), to: '/super-admin/users?role=FARMER' },
@@ -478,6 +501,24 @@ export default function SuperAdminDashboard() {
           </div>
 
           <div className="space-y-3">
+            {/* Area Admin Applications Queue Alert */}
+            <div className="p-3.5 rounded-2xl bg-[#f0fdf4] border border-green-200 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-xs font-bold text-[#166534]">
+                  {stats.pendingAreaAdminApps} Pending Area Admin Applications ({stats.totalAreaAdminApps} Total)
+                </p>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  Verify applicant location & office details before granting Area Admin access.
+                </p>
+              </div>
+              <Link
+                to="/super-admin/area-admin-applications"
+                className="px-3 py-1.5 rounded-xl bg-[#166534] text-white text-xs font-bold hover:bg-[#14532d] shrink-0"
+              >
+                Review Apps
+              </Link>
+            </div>
+
             {/* Escalated Disputes Alert */}
             <div className="p-3.5 rounded-2xl bg-red-50/70 border border-red-200 flex items-center justify-between gap-3">
               <div>

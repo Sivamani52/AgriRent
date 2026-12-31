@@ -14,11 +14,57 @@ export const allocationService = {
    * Farmer / Owner: Create a new assistance request routed to assigned Area Admin
    * POST /api/assistance-requests
    */
-  async createAssistanceRequest({ category, description }) {
+  async createAssistanceRequest({ category, description, attachment = null }) {
+    if (attachment) {
+      const formData = new FormData()
+      formData.append('category', category)
+      formData.append('description', description)
+      formData.append('attachment', attachment)
+      const response = await api.post('/assistance-requests', formData, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      })
+      return response.data
+    }
     const response = await api.post('/assistance-requests', {
       category,
       description,
     })
+    return response.data
+  },
+
+  /**
+   * Area Admin: View own public profile & separate office address
+   * GET /api/area-admin/public-profile
+   */
+  async getMyAreaAdminPublicProfile() {
+    const response = await api.get('/area-admin/public-profile')
+    return response.data
+  },
+
+  /**
+   * Area Admin: Update own public profile & separate office address
+   * PUT /api/area-admin/public-profile
+   */
+  async updateMyAreaAdminPublicProfile(payload) {
+    const response = await api.put('/area-admin/public-profile', payload)
+    return response.data
+  },
+
+  /**
+   * Super Admin: View an Area Admin's public profile
+   * GET /api/admin/super/area-admins/:areaAdminId/public-profile
+   */
+  async getSuperAdminAreaAdminPublicProfile(areaAdminId) {
+    const response = await api.get(`/admin/super/area-admins/${areaAdminId}/public-profile`)
+    return response.data
+  },
+
+  /**
+   * Super Admin: Update an Area Admin's public profile
+   * PUT /api/admin/super/area-admins/:areaAdminId/public-profile
+   */
+  async updateSuperAdminAreaAdminPublicProfile(areaAdminId, payload) {
+    const response = await api.put(`/admin/super/area-admins/${areaAdminId}/public-profile`, payload)
     return response.data
   },
 

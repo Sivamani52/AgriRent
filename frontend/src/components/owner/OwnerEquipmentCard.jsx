@@ -16,6 +16,7 @@ import {
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import equipmentService from '../../services/equipmentService'
+import { StarRatingDisplay } from '../common/StarRating'
 
 export default function OwnerEquipmentCard({
   equipment,
@@ -39,6 +40,8 @@ export default function OwnerEquipmentCard({
     verification_remarks,
     thumbnail_url,
     location_id,
+    average_rating,
+    total_reviews,
   } = equipment
 
   const getVerificationBadge = (vStatus) => {
@@ -231,7 +234,10 @@ export default function OwnerEquipmentCard({
             <h3 className="text-base font-extrabold text-slate-900 group-hover:text-emerald-700 transition-colors line-clamp-1">
               {name}
             </h3>
-            <div className="flex items-center text-xs text-slate-500 space-x-1 mt-0.5">
+            <div className="mt-1">
+              <StarRatingDisplay averageRating={average_rating} totalReviews={total_reviews} compact />
+            </div>
+            <div className="flex items-center text-xs text-slate-500 space-x-1 mt-1">
               <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               <span>Location Area #{location_id || 'Primary'}</span>
             </div>

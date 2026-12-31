@@ -19,6 +19,7 @@ import {
 import toast from 'react-hot-toast'
 import useLanguage from '../../hooks/useLanguage'
 import bookingService from '../../services/bookingService'
+import { BookingRatingWidget } from '../common/StarRating'
 
 export default function BookingDetailsModal({ booking, isOpen, onClose, onBookingUpdated }) {
   const { language } = useLanguage()
@@ -230,6 +231,13 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
                 )}
               </div>
             )}
+
+            {(booking.booking_source === 'AREA_ADMIN_ASSISTED' || booking.assisted_by_user_id) && (
+              <div className="pt-2 border-t border-slate-200/60 text-emerald-900 bg-emerald-50/80 px-2.5 py-2 rounded-xl text-[11px] font-semibold">
+                Booked with Area Admin assistance{booking.assisted_by_name ? `: ${booking.assisted_by_name}` : ''}
+                {booking.assisted_by_phone ? ` (${booking.assisted_by_phone})` : ''}
+              </div>
+            )}
           </div>
 
           {/* Pickup Location Card (Shown ONLY after owner accepts booking) */}
@@ -340,19 +348,31 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
                 </div>
               )}
 
-              {/* Large Get Directions CTA */}
-              {directionsUrl && (
-                <a
-                  href={directionsUrl}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="w-full py-3.5 px-4 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-sm font-black flex items-center justify-center gap-2 shadow-sm transition-colors"
-                >
-                  <Navigation className="w-4 h-4" />
-                  <span>{isTe ? 'గూగుల్ మ్యాప్స్‌లో దిశలు చూడండి (Get Directions)' : 'Get Directions'}</span>
-                  <ExternalLink className="w-4 h-4" />
-                </a>
-              )}
+              {/* Large Get Directions & Call Owner CTAs */}
+              <div className="flex flex-col sm:flex-row gap-2.5">
+                {directionsUrl && (
+                  <a
+                    href={directionsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="flex-1 py-3.5 px-4 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-sm font-black flex items-center justify-center gap-2 shadow-sm transition-colors"
+                  >
+                    <Navigation className="w-4 h-4 shrink-0" />
+                    <span>{isTe ? 'గూగుల్ మ్యాప్స్‌లో దిశలు చూడండి (Get Directions)' : 'Get Directions'}</span>
+                    <ExternalLink className="w-4 h-4 shrink-0" />
+                  </a>
+                )}
+
+                {booking.owner_phone && (
+                  <a
+                    href={`tel:+91${String(booking.owner_phone).replace(/\D/g, '').slice(-10)}`}
+                    className="sm:w-auto py-3.5 px-4 rounded-xl bg-white hover:bg-green-50 text-[#166534] border-2 border-[#166534] text-sm font-black flex items-center justify-center gap-2 shadow-xs transition-colors"
+                  >
+                    <Phone className="w-4 h-4 shrink-0" />
+                    <span>{isTe ? 'యజమానికి కాల్ చేయండి' : 'Call Owner'}</span>
+                  </a>
+                )}
+              </div>
             </div>
           ) : (
             <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex items-center gap-2.5 text-slate-600">
@@ -403,6 +423,25 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
               <span>₹{Number(booking.advance_amount || 0).toLocaleString('en-IN')}</span>
             </div>
           </div>
+
+          {/* 5-Star Rating Section for Completed Bookings */}
+          {booking.status === 'COMPLETED' && (
+            <BookingRatingWidget
+              bookingId={booking.booking_id || booking.id}
+              equipmentName={booking.equipment_name}
+              initialRating={booking.farmer_rating || 0}
+              initialReviewText={booking.farmer_review_text || ''}
+              hasRated={Boolean(booking.rating_id)}
+              isTe={isTe}
+              onRated={(saved) => {
+                onBookingUpdated?.(booking.booking_id || booking.id, booking.status, {
+                  rating_id: saved?.id || booking.rating_id || true,
+                  farmer_rating: saved?.rating,
+                  farmer_review_text: saved?.review_text,
+                })
+              }}
+            />
+          )}
 
           {/* Cancellation reason if cancelled */}
           {booking.cancellation_reason && (

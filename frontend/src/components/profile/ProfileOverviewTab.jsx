@@ -168,19 +168,28 @@ export default function ProfileOverviewTab({ user, locationData, onEditClick }) 
             )}
           </div>
 
-          {locationData ? (
+          {locationData || user?.geo_district || user?.geo_village ? (
             <div className="space-y-3 text-sm">
               <div className="p-3 bg-emerald-50/70 border border-emerald-100 rounded-xl">
                 <div className="text-xs font-medium text-emerald-800 uppercase tracking-wide">
-                  Administrative Area
+                  Administrative / Registered Area
                 </div>
                 <div className="text-base font-bold text-emerald-950 mt-0.5">
-                  {locationData.village}, {locationData.mandal} Mandal
+                  {[user?.geo_village || locationData?.village, (user?.geo_mandal || locationData?.mandal) ? `${user?.geo_mandal || locationData?.mandal} Mandal` : ''].filter(Boolean).join(', ')}
                 </div>
                 <div className="text-xs text-emerald-700 mt-0.5">
-                  {locationData.district} District, {locationData.state}
-                  {locationData.panchayat && ` • ${locationData.panchayat} Panchayat`}
+                  {[
+                    (user?.geo_district || locationData?.district) ? `${user?.geo_district || locationData?.district} District` : '',
+                    user?.geo_state || locationData?.state,
+                    (user?.geo_pin_code || locationData?.pin_code) ? `PIN: ${user?.geo_pin_code || locationData?.pin_code}` : '',
+                  ].filter(Boolean).join(', ')}
+                  {locationData?.panchayat && ` • ${locationData.panchayat} Panchayat`}
                 </div>
+                {user?.geo_latitude && user?.geo_longitude && (
+                  <div className="text-[11px] font-medium text-emerald-800 mt-1">
+                    Coordinates ({user?.geo_location_source || 'MANUAL'}): {user.geo_latitude}, {user.geo_longitude}
+                  </div>
+                )}
               </div>
 
               {user?.address && (

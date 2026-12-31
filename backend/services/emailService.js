@@ -7,26 +7,66 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const TEMPLATES_DIR = path.resolve(__dirname, '../templates');
 
-// In-memory record of dispatched emails for testing and audit logs
+// In-memory record of email dispatch attempts for auditing & diagnostics (bounded at 500 entries)
 const sentEmailsLog = [];
 
 let brevoClient = null;
+let cachedApiKey = null;
+
+function resolveApiKey() {
+  return String(process.env.BREVO_API_KEY || process.env.brevo_key || '').trim();
+}
 
 function getBrevoClient() {
-  const apiKey = process.env.BREVO_API_KEY || process.env.brevo_key;
+  const apiKey = resolveApiKey();
   if (!apiKey) {
     return null;
   }
-  if (!brevoClient) {
+  if (!brevoClient || cachedApiKey !== apiKey) {
     brevoClient = new BrevoClient({ apiKey });
+    cachedApiKey = apiKey;
   }
   return brevoClient;
 }
 
+function recordEmailAttempt(entry) {
+  if (sentEmailsLog.length >= 500) {
+    sentEmailsLog.shift();
+  }
+  sentEmailsLog.push(entry);
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function extractBrevoErrorInfo(err) {
+  const statusCode =
+    err?.statusCode ||
+    err?.status ||
+    err?.response?.statusCode ||
+    err?.response?.status ||
+    null;
+  const rawBody =
+    typeof err?.body === 'string'
+      ? err.body
+      : err?.body
+      ? JSON.stringify(err.body)
+      : err?.message || 'Unknown Brevo error';
+  const ipUnauthorized =
+    statusCode === 401 &&
+    /unrecognised ip|authorised_ips|authorized_ips|unauthorized/i.test(rawBody);
+
+  const isTransient =
+    statusCode === 429 ||
+    (Number(statusCode) >= 500 && Number(statusCode) < 600) ||
+    /ECONNRESET|ETIMEDOUT|ENOTFOUND|network|fetch failed/i.test(rawBody);
+
+  return { statusCode, rawBody, ipUnauthorized, isTransient };
+}
+
 /**
  * Escapes special HTML characters to prevent XSS / injection in email templates
- * @param {any} val
- * @returns {string}
  */
 export function escapeHtml(val) {
   if (val === null || val === undefined) return '';
@@ -40,8 +80,6 @@ export function escapeHtml(val) {
 
 /**
  * Validates email format strictly
- * @param {string} email
- * @returns {boolean}
  */
 export function isValidEmail(email) {
   if (!email || typeof email !== 'string') return false;
@@ -50,10 +88,7 @@ export function isValidEmail(email) {
 }
 
 /**
- * Reads and renders an HTML template with variable replacement
- * @param {string} templateName - e.g. 'otpEmail.html'
- * @param {object} data - Key-value map of variables
- * @returns {string} - Rendered HTML
+ * Reads and renders an HTML template with variable replacement & HTML escaping
  */
 export function renderTemplate(templateName, data = {}) {
   const layoutPath = path.join(TEMPLATES_DIR, 'baseLayout.html');
@@ -64,17 +99,16 @@ export function renderTemplate(templateName, data = {}) {
 
   try {
     layoutHtml = fs.readFileSync(layoutPath, 'utf8');
-  } catch (err) {
+  } catch {
     layoutHtml = '<html><body>{{{bodyContent}}}</body></html>';
   }
 
   try {
     bodyHtml = fs.readFileSync(templatePath, 'utf8');
-  } catch (err) {
+  } catch {
     bodyHtml = `<p>${escapeHtml(data.message || '')}</p>`;
   }
 
-  // Handle conditional sections {{#key}}content{{/key}}
   for (const [key, value] of Object.entries(data)) {
     const sectionRegex = new RegExp(`{{#${key}}}([\\s\\S]*?){{/${key}}}`, 'g');
     if (value) {
@@ -83,16 +117,13 @@ export function renderTemplate(templateName, data = {}) {
       bodyHtml = bodyHtml.replace(sectionRegex, '');
     }
   }
-  // Clear any remaining false conditional sections
   bodyHtml = bodyHtml.replace(/{{#[a-zA-Z0-9_]+}}[\s\S]*?{{\/[a-zA-Z0-9_]+}}/g, '');
 
-  // Handle variable replacements in body {{key}} (with HTML escaping)
   for (const [key, value] of Object.entries(data)) {
     const varRegex = new RegExp(`{{${key}}}`, 'g');
     bodyHtml = bodyHtml.replace(varRegex, value !== undefined && value !== null ? escapeHtml(value) : '');
   }
 
-  // Inject body into layout
   let finalHtml = layoutHtml.replace('{{{bodyContent}}}', bodyHtml);
   finalHtml = finalHtml.replace(/{{title}}/g, escapeHtml(data.title || 'AgriRent Notification'));
 
@@ -100,18 +131,97 @@ export function renderTemplate(templateName, data = {}) {
 }
 
 /**
+ * Safe live diagnostics for Brevo API authentication & verified senders.
+ * Never exposes API keys.
+ */
+export async function verifyBrevoConnection() {
+  const apiKey = resolveApiKey();
+  const senderEmail = process.env.BREVO_SENDER_EMAIL || 'support@agrirent.com';
+  const senderName = process.env.BREVO_SENDER_NAME || 'AgriRent';
+
+  if (!apiKey) {
+    return {
+      configured: false,
+      apiAuthenticated: false,
+      ipBlocked: false,
+      senderEmail,
+      senderName,
+      verifiedSenders: [],
+      error: 'BREVO_API_KEY is not configured'
+    };
+  }
+
+  try {
+    const accRes = await fetch('https://api.brevo.com/v3/account', {
+      headers: { 'api-key': apiKey, accept: 'application/json' }
+    });
+    const accText = await accRes.text();
+    let accJson = {};
+    try {
+      accJson = JSON.parse(accText);
+    } catch {
+      accJson = { message: accText };
+    }
+
+    if (!accRes.ok) {
+      const ipBlocked =
+        accRes.status === 401 &&
+        /unrecognised ip|authorised_ips|authorized_ips|unauthorized/i.test(accText);
+      return {
+        configured: true,
+        apiAuthenticated: false,
+        statusCode: accRes.status,
+        ipBlocked,
+        senderEmail,
+        senderName,
+        verifiedSenders: [],
+        error: accJson.message || `Brevo HTTP ${accRes.status}`
+      };
+    }
+
+    let verifiedSenders = [];
+    try {
+      const sndRes = await fetch('https://api.brevo.com/v3/senders', {
+        headers: { 'api-key': apiKey, accept: 'application/json' }
+      });
+      if (sndRes.ok) {
+        const sndJson = await sndRes.json();
+        verifiedSenders = (sndJson?.senders || [])
+          .filter((s) => s.active)
+          .map((s) => s.email);
+      }
+    } catch {
+      // ignore sender list failure if account authenticated
+    }
+
+    return {
+      configured: true,
+      apiAuthenticated: true,
+      statusCode: 200,
+      ipBlocked: false,
+      senderEmail,
+      senderName,
+      senderVerified: verifiedSenders.includes(senderEmail.toLowerCase()),
+      verifiedSenders
+    };
+  } catch (err) {
+    return {
+      configured: true,
+      apiAuthenticated: false,
+      ipBlocked: false,
+      senderEmail,
+      senderName,
+      verifiedSenders: [],
+      error: err.message
+    };
+  }
+}
+
+/**
  * Primary dispatch function for Brevo Transactional Email
- * Guaranteed NON-BLOCKING: Does not throw or break calling business logic
- *
- * @param {object} params
- * @param {string} params.to - Recipient email
- * @param {string} [params.toName] - Recipient display name
- * @param {string} params.subject - Email subject line
- * @param {string} [params.template] - Template file name in backend/templates
- * @param {object} [params.templateData] - Template variables
- * @param {string} [params.htmlContent] - Explicit HTML override
- * @param {string} [params.textContent] - Plain text content
- * @returns {Promise<{success: boolean, messageId?: string, error?: string}>}
+ * - Non-blocking: never crashes business workflows on email failure
+ * - Retries transient network / 429 / 5xx errors with short backoff
+ * - Never marks failed deliveries as sent
  */
 export async function sendEmail({
   to,
@@ -124,7 +234,7 @@ export async function sendEmail({
 }) {
   if (!to || !isValidEmail(to)) {
     console.warn(`[Brevo Email Warning] Invalid recipient email address: "${to}". Skipping dispatch.`);
-    return { success: false, reason: 'INVALID_EMAIL' };
+    return { success: false, status: 'SKIPPED_INVALID', reason: 'INVALID_EMAIL' };
   }
 
   let finalHtml = htmlContent;
@@ -133,72 +243,101 @@ export async function sendEmail({
       finalHtml = renderTemplate(template, { recipientName: toName, ...templateData });
     } catch (tplErr) {
       console.error(`[Brevo Email Warning] Template rendering failed for ${template}:`, tplErr.message);
-      finalHtml = `<p>${templateData.message || subject}</p>`;
+      finalHtml = `<p>${escapeHtml(templateData.message || subject)}</p>`;
     }
   }
 
+  const normalizedTo = to.trim().toLowerCase();
   const senderEmail = process.env.BREVO_SENDER_EMAIL || 'support@agrirent.com';
   const senderName = process.env.BREVO_SENDER_NAME || 'AgriRent';
 
-  const emailRecord = {
-    to: to.trim().toLowerCase(),
+  const client = getBrevoClient();
+  if (!client) {
+    recordEmailAttempt({
+      to: normalizedTo,
+      toName,
+      subject,
+      template,
+      status: 'MOCKED',
+      timestamp: new Date().toISOString()
+    });
+    console.log(`[Brevo Email DevLog] BREVO_API_KEY not set. Logged email preview: "${subject}" -> ${normalizedTo}`);
+    return { success: true, mock: true, status: 'MOCKED', recipient: normalizedTo, subject };
+  }
+
+  const maxAttempts = 3;
+  let lastInfo = null;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      const response = await client.transactionalEmails.sendTransacEmail({
+        sender: { email: senderEmail, name: senderName },
+        to: [{ email: normalizedTo, name: toName || 'AgriRent User' }],
+        subject,
+        htmlContent: finalHtml,
+        ...(textContent ? { textContent } : {})
+      });
+
+      const messageId = response?.messageId || 'accepted';
+      recordEmailAttempt({
+        to: normalizedTo,
+        toName,
+        subject,
+        template,
+        status: 'SENT',
+        messageId,
+        attempts: attempt,
+        timestamp: new Date().toISOString()
+      });
+
+      return {
+        success: true,
+        status: 'SENT',
+        messageId,
+        recipient: normalizedTo,
+        attempts: attempt
+      };
+    } catch (err) {
+      lastInfo = extractBrevoErrorInfo(err);
+      if (!lastInfo.isTransient || attempt === maxAttempts) {
+        break;
+      }
+      await delayMs(400 * attempt);
+    }
+  }
+
+  if (lastInfo?.ipUnauthorized) {
+    console.error(
+      `[Brevo Email Error 401] Server outbound IP is not authorized in Brevo (Security -> Authorised IPs). Failed "${subject}" -> ${normalizedTo}`
+    );
+  } else {
+    console.error(
+      `[Brevo Email Error] Failed sending "${subject}" to ${normalizedTo}: HTTP ${lastInfo?.statusCode || 'ERR'} - ${lastInfo?.rawBody || 'Unknown error'}`
+    );
+  }
+
+  recordEmailAttempt({
+    to: normalizedTo,
     toName,
     subject,
     template,
-    templateData,
-    htmlContent: finalHtml,
+    status: 'FAILED',
+    statusCode: lastInfo?.statusCode || null,
+    ipUnauthorized: Boolean(lastInfo?.ipUnauthorized),
+    error: lastInfo?.rawBody || 'Delivery failed',
     timestamp: new Date().toISOString()
+  });
+
+  return {
+    success: false,
+    status: 'FAILED',
+    statusCode: lastInfo?.statusCode || null,
+    ipUnauthorized: Boolean(lastInfo?.ipUnauthorized),
+    error: lastInfo?.rawBody || 'Delivery failed',
+    recipient: normalizedTo
   };
-
-  // Keep an in-memory record for test asserts and auditing, capped at 500 entries
-  if (sentEmailsLog.length >= 500) {
-    sentEmailsLog.shift();
-  }
-  sentEmailsLog.push(emailRecord);
-
-  // If in automated test mode without valid remote network or if Brevo key is missing, return success record
-  const client = getBrevoClient();
-  if (!client) {
-    console.log(`[Brevo Email DevLog] Brevo API key not set. Email logged to sentEmailsLog: ${subject} -> ${to}`);
-    return { success: true, mock: true, recipient: to, subject };
-  }
-
-  try {
-    const response = await client.transactionalEmails.sendTransacEmail({
-      sender: {
-        email: senderEmail,
-        name: senderName
-      },
-      to: [
-        {
-          email: to.trim().toLowerCase(),
-          name: toName || 'AgriRent User'
-        }
-      ],
-      subject,
-      htmlContent: finalHtml,
-      ...(textContent ? { textContent } : {})
-    });
-
-    return {
-      success: true,
-      messageId: response?.messageId || 'sent',
-      recipient: to
-    };
-  } catch (err) {
-    // Non-blocking error handling
-    console.error(`[Brevo Email Error] Failed sending "${subject}" to ${to}: ${err.message}`);
-    return {
-      success: false,
-      error: err.message,
-      recipient: to
-    };
-  }
 }
 
-/**
- * Testing & verification helpers
- */
 export function getSentEmails() {
   return [...sentEmailsLog];
 }
@@ -210,7 +349,7 @@ export function clearSentEmails() {
 export function getLastEmailFor(email) {
   if (!email) return null;
   const normalized = email.trim().toLowerCase();
-  for (let i = sentEmailsLog.length - 1; i >= 0; i--) {
+  for (let i = sentEmailsLog.length - 1; i >= 0; i -= 1) {
     if (sentEmailsLog[i].to === normalized) {
       return sentEmailsLog[i];
     }
@@ -222,6 +361,8 @@ export default {
   sendEmail,
   renderTemplate,
   isValidEmail,
+  escapeHtml,
+  verifyBrevoConnection,
   getSentEmails,
   clearSentEmails,
   getLastEmailFor

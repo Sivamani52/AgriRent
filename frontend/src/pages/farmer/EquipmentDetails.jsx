@@ -14,9 +14,13 @@ import {
   Loader2,
   Video,
   Clock,
+  Star,
+  Navigation,
 } from 'lucide-react'
 import useLanguage from '../../hooks/useLanguage'
 import equipmentService from '../../services/equipmentService'
+import ratingService from '../../services/ratingService'
+import { StarRatingDisplay } from '../../components/common/StarRating'
 import BookingModal from '../../components/farmer/BookingModal'
 import BookingProgressSteps from '../../components/farmer/BookingProgressSteps'
 import SpeakButton from '../../components/common/SpeakButton'
@@ -28,6 +32,7 @@ export default function EquipmentDetails() {
   const { language, t } = useLanguage()
 
   const [equipment, setEquipment] = useState(null)
+  const [ratingsData, setRatingsData] = useState({ averageRating: 0, totalReviews: 0, reviews: [] })
   const [selectedMediaIndex, setSelectedMediaIndex] = useState(0)
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState(null)
@@ -40,13 +45,19 @@ export default function EquipmentDetails() {
       try {
         setIsLoading(true)
         setError(null)
-        const res = await equipmentService.getEquipmentById(equipmentId)
+        const [res, ratRes] = await Promise.all([
+          equipmentService.getEquipmentById(equipmentId),
+          ratingService.getEquipmentRatings(equipmentId).catch(() => null),
+        ])
         if (!isMounted) return
         if (res?.success && res.data) {
           setEquipment(res.data)
         } else {
           setEquipment(null)
           setError(res?.message || 'Equipment not found.')
+        }
+        if (ratRes?.success && ratRes.data) {
+          setRatingsData(ratRes.data)
         }
       } catch (err) {
         if (!isMounted) return
@@ -203,15 +214,67 @@ export default function EquipmentDetails() {
                   : 'This farm equipment has been checked and approved by your local Area Administrator.')}
             </p>
           </div>
+
+          {/* 5-Star Ratings & Reviews Section */}
+          <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-base sm:text-lg font-extrabold text-slate-900 flex items-center gap-2">
+                <Star className="w-5 h-5 text-amber-500 fill-amber-400" />
+                <span>{language === 'te' ? 'రైతుల రేటింగ్‌లు & సమీక్షలు' : 'Farmer Ratings & Reviews'}</span>
+              </h3>
+              <StarRatingDisplay
+                averageRating={ratingsData.averageRating || equipment.average_rating || 0}
+                totalReviews={ratingsData.totalReviews || equipment.total_reviews || 0}
+                isTe={language === 'te'}
+              />
+            </div>
+
+            {Array.isArray(ratingsData.reviews) && ratingsData.reviews.length > 0 ? (
+              <div className="space-y-3">
+                {ratingsData.reviews.map((rev) => (
+                  <div key={rev.id} className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-sm font-bold text-slate-900">{rev.farmer_name || 'Farmer'}</span>
+                      <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-amber-100 text-amber-900 text-xs font-black">
+                        <Star className="w-3.5 h-3.5 fill-amber-400 text-amber-500" />
+                        {rev.rating} / 5
+                      </span>
+                    </div>
+                    {rev.review_text && (
+                      <p className="text-sm text-slate-700 leading-relaxed">{rev.review_text}</p>
+                    )}
+                    <p className="text-xs text-slate-500">
+                      {new Date(rev.created_at).toLocaleDateString(language === 'te' ? 'te-IN' : 'en-IN', {
+                        day: 'numeric',
+                        month: 'short',
+                        year: 'numeric',
+                      })}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="p-4 rounded-2xl bg-slate-50 border border-dashed border-slate-200 text-sm text-slate-600">
+                {language === 'te'
+                  ? 'ఇంకా రేటింగ్‌లు లేవు. మొదట సమీక్ష ఇచ్చిన రైతు అవ్వండి!'
+                  : 'No ratings yet. Be the first to review!'}
+              </div>
+            )}
+          </div>
         </div>
 
         <div className="lg:col-span-5 space-y-5">
           <div className="bg-white rounded-3xl border border-slate-200 p-6 shadow-2xs space-y-5">
-            <div className="space-y-1.5">
+            <div className="space-y-2">
               <span className={`inline-flex items-center px-3 py-1 rounded-full text-xs font-bold ${friendlyEqStatus.tone}`}>
                 {friendlyEqStatus.label}
               </span>
               <h1 className="text-2xl sm:text-3xl font-black text-slate-900 tracking-tight">{equipment.name}</h1>
+              <StarRatingDisplay
+                averageRating={ratingsData.averageRating || equipment.average_rating || 0}
+                totalReviews={ratingsData.totalReviews || equipment.total_reviews || 0}
+                isTe={language === 'te'}
+              />
             </div>
 
             <div className="p-4 sm:p-5 bg-[#f0fdf4] border border-green-300 rounded-2xl flex items-baseline justify-between">
@@ -243,7 +306,18 @@ export default function EquipmentDetails() {
                   </div>
                   <div className="text-slate-600 text-xs sm:text-sm mt-0.5">
                     {equipment.district}, {equipment.state}
+                    {equipment.pin_code ? ` • PIN ${equipment.pin_code}` : ''}
                   </div>
+                  {equipment.distance_km !== null &&
+                    equipment.distance_km !== undefined &&
+                    Number.isFinite(Number(equipment.distance_km)) && (
+                      <div className="mt-1.5 inline-flex items-center px-2.5 py-0.5 rounded-full bg-[#f0fdf4] text-[#166534] border border-green-300 text-xs font-bold">
+                        <Navigation className="w-3.5 h-3.5 mr-1" />
+                        {language === 'te'
+                          ? `${Number(equipment.distance_km).toFixed(1)} కి.మీ దూరం`
+                          : `${Number(equipment.distance_km).toFixed(1)} km from your location`}
+                      </div>
+                    )}
                 </div>
               </div>
             </div>

@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Tractor,
   UserCheck,
+  ShieldCheck,
   Mail,
   Phone,
   Lock,
@@ -13,6 +14,10 @@ import {
   CheckCircle2,
   Sparkles,
   Navigation,
+  Building2,
+  FileText,
+  Camera,
+  X,
 } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import useAuth from '../../hooks/useAuth'
@@ -24,7 +29,13 @@ import Select from '../../components/common/Select'
 
 function Register() {
   const [searchParams] = useSearchParams()
-  const initialRole = searchParams.get('role')?.toUpperCase() === 'OWNER' ? 'OWNER' : 'FARMER'
+  const rawRoleParam = searchParams.get('role')?.toUpperCase()
+  const initialRole =
+    rawRoleParam === 'OWNER'
+      ? 'OWNER'
+      : rawRoleParam === 'AREA_ADMIN'
+        ? 'AREA_ADMIN'
+        : 'FARMER'
 
   const [formData, setFormData] = useState({
     full_name: '',
@@ -43,8 +54,13 @@ function Register() {
     latitude: '',
     longitude: '',
     location_source: 'MANUAL',
+    proposed_office_address: '',
+    application_reason: '',
     termsAccepted: false,
   })
+  const [profilePhotoFile, setProfilePhotoFile] = useState(null)
+  const [profilePhotoPreview, setProfilePhotoPreview] = useState('')
+  const [submittedApplication, setSubmittedApplication] = useState(null)
   const [isDetectingGps, setIsDetectingGps] = useState(false)
 
   const [locations, setLocations] = useState([])
@@ -82,10 +98,28 @@ function Register() {
 
   const handleChange = (e) => {
     const { name, value, type, checked } = e.target
-    setFormData((prev) => ({
-      ...prev,
-      [name]: type === 'checkbox' ? checked : value,
-    }))
+    setFormData((prev) => {
+      const next = {
+        ...prev,
+        [name]: type === 'checkbox' ? checked : value,
+      }
+      // If user picks a known service area from the dropdown, auto-fill structured fields
+      if (name === 'location_id' && value) {
+        const picked = locations.find((l) => String(l.id) === String(value))
+        if (picked) {
+          if (picked.state) next.state = picked.state
+          if (picked.district) next.district = picked.district
+          if (picked.mandal) next.mandal = picked.mandal
+          if (picked.village) next.village = picked.village
+          if (picked.pin_code) next.pin_code = String(picked.pin_code)
+          if (picked.latitude != null && picked.longitude != null) {
+            next.latitude = String(picked.latitude)
+            next.longitude = String(picked.longitude)
+          }
+        }
+      }
+      return next
+    })
 
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: null }))
@@ -93,6 +127,32 @@ function Register() {
     if (backendError) {
       setBackendError('')
     }
+  }
+
+  const handlePhotoChange = (e) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    if (!file.type?.startsWith('image/')) {
+      toast.error('Please upload an image file (JPG, PNG, or WEBP).')
+      return
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      toast.error('Profile picture must be under 5 MB.')
+      return
+    }
+    if (profilePhotoPreview) {
+      URL.revokeObjectURL(profilePhotoPreview)
+    }
+    setProfilePhotoFile(file)
+    setProfilePhotoPreview(URL.createObjectURL(file))
+  }
+
+  const clearProfilePhoto = () => {
+    if (profilePhotoPreview) {
+      URL.revokeObjectURL(profilePhotoPreview)
+    }
+    setProfilePhotoFile(null)
+    setProfilePhotoPreview('')
   }
 
   // Password strength helper
@@ -135,8 +195,36 @@ function Register() {
       newErrors.phone = 'Mobile number must be 10 digits starting with 6, 7, 8, or 9.'
     }
 
-    if (formData.role === 'OWNER' && !formData.location_id) {
-      newErrors.location_id = 'Operating location is required for equipment owners.'
+    const hasDropdownLocation = Boolean(formData.location_id)
+    const cleanState = formData.state.trim()
+    const cleanDistrict = formData.district.trim()
+    const cleanMandal = formData.mandal.trim()
+    const cleanVillage = formData.village.trim()
+    const cleanPin = formData.pin_code.trim()
+    const hasCompleteManualLocation = Boolean(
+      cleanState && cleanDistrict && cleanMandal && cleanVillage && /^\d{6}$/.test(cleanPin)
+    )
+
+    if (formData.role === 'AREA_ADMIN') {
+      if (!hasCompleteManualLocation) {
+        newErrors.location_id =
+          'Area Admin registration requires State, District, Mandal, Village/Town, and a valid 6-digit PIN code.'
+      }
+      const cleanOffice = formData.proposed_office_address.trim()
+      if (!cleanOffice || cleanOffice.length < 5 || cleanOffice.length > 300) {
+        newErrors.proposed_office_address =
+          'Please enter a proposed office address (between 5 and 300 characters).'
+      }
+      const cleanReason = formData.application_reason.trim()
+      if (!cleanReason || cleanReason.length < 10 || cleanReason.length > 2000) {
+        newErrors.application_reason =
+          'Please explain your reason for becoming an Area Admin (at least 10 characters).'
+      }
+    } else if (cleanPin && !/^\d{6}$/.test(cleanPin)) {
+      newErrors.location_id = 'PIN code must be a valid 6-digit number.'
+    } else if (!hasDropdownLocation && !hasCompleteManualLocation) {
+      newErrors.location_id =
+        'Location is mandatory for registration. Select a service area OR use Current Location / fill State, District, Mandal, Village, and 6-digit PIN code.'
     }
 
     if (!formData.password) {
@@ -170,6 +258,37 @@ function Register() {
 
     setIsSubmitting(true)
     try {
+      if (formData.role === 'AREA_ADMIN') {
+        const res = await authService.applyAreaAdmin({
+          full_name: formData.full_name,
+          email: formData.email,
+          phone: formData.phone,
+          password: formData.password,
+          role: 'AREA_ADMIN',
+          location_id: formData.location_id ? Number(formData.location_id) : undefined,
+          state: formData.state,
+          district: formData.district,
+          mandal: formData.mandal,
+          village: formData.village,
+          pin_code: formData.pin_code,
+          latitude: formData.latitude || undefined,
+          longitude: formData.longitude || undefined,
+          location_source: formData.location_source || 'MANUAL',
+          proposed_office_address: formData.proposed_office_address,
+          application_reason: formData.application_reason,
+          profile_image: profilePhotoFile || undefined,
+        })
+        toast.success('Area Admin application submitted successfully!')
+        setSubmittedApplication(
+          res?.data || {
+            applicationId: null,
+            status: 'PENDING_APPROVAL',
+            proposedArea: `${formData.village}, ${formData.mandal}, ${formData.district} - ${formData.pin_code}`,
+          }
+        )
+        return
+      }
+
       await register({
         full_name: formData.full_name,
         email: formData.email,
@@ -201,6 +320,66 @@ function Register() {
 
   const pwdStrength = getPasswordStrength()
 
+  if (submittedApplication) {
+    return (
+      <div className="space-y-6 text-left">
+        <div className="p-6 rounded-2xl bg-[#f0fdf4] border border-green-200 space-y-4">
+          <div className="w-12 h-12 rounded-2xl bg-[#166534] text-white flex items-center justify-center">
+            <CheckCircle2 className="w-6 h-6" />
+          </div>
+          <div className="space-y-2">
+            <h1 className="text-xl sm:text-2xl font-black text-[#1e293b]">
+              Application Submitted
+            </h1>
+            <p className="text-sm font-medium text-[#166534] leading-relaxed">
+              Your Area Admin application has been submitted successfully. Your account will become active after Super Admin verification.
+            </p>
+          </div>
+          <div className="p-4 rounded-xl bg-white border border-green-100 space-y-2 text-xs text-[#475569]">
+            {submittedApplication.applicationId && (
+              <p>
+                <span className="font-bold text-[#1e293b]">Application ID:</span> #
+                {submittedApplication.applicationId}
+              </p>
+            )}
+            <p>
+              <span className="font-bold text-[#1e293b]">Account Status:</span>{' '}
+              <span className="inline-block px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 font-bold">
+                PENDING_APPROVAL
+              </span>
+            </p>
+            <p>
+              <span className="font-bold text-[#1e293b]">Proposed Jurisdiction:</span>{' '}
+              {submittedApplication.proposedArea ||
+                `${formData.village}, ${formData.mandal}, ${formData.district}`}
+            </p>
+            <p>
+              <span className="font-bold text-[#1e293b]">Proposed Office:</span>{' '}
+              {formData.proposed_office_address}
+            </p>
+          </div>
+          <p className="text-xs text-[#64748b] leading-relaxed">
+            You can log in with your email and password at any time to check your verification status. You will also receive an email notification once reviewed by the Super Admin.
+          </p>
+          <div className="flex flex-col sm:flex-row gap-3 pt-2">
+            <Link
+              to="/login"
+              className="flex-1 inline-flex items-center justify-center px-4 py-3 rounded-xl bg-[#166534] text-white text-sm font-bold hover:bg-[#14532d] min-h-[44px]"
+            >
+              Sign In to Check Status
+            </Link>
+            <Link
+              to="/"
+              className="flex-1 inline-flex items-center justify-center px-4 py-3 rounded-xl bg-white border border-slate-300 text-[#1e293b] text-sm font-bold hover:bg-slate-50 min-h-[44px]"
+            >
+              Back to Home
+            </Link>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   return (
     <div className="space-y-6">
       {/* Title */}
@@ -218,37 +397,52 @@ function Register() {
         <label className="block text-xs font-bold text-[#1e293b] uppercase tracking-wider">
           Account Type
         </label>
-        <div className="grid grid-cols-2 gap-2 p-1.5 bg-slate-100 rounded-2xl">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl">
           <button
             type="button"
             onClick={() => setFormData((prev) => ({ ...prev, role: 'FARMER' }))}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
               formData.role === 'FARMER'
                 ? 'bg-white text-[#166534] shadow-xs'
                 : 'text-[#64748b] hover:text-[#1e293b]'
             }`}
           >
             <UserCheck className="w-4 h-4 shrink-0" />
-            <span>Farmer</span>
+            <span>Farmer Registration</span>
           </button>
 
           <button
             type="button"
             onClick={() => setFormData((prev) => ({ ...prev, role: 'OWNER' }))}
-            className={`flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
               formData.role === 'OWNER'
                 ? 'bg-[#166534] text-white shadow-xs'
                 : 'text-[#64748b] hover:text-[#1e293b]'
             }`}
           >
             <Tractor className="w-4 h-4 shrink-0" />
-            <span>Equipment Owner</span>
+            <span>Owner Registration</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setFormData((prev) => ({ ...prev, role: 'AREA_ADMIN' }))}
+            className={`flex items-center justify-center gap-1.5 py-2.5 px-2.5 rounded-xl text-xs sm:text-sm font-bold transition-all min-h-[44px] cursor-pointer ${
+              formData.role === 'AREA_ADMIN'
+                ? 'bg-[#0f172a] text-white shadow-xs'
+                : 'text-[#64748b] hover:text-[#1e293b]'
+            }`}
+          >
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            <span>Area Admin Registration</span>
           </button>
         </div>
         <p className="text-[11px] text-[#64748b]">
           {formData.role === 'FARMER'
-            ? 'Rent tractors and implements from local owners.'
-            : 'List your agricultural machinery and earn seasonal income.'}
+            ? 'Rent tractors and implements from verified local owners.'
+            : formData.role === 'OWNER'
+              ? 'List your agricultural machinery and earn seasonal income.'
+              : 'Apply to serve local farmers & owners as a verified Area Admin (requires Super Admin approval).'}
         </p>
       </div>
 
@@ -286,7 +480,11 @@ function Register() {
           autoComplete="email"
           icon={Mail}
           error={errors.email}
-          helperText="Your 6-digit verification code will be sent to this email."
+          helperText={
+            formData.role === 'AREA_ADMIN'
+              ? 'Application approval updates will be sent to this email address.'
+              : 'Your 6-digit verification code will be sent to this email.'
+          }
         />
 
         {/* Mobile Number */}
@@ -304,14 +502,14 @@ function Register() {
           helperText="Starting with 6, 7, 8, or 9 (Indian numbers)."
         />
 
-        {/* Location Dropdown */}
+        {/* Location Dropdown + Mandatory Location Methods */}
         <Select
-          label={`Operating Village / Mandal ${formData.role === 'OWNER' ? '(Required for Owners)' : '(Optional)'}`}
+          label="Service Area / Village Directory (or enter GPS / Manual details below) *"
           name="location_id"
           value={formData.location_id}
           onChange={handleChange}
           options={[
-            { value: '', label: isLoadingLocations ? 'Loading locations...' : 'Select your nearest location...' },
+            { value: '', label: isLoadingLocations ? 'Loading locations...' : 'Select an existing area (or use GPS / Manual below)...' },
             ...locations.map((loc) => ({
               value: String(loc.id),
               label: `${loc.village || loc.mandal} - ${loc.mandal}, ${loc.district}${loc.panchayat ? ` (${loc.panchayat})` : ''}`,
@@ -332,15 +530,131 @@ function Register() {
           />
         )}
 
-        {/* Optional GPS Capture + Manual Address Fields (Part 4 Reverse Geocoding + Confirmation) */}
+        {/* Area Admin Additional Application Details */}
+        {formData.role === 'AREA_ADMIN' && (
+          <div className="p-4 rounded-2xl bg-[#f0fdf4] border border-green-200 space-y-4 text-left">
+            <div className="flex items-start gap-2.5">
+              <ShieldCheck className="w-5 h-5 text-[#166534] shrink-0 mt-0.5" />
+              <div>
+                <p className="text-xs font-bold text-[#166534] uppercase tracking-wider">
+                  Area Admin Application Details
+                </p>
+                <p className="text-[11px] text-[#475569] mt-0.5">
+                  Your account stays in PENDING_APPROVAL until a Super Admin verifies your jurisdiction and activates it.
+                </p>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="proposed_office_address"
+                className="block text-xs font-semibold text-[#1e293b] mb-1.5"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <Building2 className="w-3.5 h-3.5 text-[#166534]" />
+                  Proposed Office Address <span className="text-red-500">*</span>
+                </span>
+              </label>
+              <input
+                id="proposed_office_address"
+                name="proposed_office_address"
+                type="text"
+                value={formData.proposed_office_address}
+                onChange={handleChange}
+                placeholder="e.g. AgriRent Help Desk, Near Rythu Bharosa Kendra, Main Road"
+                className={`block w-full min-h-[44px] rounded-xl border bg-white px-3.5 py-2 text-sm text-[#1e293b] placeholder:text-[#94a3b8] ${
+                  errors.proposed_office_address ? 'border-red-500' : 'border-slate-300'
+                }`}
+              />
+              {errors.proposed_office_address && (
+                <p className="mt-1 text-xs text-red-600 font-medium">
+                  {errors.proposed_office_address}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="application_reason"
+                className="block text-xs font-semibold text-[#1e293b] mb-1.5"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <FileText className="w-3.5 h-3.5 text-[#166534]" />
+                  Reason for Becoming an Area Admin <span className="text-red-500">*</span>
+                </span>
+              </label>
+              <textarea
+                id="application_reason"
+                name="application_reason"
+                rows={3}
+                value={formData.application_reason}
+                onChange={handleChange}
+                placeholder="Describe your local agricultural support experience and how you plan to assist farmers and equipment owners..."
+                className={`block w-full rounded-xl border bg-white px-3.5 py-2.5 text-sm text-[#1e293b] placeholder:text-[#94a3b8] ${
+                  errors.application_reason ? 'border-red-500' : 'border-slate-300'
+                }`}
+              />
+              {errors.application_reason && (
+                <p className="mt-1 text-xs text-red-600 font-medium">
+                  {errors.application_reason}
+                </p>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-[#1e293b] mb-1.5">
+                <span className="inline-flex items-center gap-1.5">
+                  <Camera className="w-3.5 h-3.5 text-[#166534]" />
+                  Profile Picture (Optional)
+                </span>
+              </label>
+              <div className="flex flex-wrap items-center gap-3">
+                {profilePhotoPreview ? (
+                  <div className="relative w-14 h-14 rounded-2xl overflow-hidden border border-slate-300 bg-white">
+                    <img
+                      src={profilePhotoPreview}
+                      alt="Applicant Preview"
+                      className="w-full h-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={clearProfilePhoto}
+                      aria-label="Remove profile photo"
+                      className="absolute top-0.5 right-0.5 p-0.5 rounded-full bg-red-600 text-white cursor-pointer"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  </div>
+                ) : null}
+                <label className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-white border border-slate-300 hover:border-[#166534] text-xs font-bold text-[#1e293b] cursor-pointer min-h-[40px]">
+                  <Camera className="w-4 h-4 text-[#166534]" />
+                  <span>{profilePhotoFile ? 'Change Photo' : 'Upload Profile Photo'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handlePhotoChange}
+                    className="hidden"
+                  />
+                </label>
+                {profilePhotoFile && (
+                  <span className="text-[11px] text-[#475569] truncate max-w-[200px]">
+                    {profilePhotoFile.name}
+                  </span>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mandatory GPS Capture OR Manual Address Entry */}
         <div className="p-3.5 rounded-2xl bg-[#f8fafc] border border-slate-200 space-y-3 text-left">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p className="text-xs font-bold text-[#1e293b]">
-                GPS or Manual Location Details (Recommended)
+                GPS or Manual Location Details <span className="text-red-500">*</span>
               </p>
               <p className="text-[11px] text-[#64748b]">
-                Detect via GPS or enter State, District, Mandal, Village and PIN code manually.
+                Use GPS or fill State, District, Mandal, Village and 6-digit PIN code if your village is not listed above.
               </p>
             </div>
             <button
@@ -599,9 +913,11 @@ function Register() {
           isLoading={isSubmitting}
           disabled={isSubmitting}
           className="w-full text-sm sm:text-base font-bold shadow-xs min-h-[48px]"
-          icon={Sparkles}
+          icon={formData.role === 'AREA_ADMIN' ? ShieldCheck : Sparkles}
         >
-          Create {formData.role === 'OWNER' ? 'Owner' : 'Farmer'} Account
+          {formData.role === 'AREA_ADMIN'
+            ? 'Submit Area Admin Application'
+            : `Create ${formData.role === 'OWNER' ? 'Owner' : 'Farmer'} Account`}
         </Button>
       </form>
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import {
   CalendarCheck,
   Search,
@@ -18,23 +18,27 @@ import InspectionHistory from '../../components/inspections/InspectionHistory'
 
 const STATUS_TABS = [
   { key: 'ALL', label: 'All Bookings' },
-  { key: 'PENDING', label: 'Pending Request' },
-  { key: 'ACCEPTED', label: 'Accepted (Awaiting Advance)' },
-  { key: 'CONFIRMED', label: 'Confirmed' },
-  { key: 'IN_PROGRESS', label: 'Active in Field' },
+  { key: 'PENDING', label: 'Pending Owner Approval' },
+  { key: 'ACCEPTED', label: 'Accepted (Awaiting Payment)' },
+  { key: 'REJECTED', label: 'Rejected' },
+  { key: 'CONFIRMED', label: 'Payment Confirmed' },
+  { key: 'IN_PROGRESS', label: 'Active Rentals' },
   { key: 'COMPLETED', label: 'Completed' },
   { key: 'CANCELLED', label: 'Cancelled' },
   { key: 'DISPUTED', label: 'Disputed' },
 ]
 
 export default function BookingMonitoring() {
+  const [searchParams] = useSearchParams()
+  const initialStatus = searchParams.get('status') || 'ALL'
   const [bookings, setBookings] = useState([])
   const [loading, setLoading] = useState(true)
   const [refreshTrigger, setRefreshTrigger] = useState(0)
   const [error, setError] = useState(null)
 
   // Filtering
-  const [selectedStatus, setSelectedStatus] = useState('ALL')
+  const [selectedStatus, setSelectedStatus] = useState(initialStatus)
+  const [assistedOnly, setAssistedOnly] = useState(false)
   const [searchTerm, setSearchTerm] = useState('')
 
   // Booking Details Modal
@@ -130,11 +134,15 @@ export default function BookingMonitoring() {
     }
   }
 
-  // Search filtering
+  // Search & Assisted filtering
   const filteredBookings = useMemo(() => {
-    if (!searchTerm.trim()) return bookings
+    let list = bookings
+    if (assistedOnly) {
+      list = list.filter((b) => b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id))
+    }
+    if (!searchTerm.trim()) return list
     const term = searchTerm.toLowerCase()
-    return bookings.filter(
+    return list.filter(
       (b) =>
         b.equipment_name?.toLowerCase().includes(term) ||
         b.farmer_name?.toLowerCase().includes(term) ||
@@ -143,7 +151,7 @@ export default function BookingMonitoring() {
         b.farmer_phone?.includes(term) ||
         b.owner_phone?.includes(term)
     )
-  }, [bookings, searchTerm])
+  }, [bookings, searchTerm, assistedOnly])
 
   return (
     <div className="space-y-6 text-left">
@@ -163,14 +171,22 @@ export default function BookingMonitoring() {
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={handleRefresh}
-          className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#e2e8f0] bg-white text-xs font-semibold text-[#1e293b] hover:bg-slate-50 shadow-2xs transition-colors shrink-0 cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-          <span>Refresh</span>
-        </button>
+        <div className="flex items-center gap-2 shrink-0">
+          <Link
+            to="/area-admin/assisted-bookings"
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold shadow-xs transition-colors"
+          >
+            <span>+ Create Assisted Booking</span>
+          </Link>
+          <button
+            type="button"
+            onClick={handleRefresh}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-[#e2e8f0] bg-white text-xs font-semibold text-[#1e293b] hover:bg-slate-50 shadow-2xs transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Refresh</span>
+          </button>
+        </div>
       </div>
 
       {/* Filter Tabs */}
@@ -218,6 +234,17 @@ export default function BookingMonitoring() {
             </button>
           )}
         </div>
+        <button
+          type="button"
+          onClick={() => setAssistedOnly((p) => !p)}
+          className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border transition-colors shrink-0 cursor-pointer ${
+            assistedOnly
+              ? 'bg-[#166534] text-white border-[#166534]'
+              : 'bg-slate-50 text-slate-700 border-slate-200 hover:border-[#166534]'
+          }`}
+        >
+          {assistedOnly ? 'Showing Assisted Only' : 'Filter: Assisted Bookings'}
+        </button>
         <span className="text-xs text-[#64748b] shrink-0 font-medium">
           Showing {filteredBookings.length} {filteredBookings.length === 1 ? 'booking' : 'bookings'}
         </span>
@@ -281,9 +308,9 @@ export default function BookingMonitoring() {
                               #{b.booking_id}
                             </span>
                           </div>
-                          {b.assisted_by_user_id && (
+                          {(b.booking_source === 'AREA_ADMIN_ASSISTED' || b.assisted_by_user_id) && (
                             <span className="inline-block mt-0.5 text-[9px] font-bold bg-amber-50 text-amber-800 border border-amber-200 px-1.5 py-0.5 rounded">
-                              Assisted Reservation
+                              AREA_ADMIN_ASSISTED{b.assisted_by_name ? ` (${b.assisted_by_name})` : ''}
                             </span>
                           )}
                         </div>

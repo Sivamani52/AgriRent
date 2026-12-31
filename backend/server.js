@@ -15,6 +15,7 @@ import inspectionRoutes from "./routes/inspectionRoutes.js";
 import contactRoutes from "./routes/contactRoutes.js";
 import notificationRoutes from "./routes/notificationRoutes.js";
 import allocationRoutes from "./routes/allocationRoutes.js";
+import ratingRoutes from "./routes/ratingRoutes.js";
 import {
     createCorsMiddleware,
     securityHeaders,
@@ -86,6 +87,7 @@ app.use("/api", inspectionRoutes);
 app.use("/api", contactRoutes);
 app.use("/api", notificationRoutes);
 app.use("/api", allocationRoutes);
+app.use("/api", ratingRoutes);
 
 app.get("/", (req, res) => {
     res.status(200).json({
@@ -94,11 +96,33 @@ app.get("/", (req, res) => {
     });
 });
 
-app.get("/api/health", (req, res) => {
-    res.status(200).json({
-        success: true,
-        message: "AgriRent API is healthy",
+app.get("/api/health", async (req, res) => {
+    let databaseConnected = false;
+    try {
+        await db.query("SELECT 1");
+        databaseConnected = true;
+    } catch {
+        databaseConnected = false;
+    }
+
+    const cloudinaryConfigured = Boolean(
+        process.env.CLOUDINARY_CLOUD_NAME &&
+        process.env.CLOUDINARY_API_KEY &&
+        process.env.CLOUDINARY_API_SECRET
+    );
+    const brevoConfigured = Boolean(
+        String(process.env.BREVO_API_KEY || process.env.brevo_key || "").trim()
+    );
+
+    const statusCode = databaseConnected ? 200 : 503;
+    res.status(statusCode).json({
+        success: databaseConnected,
+        message: databaseConnected ? "AgriRent API is healthy" : "AgriRent API degraded: database unreachable",
         data: {
+            database: databaseConnected ? "connected" : "disconnected",
+            cloudinaryConfigured,
+            brevoConfigured,
+            environment: process.env.NODE_ENV || "development",
             uptimeSeconds: Math.floor(process.uptime()),
             timestamp: new Date().toISOString()
         }

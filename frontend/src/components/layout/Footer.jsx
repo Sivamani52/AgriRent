@@ -199,7 +199,13 @@ function Footer() {
         {/* Bottom Bar */}
         <div className="mt-10 sm:mt-12 pt-6 sm:pt-8 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-center sm:text-left text-[11px] sm:text-xs text-slate-500">
           <p>© 2026 AgriRent. All rights reserved. Connecting Farmers and Agricultural Equipment Owners.</p>
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center justify-center gap-4">
+            <Link to="/terms" className="hover:text-slate-300 transition-colors">
+              Terms of Service
+            </Link>
+            <Link to="/privacy" className="hover:text-slate-300 transition-colors">
+              Privacy Policy
+            </Link>
             <button
               type="button"
               onClick={() => scrollTo('faq')}

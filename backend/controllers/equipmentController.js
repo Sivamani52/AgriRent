@@ -1,7 +1,7 @@
 import jwt from "jsonwebtoken";
 import pool from "../db.js";
 import cloudinary from "../config/cloudinary.js";
-import { sendEquipmentStatusEmail } from "../services/notificationService.js";
+import { sendEquipmentStatusEmail, sendEquipmentLocationChangedEmail } from "../services/notificationService.js";
 import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
 import { validateAndNormalizePickupInput, hasPickupLocationChanged } from "../utils/pickupLocationHelper.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
@@ -45,32 +45,86 @@ async function resolveCallerLocationCoordinates(req) {
     }
 
     let locationId = null;
+    let directLat = null;
+    let directLng = null;
+
+    // Allow Area Admin / Super Admin to compute distance from the selected farmer during Assisted Booking
+    if (["AREA_ADMIN", "SUPER_ADMIN"].includes(role) && req.query?.farmer_id) {
+        const assistedFarmerId = parsePositiveInt(req.query.farmer_id);
+        if (assistedFarmerId) {
+            const [fRows] = await pool.query(
+                `SELECT f.location_id, COALESCE(f.latitude, u.geo_latitude) AS lat, COALESCE(f.longitude, u.geo_longitude) AS lng,
+                        COALESCE(u.geo_village, l.village) AS village, COALESCE(u.geo_mandal, l.mandal) AS mandal,
+                        COALESCE(u.geo_district, l.district) AS district, COALESCE(u.geo_pin_code, l.pin_code) AS pin_code,
+                        l.latitude AS loc_lat, l.longitude AS loc_lng
+                 FROM farmers f
+                 JOIN users u ON u.id = f.user_id
+                 LEFT JOIN locations l ON l.id = f.location_id
+                 WHERE f.id = ? LIMIT 1`,
+                [assistedFarmerId]
+            );
+            if (fRows.length > 0) {
+                const fr = fRows[0];
+                locationId = fr.location_id || null;
+                const dLat = fr.lat !== null && fr.lat !== undefined ? Number(fr.lat) : Number(fr.loc_lat);
+                const dLng = fr.lng !== null && fr.lng !== undefined ? Number(fr.lng) : Number(fr.loc_lng);
+                const label = [fr.village, fr.mandal, fr.district].filter(Boolean).join(", ");
+                if (Number.isFinite(dLat) && Number.isFinite(dLng) && dLat >= -90 && dLat <= 90 && dLng >= -180 && dLng <= 180) {
+                    return {
+                        hasCoordinates: true,
+                        latitude: dLat,
+                        longitude: dLng,
+                        locationId,
+                        locationLabel: label || (locationId ? `Location #${locationId}` : "Farmer Location"),
+                        pinCode: fr.pin_code || null,
+                        reason: null
+                    };
+                }
+            }
+        }
+    }
+
     if (role === "FARMER") {
-        const [rows] = await pool.query("SELECT location_id FROM farmers WHERE user_id = ? LIMIT 1", [userId]);
+        const [rows] = await pool.query(
+            `SELECT f.location_id, COALESCE(f.latitude, u.geo_latitude) AS lat, COALESCE(f.longitude, u.geo_longitude) AS lng
+             FROM farmers f JOIN users u ON u.id = f.user_id WHERE f.user_id = ? LIMIT 1`,
+            [userId]
+        );
         locationId = rows[0]?.location_id || null;
+        directLat = rows[0]?.lat ?? null;
+        directLng = rows[0]?.lng ?? null;
     } else if (role === "OWNER") {
-        const [rows] = await pool.query("SELECT location_id FROM owners WHERE user_id = ? LIMIT 1", [userId]);
+        const [rows] = await pool.query(
+            `SELECT o.location_id, COALESCE(o.latitude, u.geo_latitude) AS lat, COALESCE(o.longitude, u.geo_longitude) AS lng
+             FROM owners o JOIN users u ON u.id = o.user_id WHERE o.user_id = ? LIMIT 1`,
+            [userId]
+        );
         locationId = rows[0]?.location_id || null;
+        directLat = rows[0]?.lat ?? null;
+        directLng = rows[0]?.lng ?? null;
     } else if (role === "AREA_ADMIN") {
         const [rows] = await pool.query("SELECT location_id FROM area_admins WHERE user_id = ? LIMIT 1", [userId]);
         locationId = rows[0]?.location_id || null;
     }
 
-    if (!locationId) {
+    if (!locationId && (directLat === null || directLng === null)) {
         return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "No registered location assigned to your profile" };
     }
 
-    const [locRows] = await pool.query(
-        "SELECT id, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1",
-        [locationId]
-    );
-    if (locRows.length === 0) {
-        return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Registered location record not found" };
-    }
+    const [locRows] = locationId
+        ? await pool.query(
+            "SELECT id, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1",
+            [locationId]
+        )
+        : [[]];
 
-    const loc = locRows[0];
-    const lat = loc.latitude !== null && loc.latitude !== undefined ? Number(loc.latitude) : NaN;
-    const lng = loc.longitude !== null && loc.longitude !== undefined ? Number(loc.longitude) : NaN;
+    const loc = locRows[0] || {};
+    const lat = directLat !== null && directLat !== undefined
+        ? Number(directLat)
+        : loc.latitude !== null && loc.latitude !== undefined ? Number(loc.latitude) : NaN;
+    const lng = directLng !== null && directLng !== undefined
+        ? Number(directLng)
+        : loc.longitude !== null && loc.longitude !== undefined ? Number(loc.longitude) : NaN;
     const label = [loc.village, loc.mandal, loc.district].filter(Boolean).join(", ");
 
     if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
@@ -81,8 +135,8 @@ async function resolveCallerLocationCoordinates(req) {
         hasCoordinates: true,
         latitude: lat,
         longitude: lng,
-        locationId: loc.id,
-        locationLabel: label || `Location #${loc.id}`,
+        locationId: loc.id || locationId || null,
+        locationLabel: label || `Location #${loc.id || locationId}`,
         pinCode: loc.pin_code || null,
         reason: null
     };
@@ -312,7 +366,9 @@ export const getEquipmentById = async (req, res) => {
                 e.verified_at,
                 e.verification_remarks,
                 e.created_at,
-                e.updated_at
+                e.updated_at,
+                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
@@ -422,10 +478,14 @@ export const getAvailableEquipment = async (req, res) => {
                 l.latitude,
                 l.longitude,
                 ${selectDistanceSql},
+                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
+             LEFT JOIN owners o ON e.owner_id = o.id
+             LEFT JOIN users ou ON o.user_id = ou.id
              WHERE e.status = 'AVAILABLE'
                AND e.verification_status = 'VERIFIED'
              ORDER BY ${orderBySql}`,
@@ -1113,9 +1173,10 @@ export const updateEquipment = async (req, res) => {
         let affectedBookingsCount = 0;
         if (pickupDataForPropagation && hasPickupLocationChanged(eq, pickupDataForPropagation)) {
             const [activeBookings] = await pool.query(
-                `SELECT b.id, f.user_id AS farmer_user_id
+                `SELECT b.id, f.user_id AS farmer_user_id, fu.email AS farmer_email, fu.full_name AS farmer_name
                  FROM bookings b
                  JOIN farmers f ON b.farmer_id = f.id
+                 JOIN users fu ON f.user_id = fu.id
                  WHERE b.equipment_id = ? AND b.status IN ('ACCEPTED', 'CONFIRMED')`,
                 [equipmentId]
             );
@@ -1178,6 +1239,17 @@ export const updateEquipment = async (req, res) => {
                 );
 
                 const eqDisplayName = name ? String(name).trim() : eq.name;
+                activeBookings
+                    .filter((b) => b.farmer_email)
+                    .forEach((b) => {
+                        sendEquipmentLocationChangedEmail({
+                            farmerEmail: b.farmer_email,
+                            farmerName: b.farmer_name,
+                            bookingId: b.id,
+                            equipmentName: eqDisplayName,
+                            newAddress: pickupDataForPropagation.pickup_address || pickupDataForPropagation.pickup_village
+                        }).catch((err) => console.error("Location change email error:", err));
+                    });
                 await Promise.allSettled(
                     activeBookings
                         .filter((b) => b.farmer_user_id)
@@ -1487,6 +1559,7 @@ export const searchEquipment = async (req, res) => {
             `SELECT
                 e.id,
                 e.owner_id,
+                ou.full_name AS owner_name,
                 e.location_id,
                 e.pickup_address,
                 e.pickup_village,
@@ -1513,10 +1586,14 @@ export const searchEquipment = async (req, res) => {
                 l.latitude,
                 l.longitude,
                 ${selectDistanceSql},
+                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
+             LEFT JOIN owners o ON e.owner_id = o.id
+             LEFT JOIN users ou ON o.user_id = ou.id
              ${whereSql}
              ORDER BY ${orderBySql}
              LIMIT ? OFFSET ?`,
@@ -1607,6 +1684,7 @@ export const getEquipmentByOwner = async (req, res) => {
             `SELECT
                 e.id,
                 e.owner_id,
+                ou.full_name AS owner_name,
                 e.location_id,
                 e.pickup_address,
                 e.pickup_village,
@@ -1630,9 +1708,13 @@ export const getEquipmentByOwner = async (req, res) => {
                 e.verification_remarks,
                 e.created_at,
                 e.updated_at,
+                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
+             LEFT JOIN owners o ON e.owner_id = o.id
+             LEFT JOIN users ou ON o.user_id = ou.id
              WHERE e.owner_id = ?
              ORDER BY e.created_at DESC`,
             [ownerId]

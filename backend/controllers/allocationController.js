@@ -1,4 +1,6 @@
 import pool from "../db.js";
+import cloudinary from "../config/cloudinary.js";
+import { isValidEmail } from "../services/emailService.js";
 import {
     allocateNearestAreaAdminForUser,
     calculateHaversineDistanceKm,
@@ -8,6 +10,7 @@ import {
     setMaxAreaAdminWorkload
 } from "../services/areaAdminAllocationService.js";
 import { createNotification, notifySuperAdmins } from "../services/inAppNotificationService.js";
+import { sendAssistanceRequestEmail, sendAssistanceResolvedEmail } from "../services/notificationService.js";
 import { extractClientIp, logSecurityEvent } from "../services/securityAuditService.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
 
@@ -46,14 +49,37 @@ export const getMyAreaAdmin = async (req, res) => {
     }
 };
 
+const PHONE_REGEX = /^[6-9]\d{9}$/;
+
+function normalizeAssistanceCategory(rawCat) {
+    const upper = String(rawCat || "").trim().toUpperCase();
+    if (upper === "EQUIPMENT_PROBLEM") return "COMPLAINT";
+    if (upper === "GENERAL_ENQUIRY") return "OTHER";
+    return upper;
+}
+
+function uploadAssistanceAttachment(fileBuffer) {
+    return new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+            { folder: "agrirent/assistance", resource_type: "auto" },
+            (err, result) => {
+                if (err) return reject(err);
+                resolve(result);
+            }
+        );
+        stream.end(fileBuffer);
+    });
+}
+
 /**
  * POST /api/assistance-requests
- * Access: FARMER, OWNER
+ * Access: FARMER, OWNER (supports JSON or multipart FormData with optional attachment)
  */
 export const createAssistanceRequest = async (req, res) => {
+    let uploadedAttachment = null;
     try {
         const { category, description } = req.body;
-        const upperCategory = String(category || "").trim().toUpperCase();
+        const upperCategory = normalizeAssistanceCategory(category);
 
         if (!VALID_ASSISTANCE_CATEGORIES.includes(upperCategory)) {
             return res.status(400).json({
@@ -70,6 +96,10 @@ export const createAssistanceRequest = async (req, res) => {
             });
         }
 
+        if (req.file && req.file.buffer) {
+            uploadedAttachment = await uploadAssistanceAttachment(req.file.buffer);
+        }
+
         // Ensure assignment check runs if user had no assignment yet
         const allocation = await getAssignedAreaAdminDetailsForUser(req.user.id, req.user.role);
         const assignedAreaAdminId = allocation?.areaAdmin?.areaAdminId || null;
@@ -77,14 +107,34 @@ export const createAssistanceRequest = async (req, res) => {
 
         const [insertResult] = await pool.query(
             `INSERT INTO assistance_requests (
-                requester_user_id, requester_role, assigned_area_admin_id, category, description, status
+                requester_user_id, requester_role, assigned_area_admin_id, category, description,
+                attachment_url, attachment_public_id, status
              )
-             VALUES (?, ?, ?, ?, ?, 'PENDING')`,
-            [req.user.id, req.user.role, assignedAreaAdminId, upperCategory, trimmedDescription]
+             VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+            [
+                req.user.id,
+                req.user.role,
+                assignedAreaAdminId,
+                upperCategory,
+                trimmedDescription,
+                uploadedAttachment?.secure_url || null,
+                uploadedAttachment?.public_id || null
+            ]
         );
         const requestId = insertResult.insertId;
 
         if (assignedAdminUserId) {
+            if (allocation?.areaAdmin?.email) {
+                sendAssistanceRequestEmail({
+                    adminEmail: allocation.areaAdmin.email,
+                    adminName: allocation.areaAdmin.fullName,
+                    requesterName: req.user.full_name,
+                    requesterRole: req.user.role,
+                    requestId,
+                    category: upperCategory,
+                    description: trimmedDescription
+                }).catch((err) => console.error("Assistance request email error:", err));
+            }
             await createNotification({
                 userId: assignedAdminUserId,
                 title: `New Assistance Request (#${requestId})`,
@@ -125,11 +175,15 @@ export const createAssistanceRequest = async (req, res) => {
                 assignedAreaAdminId,
                 category: upperCategory,
                 description: trimmedDescription,
+                attachmentUrl: uploadedAttachment?.secure_url || null,
                 status: "PENDING",
                 createdAt: new Date().toISOString()
             }
         });
     } catch (error) {
+        if (uploadedAttachment?.public_id) {
+            cloudinary.uploader.destroy(uploadedAttachment.public_id, { resource_type: "auto" }).catch(() => {});
+        }
         console.error("createAssistanceRequest error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -151,14 +205,15 @@ export const getMyAssistanceRequests = async (req, res) => {
                     ar.assigned_area_admin_id,
                     ar.category,
                     ar.description,
+                    ar.attachment_url,
                     ar.status,
                     ar.admin_response,
                     ar.responded_by_user_id,
                     ar.created_at,
                     ar.updated_at,
                     ar.resolved_at,
-                    aa_u.full_name AS assigned_admin_name,
-                    aa_u.phone AS assigned_admin_phone,
+                    COALESCE(aa.public_name, aa_u.full_name) AS assigned_admin_name,
+                    COALESCE(aa.official_phone, aa_u.phone) AS assigned_admin_phone,
                     l.village AS admin_village,
                     l.mandal AS admin_mandal,
                     l.district AS admin_district
@@ -233,6 +288,7 @@ export const getAssignedAssistanceRequests = async (req, res) => {
                     ar.assigned_area_admin_id,
                     ar.category,
                     ar.description,
+                    ar.attachment_url,
                     ar.status,
                     ar.admin_response,
                     ar.responded_by_user_id,
@@ -348,7 +404,7 @@ export const updateAssistanceRequestStatus = async (req, res) => {
         }
 
         const [rows] = await pool.query(
-            `SELECT ar.*, u.full_name AS requester_name
+            `SELECT ar.*, u.full_name AS requester_name, u.email AS requester_email
              FROM assistance_requests ar
              JOIN users u ON u.id = ar.requester_user_id
              WHERE ar.id = ? LIMIT 1`,
@@ -433,6 +489,16 @@ export const updateAssistanceRequestStatus = async (req, res) => {
         }
 
         await Promise.allSettled(notifPromises);
+
+        if (existing.requester_email) {
+            sendAssistanceResolvedEmail({
+                recipientEmail: existing.requester_email,
+                recipientName: existing.requester_name,
+                requestId,
+                status: nextStatus,
+                responseText: nextResponse
+            }).catch((err) => console.error("Assistance update email error:", err));
+        }
 
         return res.status(200).json({
             success: true,
@@ -869,5 +935,280 @@ export const triggerAutoAssignForUser = async (req, res) => {
             success: false,
             message: "Failed to run automatic allocation"
         });
+    }
+};
+
+async function fetchAreaAdminPublicProfileById(areaAdminId) {
+    const [rows] = await pool.query(
+        `SELECT aa.id AS area_admin_id,
+                aa.user_id,
+                aa.location_id,
+                aa.public_name,
+                aa.official_email,
+                aa.official_phone,
+                aa.office_name,
+                aa.office_address,
+                aa.office_village,
+                aa.office_mandal,
+                aa.office_district,
+                aa.office_state,
+                aa.office_pin_code,
+                aa.office_latitude,
+                aa.office_longitude,
+                aa.office_working_hours,
+                u.full_name,
+                u.email,
+                u.phone,
+                u.profile_image_url,
+                u.status AS account_status,
+                l.state AS hub_state,
+                l.district AS hub_district,
+                l.mandal AS hub_mandal,
+                l.village AS hub_village,
+                l.pin_code AS hub_pin_code,
+                l.latitude AS hub_latitude,
+                l.longitude AS hub_longitude
+         FROM area_admins aa
+         JOIN users u ON u.id = aa.user_id
+         LEFT JOIN locations l ON l.id = aa.location_id
+         WHERE aa.id = ?
+         LIMIT 1`,
+        [areaAdminId]
+    );
+    if (rows.length === 0) return null;
+    const row = rows[0];
+    return {
+        areaAdminId: row.area_admin_id,
+        userId: row.user_id,
+        locationId: row.location_id,
+        designation: "Area Admin",
+        accountStatus: row.account_status,
+        profileImageUrl: row.profile_image_url || null,
+        publicName: row.public_name || row.full_name,
+        officialEmail: row.official_email || row.email,
+        officialPhone: row.official_phone || row.phone,
+        assignedArea: [row.hub_village, row.hub_mandal, row.hub_district].filter(Boolean).join(", "),
+        officeName:
+            row.office_name ||
+            `${row.hub_mandal || row.hub_district || "Regional"} AgriRent Facilitation Office`,
+        officeAddress:
+            row.office_address ||
+            [row.hub_village, row.hub_mandal, row.hub_district, row.hub_state].filter(Boolean).join(", ") ||
+            "",
+        officeVillage: row.office_village ?? row.hub_village ?? "",
+        officeMandal: row.office_mandal ?? row.hub_mandal ?? "",
+        officeDistrict: row.office_district ?? row.hub_district ?? "",
+        officeState: row.office_state ?? row.hub_state ?? "",
+        officePinCode: row.office_pin_code ?? row.hub_pin_code ?? "",
+        officeLatitude:
+            row.office_latitude !== null && row.office_latitude !== undefined
+                ? Number(row.office_latitude)
+                : row.hub_latitude !== null && row.hub_latitude !== undefined
+                    ? Number(row.hub_latitude)
+                    : null,
+        officeLongitude:
+            row.office_longitude !== null && row.office_longitude !== undefined
+                ? Number(row.office_longitude)
+                : row.hub_longitude !== null && row.hub_longitude !== undefined
+                    ? Number(row.hub_longitude)
+                    : null,
+        workingHours: row.office_working_hours || "Mon–Sat, 9:00 AM – 6:00 PM"
+    };
+}
+
+async function validateAndSaveAreaAdminPublicProfile(areaAdminId, body = {}) {
+    const {
+        public_name,
+        official_email,
+        official_phone,
+        office_name,
+        office_address,
+        office_village,
+        office_mandal,
+        office_district,
+        office_state,
+        office_pin_code,
+        office_latitude,
+        office_longitude,
+        office_working_hours
+    } = body;
+
+    if (public_name !== undefined) {
+        const cleanName = String(public_name || "").trim();
+        if (cleanName.length < 2 || cleanName.length > 120) {
+            return { errorStatus: 400, errorMessage: "Public name must be between 2 and 120 characters" };
+        }
+    }
+
+    if (official_email !== undefined && String(official_email || "").trim() !== "") {
+        if (!isValidEmail(String(official_email).trim().toLowerCase())) {
+            return { errorStatus: 400, errorMessage: "Please enter a valid official email address" };
+        }
+    }
+
+    if (official_phone !== undefined && String(official_phone || "").trim() !== "") {
+        if (!PHONE_REGEX.test(String(official_phone).trim())) {
+            return { errorStatus: 400, errorMessage: "Official phone must be a valid 10-digit Indian mobile number" };
+        }
+    }
+
+    if (office_pin_code !== undefined && String(office_pin_code || "").trim() !== "") {
+        if (!/^\d{6}$/.test(String(office_pin_code).trim())) {
+            return { errorStatus: 400, errorMessage: "Office PIN code must be a valid 6-digit number" };
+        }
+    }
+
+    const hasLat = office_latitude !== undefined && office_latitude !== null && office_latitude !== "";
+    const hasLon = office_longitude !== undefined && office_longitude !== null && office_longitude !== "";
+    if (hasLat !== hasLon) {
+        return { errorStatus: 400, errorMessage: "Both office latitude and office longitude must be provided together" };
+    }
+    if (hasLat && !isValidCoordinatePair(office_latitude, office_longitude)) {
+        return { errorStatus: 400, errorMessage: "Invalid office GPS coordinates" };
+    }
+
+    if (office_address !== undefined && String(office_address || "").trim().length > 300) {
+        return { errorStatus: 400, errorMessage: "Office address must not exceed 300 characters" };
+    }
+
+    const updates = [];
+    const params = [];
+    const strFields = [
+        ["public_name", public_name, 120],
+        ["official_email", official_email ? String(official_email).trim().toLowerCase() : official_email, 150],
+        ["official_phone", official_phone, 15],
+        ["office_name", office_name, 150],
+        ["office_address", office_address, 300],
+        ["office_village", office_village, 100],
+        ["office_mandal", office_mandal, 100],
+        ["office_district", office_district, 100],
+        ["office_state", office_state, 100],
+        ["office_pin_code", office_pin_code, 10],
+        ["office_working_hours", office_working_hours, 120]
+    ];
+
+    for (const [col, val, maxLen] of strFields) {
+        if (val !== undefined) {
+            const clean = val === null ? "" : String(val).trim().slice(0, maxLen);
+            updates.push(`${col} = ?`);
+            params.push(clean || null);
+        }
+    }
+
+    if (hasLat) {
+        updates.push("office_latitude = ?", "office_longitude = ?");
+        params.push(Number(Number(office_latitude).toFixed(7)), Number(Number(office_longitude).toFixed(7)));
+    } else if (office_latitude === null || office_longitude === null) {
+        updates.push("office_latitude = NULL", "office_longitude = NULL");
+    }
+
+    if (updates.length === 0) {
+        return { errorStatus: 400, errorMessage: "At least one public profile or office field is required" };
+    }
+
+    params.push(areaAdminId);
+    await pool.query(`UPDATE area_admins SET ${updates.join(", ")} WHERE id = ?`, params);
+    const updated = await fetchAreaAdminPublicProfileById(areaAdminId);
+    return { data: updated };
+}
+
+/**
+ * GET /api/area-admin/public-profile
+ * Access: AREA_ADMIN (own public profile only)
+ */
+export const getMyAreaAdminPublicProfile = async (req, res) => {
+    try {
+        if (!req.user?.area_admin_id) {
+            return res.status(404).json({ success: false, message: "Area Admin profile not found" });
+        }
+        const profile = await fetchAreaAdminPublicProfileById(req.user.area_admin_id);
+        if (!profile) {
+            return res.status(404).json({ success: false, message: "Area Admin public profile not found" });
+        }
+        return res.status(200).json({ success: true, data: profile });
+    } catch (error) {
+        console.error("getMyAreaAdminPublicProfile error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to load public profile" });
+    }
+};
+
+/**
+ * PUT /api/area-admin/public-profile
+ * Access: AREA_ADMIN (strictly updates own public profile & office address)
+ */
+export const updateMyAreaAdminPublicProfile = async (req, res) => {
+    try {
+        if (!req.user?.area_admin_id) {
+            return res.status(404).json({ success: false, message: "Area Admin profile not found" });
+        }
+        const targetBodyId = req.body?.areaAdminId || req.body?.area_admin_id;
+        if (targetBodyId && Number(targetBodyId) !== Number(req.user.area_admin_id)) {
+            return res.status(403).json({
+                success: false,
+                message: "Access denied: You can only update your own Area Admin public profile"
+            });
+        }
+        const result = await validateAndSaveAreaAdminPublicProfile(req.user.area_admin_id, req.body);
+        if (result.errorStatus) {
+            return res.status(result.errorStatus).json({ success: false, message: result.errorMessage });
+        }
+        return res.status(200).json({
+            success: true,
+            message: "Public profile and office address updated successfully",
+            data: result.data
+        });
+    } catch (error) {
+        console.error("updateMyAreaAdminPublicProfile error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to update public profile" });
+    }
+};
+
+/**
+ * GET /api/admin/super/area-admins/:areaAdminId/public-profile
+ * Access: SUPER_ADMIN only
+ */
+export const getSuperAdminAreaAdminPublicProfile = async (req, res) => {
+    try {
+        const areaAdminId = parsePositiveInt(req.params.areaAdminId);
+        if (!areaAdminId) {
+            return res.status(400).json({ success: false, message: "Invalid areaAdminId" });
+        }
+        const profile = await fetchAreaAdminPublicProfileById(areaAdminId);
+        if (!profile) {
+            return res.status(404).json({ success: false, message: "Area Admin not found" });
+        }
+        return res.status(200).json({ success: true, data: profile });
+    } catch (error) {
+        console.error("getSuperAdminAreaAdminPublicProfile error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to load Area Admin public profile" });
+    }
+};
+
+/**
+ * PUT /api/admin/super/area-admins/:areaAdminId/public-profile
+ * Access: SUPER_ADMIN only
+ */
+export const updateSuperAdminAreaAdminPublicProfile = async (req, res) => {
+    try {
+        const areaAdminId = parsePositiveInt(req.params.areaAdminId);
+        if (!areaAdminId) {
+            return res.status(400).json({ success: false, message: "Invalid areaAdminId" });
+        }
+        const existing = await fetchAreaAdminPublicProfileById(areaAdminId);
+        if (!existing) {
+            return res.status(404).json({ success: false, message: "Area Admin not found" });
+        }
+        const result = await validateAndSaveAreaAdminPublicProfile(areaAdminId, req.body);
+        if (result.errorStatus) {
+            return res.status(result.errorStatus).json({ success: false, message: result.errorMessage });
+        }
+        return res.status(200).json({
+            success: true,
+            message: "Area Admin public profile updated by Super Admin",
+            data: result.data
+        });
+    } catch (error) {
+        console.error("updateSuperAdminAreaAdminPublicProfile error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to update Area Admin public profile" });
     }
 };

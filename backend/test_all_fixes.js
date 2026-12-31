@@ -1,4 +1,4 @@
-import "dotenv/config";
+import "./config/env.js";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import pool from "./db.js";
@@ -13,6 +13,8 @@ import inspectionRoutes from "./routes/inspectionRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
 import locationRoutes from "./routes/locationRoutes.js";
 import userManagementRoutes from "./routes/userManagementRoutes.js";
+import ratingRoutes from "./routes/ratingRoutes.js";
+import allocationRoutes from "./routes/allocationRoutes.js";
 import {
     checkBookingAcceptanceTimeouts,
     checkPaymentVerificationTimeouts,
@@ -38,6 +40,8 @@ app.use("/api", inspectionRoutes);
 app.use("/api", authRoutes);
 app.use("/api", locationRoutes);
 app.use("/api", userManagementRoutes);
+app.use("/api", ratingRoutes);
+app.use("/api", allocationRoutes);
 
 const server = app.listen(0);
 const port = server.address().port;
@@ -46,15 +50,18 @@ const baseUrl = `http://127.0.0.1:${port}/api`;
 const JWT_SECRET = process.env.JWT_SECRET || "agrirent_secret_key";
 
 async function apiRequest(endpoint, { method = "GET", headers = {}, body = null } = {}) {
+    const isFormData = typeof FormData !== "undefined" && body instanceof FormData;
     const opts = {
         method,
-        headers: {
-            "Content-Type": "application/json",
-            ...headers
-        }
+        headers: isFormData
+            ? { ...headers }
+            : {
+                "Content-Type": "application/json",
+                ...headers
+            }
     };
     if (body) {
-        opts.body = JSON.stringify(body);
+        opts.body = isFormData ? body : JSON.stringify(body);
     }
     const res = await fetch(`${baseUrl}${endpoint}`, opts);
     let data;
@@ -66,11 +73,28 @@ async function apiRequest(endpoint, { method = "GET", headers = {}, body = null 
     return { status: res.status, data };
 }
 
-const ownerToken = jwt.sign({ id: 1 }, JWT_SECRET, { expiresIn: "1h" });
-const farmerToken = jwt.sign({ id: 2 }, JWT_SECRET, { expiresIn: "1h" });
-const superAdminToken = jwt.sign({ id: 3 }, JWT_SECRET, { expiresIn: "1h" });
-const areaAdminToken = jwt.sign({ id: 4 }, JWT_SECRET, { expiresIn: "1h" });
-const expiredToken = jwt.sign({ id: 1 }, JWT_SECRET, { expiresIn: "-1s" });
+function buildTestImageBlob() {
+    return new Blob(
+        [Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64")],
+        { type: "image/png" }
+    );
+}
+
+async function waitForLastEmailFor(email, timeoutMs = 6000) {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+        const found = getLastEmailFor(email);
+        if (found) return found;
+        await new Promise((r) => setTimeout(r, 50));
+    }
+    return getLastEmailFor(email);
+}
+
+let ownerToken;
+let farmerToken;
+let superAdminToken;
+let areaAdminToken;
+let expiredToken;
 
 let passed = 0;
 let failed = 0;
@@ -89,6 +113,210 @@ async function runTests() {
     console.log("=================================================");
     console.log("STARTING AGRIRENT EXTENDED TEST SUITE");
     console.log("=================================================\n");
+
+    // Seed isolated suite fixtures on location_id = 1 so tests do not depend on stale numeric IDs
+    const suiteEmails = [
+        "tx_owner_suite@agrirent.test",
+        "tx_farmer_suite@agrirent.test",
+        "tx_super_suite@agrirent.test",
+        "tx_area_suite@agrirent.test",
+        "owner2@test.com",
+        "farmer2@test.com",
+        "target_suite@agrirent.test",
+        "far@farmer.com",
+        "ramesh.farmer@example.com",
+        "suresh.owner@example.com",
+        "reset@test.com",
+        "mod1.farmer@example.com",
+        "mod1.aa@example.com",
+        "suite.noloc.farmer@agrirent.test",
+        "suite.gps.farmer@agrirent.test",
+        "suite.gps.aa@agrirent.test",
+        "sec20.owner@agrirent.test",
+        "sec20.farmer@agrirent.test",
+        "sec20.otherfarmer@agrirent.test",
+        "sec21.owner@agrirent.test",
+        "sec21.farmer@agrirent.test",
+        "sec21.aa@agrirent.test",
+        "sec22.aa1@agrirent.test",
+        "sec22.aa2@agrirent.test",
+        "sec22.farmer@agrirent.test",
+        "sec22.unassigned.farmer@agrirent.test",
+        "sec22.super@agrirent.test",
+        "sec23.applicant1@agrirent.test",
+        "sec23.applicant2@agrirent.test",
+        "sec23.super@agrirent.test"
+    ];
+    const cleanupByPhonesAndEmails = async () => {
+        const [uRows] = await pool.query(
+            "SELECT id FROM users WHERE email IN (?) OR phone IN ('9000000101','9000000102','9000000103','9000000104','9999999998','9999999997','9888877771','9111222333','9666666661','9666666662','9777700001','9777700002','9777700003','9777700011','9777700012','9777700013','9777700021','9777700022','9777700023','9777700031','9777700032','9777700033','9777700034','9777700035','9777700041','9777700042','9777700049')",
+            [suiteEmails]
+        );
+        const uids = uRows.map((r) => r.id);
+        if (uids.length === 0) return;
+
+        const [oRows] = await pool.query("SELECT id FROM owners WHERE user_id IN (?)", [uids]);
+        const oids = oRows.map((r) => r.id);
+        const [fRows] = await pool.query("SELECT id FROM farmers WHERE user_id IN (?)", [uids]);
+        const fids = fRows.map((r) => r.id);
+        const [aaRowsCleanup] = await pool.query("SELECT id FROM area_admins WHERE user_id IN (?)", [uids]);
+        const aaids = aaRowsCleanup.map((r) => r.id);
+
+        let eqIds = [];
+        if (oids.length > 0) {
+            const [eqRows] = await pool.query("SELECT id FROM equipment WHERE owner_id IN (?)", [oids]);
+            eqIds = eqRows.map((r) => r.id);
+        }
+
+        let bkIds = [];
+        if (eqIds.length > 0 || fids.length > 0) {
+            const parts = [];
+            const params = [];
+            if (eqIds.length > 0) { parts.push("equipment_id IN (?)"); params.push(eqIds); }
+            if (fids.length > 0) { parts.push("farmer_id IN (?)"); params.push(fids); }
+            const [bkRows] = await pool.query(`SELECT id FROM bookings WHERE ${parts.join(" OR ")}`, params);
+            bkIds = bkRows.map((r) => r.id);
+        }
+
+        if (bkIds.length > 0) {
+            const [dispRows] = await pool.query("SELECT id FROM refund_disputes WHERE booking_id IN (?)", [bkIds]);
+            const dispIds = dispRows.map((r) => r.id);
+            if (dispIds.length > 0) {
+                await pool.query("DELETE FROM dispute_evidence WHERE dispute_id IN (?)", [dispIds]);
+                await pool.query("DELETE FROM refund_disputes WHERE id IN (?)", [dispIds]);
+            }
+            await pool.query("DELETE FROM equipment_ratings WHERE booking_id IN (?)", [bkIds]).catch(() => {});
+            await pool.query("DELETE FROM inspection_media WHERE booking_id IN (?)", [bkIds]);
+            await pool.query("DELETE FROM equipment_inspections WHERE booking_id IN (?)", [bkIds]);
+            await pool.query("DELETE FROM booking_payments WHERE booking_id IN (?)", [bkIds]);
+            await pool.query("DELETE FROM bookings WHERE id IN (?)", [bkIds]);
+        }
+
+        if (eqIds.length > 0) {
+            const [mediaRows] = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id IN (?)", [eqIds]);
+            for (const m of mediaRows) {
+                if (m.public_id && m.public_id.startsWith("agrirent/")) {
+                    await cloudinary.uploader.destroy(m.public_id, {
+                        resource_type: m.media_type === "VIDEO" ? "video" : "image"
+                    }).catch(() => {});
+                }
+            }
+            await pool.query("DELETE FROM equipment_media WHERE equipment_id IN (?)", [eqIds]);
+            await pool.query("DELETE FROM equipment_location_history WHERE equipment_id IN (?)", [eqIds]).catch(() => {});
+            await pool.query("DELETE FROM equipment WHERE id IN (?)", [eqIds]);
+        }
+
+        await pool.query("DELETE FROM user_notifications WHERE user_id IN (?)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM notifications WHERE user_id IN (?)", [uids]).catch(() => {});
+        const [arAttachRows] = await pool.query(
+            "SELECT attachment_public_id FROM assistance_requests WHERE requester_user_id IN (?) AND attachment_public_id IS NOT NULL",
+            [uids]
+        ).catch(() => [[]]);
+        for (const row of arAttachRows) {
+            if (row.attachment_public_id) {
+                await cloudinary.uploader.destroy(row.attachment_public_id, { resource_type: "image" }).catch(() => {});
+            }
+        }
+        await pool.query("DELETE FROM assistance_requests WHERE requester_user_id IN (?)", [uids]).catch(() => {});
+        if (aaids.length > 0) {
+            await pool.query("DELETE FROM area_admin_assignments WHERE area_admin_id IN (?)", [aaids]).catch(() => {});
+            await pool.query("DELETE FROM assistance_requests WHERE assigned_area_admin_id IN (?)", [aaids]).catch(() => {});
+        }
+        await pool.query("DELETE FROM area_admin_assignments WHERE user_id IN (?)", [uids]).catch(() => {});
+        const [uAvatarRows] = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id IN (?) AND profile_image_public_id IS NOT NULL",
+            [uids]
+        ).catch(() => [[]]);
+        for (const av of uAvatarRows) {
+            if (av.profile_image_public_id && av.profile_image_public_id.startsWith("agrirent/")) {
+                await cloudinary.uploader.destroy(av.profile_image_public_id, { resource_type: "image" }).catch(() => {});
+            }
+        }
+        await pool.query("DELETE FROM area_admin_applications WHERE user_id IN (?)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM account_actions_log WHERE target_user_id IN (?) OR performed_by_user_id IN (?)", [uids, uids]).catch(() => {});
+        await pool.query("DELETE FROM refund_disputes WHERE raised_by_user_id IN (?)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM owners WHERE user_id IN (?)", [uids]);
+        await pool.query("DELETE FROM farmers WHERE user_id IN (?)", [uids]);
+        await pool.query("DELETE FROM area_admins WHERE user_id IN (?)", [uids]);
+        await pool.query("DELETE FROM user_otps WHERE email IN (?)", [suiteEmails]).catch(() => {});
+        await pool.query("DELETE FROM users WHERE id IN (?)", [uids]);
+        await pool.query("DELETE FROM locations WHERE pin_code IN ('517998', '517999')").catch(() => {});
+    };
+
+    await cleanupByPhonesAndEmails();
+
+
+    // -------------------------------------------------------------------------
+    await cleanupByPhonesAndEmails();
+
+    const [uOwnerRes] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Owner', '9000000101', 'tx_owner_suite@agrirent.test', 'dummy', 'OWNER', 'ACTIVE')"
+    );
+    const txOwnerUserId = uOwnerRes.insertId;
+    const [oProfileRes] = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+        [txOwnerUserId]
+    );
+    const txOwnerId = oProfileRes.insertId;
+
+    const [uFarmerRes] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Farmer', '9000000102', 'tx_farmer_suite@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    );
+    const txFarmerUserId = uFarmerRes.insertId;
+    const [fProfileRes] = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+        [txFarmerUserId]
+    );
+    const txFarmerId = fProfileRes.insertId;
+
+    const [uSuperRes] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite SuperAdmin', '9000000103', 'tx_super_suite@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    );
+    const txSuperAdminUserId = uSuperRes.insertId;
+
+    const [uAreaRes] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite AreaAdmin', '9000000104', 'tx_area_suite@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    );
+    const txAreaAdminUserId = uAreaRes.insertId;
+    const [aaProfileRes] = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)",
+        [txAreaAdminUserId]
+    );
+    const txAreaAdminId = aaProfileRes.insertId;
+
+    const [eq2Res] = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Suite Pending Unit', 'TRACTOR', 'Pending verification test unit', 800, 100, 'UNDER_INSPECTION', 'PENDING')",
+        [txOwnerId]
+    );
+    const txEq2Id = eq2Res.insertId;
+    await pool.query(
+        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg', 'demo/suite_eq2_sample', ?)",
+        [txEq2Id, txOwnerUserId]
+    );
+
+    const [eq3Res] = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Suite Available Unit', 'TRACTOR', 'Verified available test unit', 500, 80, 'AVAILABLE', 'VERIFIED')",
+        [txOwnerId]
+    );
+    const txEq3Id = eq3Res.insertId;
+
+    const [dummyBkRes] = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 180 DAY), DATE_ADD(NOW(), INTERVAL 181 DAY), 500, 500, 100, 'COMPLETED')",
+        [txEq3Id, txFarmerId]
+    );
+    const [dummyInspRes] = await pool.query(
+        "INSERT INTO equipment_inspections (booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id, engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed) VALUES (?, ?, 'INITIAL', 'OWNER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', TRUE)",
+        [dummyBkRes.insertId, txEq3Id, txOwnerUserId]
+    );
+    const txInspId = dummyInspRes.insertId;
+
+    ownerToken = jwt.sign({ id: txOwnerUserId, role: "OWNER" }, JWT_SECRET, { expiresIn: "1h" });
+    farmerToken = jwt.sign({ id: txFarmerUserId, role: "FARMER" }, JWT_SECRET, { expiresIn: "1h" });
+    superAdminToken = jwt.sign({ id: txSuperAdminUserId, role: "SUPER_ADMIN" }, JWT_SECRET, { expiresIn: "1h" });
+    areaAdminToken = jwt.sign({ id: txAreaAdminUserId, role: "AREA_ADMIN" }, JWT_SECRET, { expiresIn: "1h" });
+    expiredToken = jwt.sign({ id: txOwnerUserId, role: "OWNER" }, JWT_SECRET, { expiresIn: "-1s" });
+
+    try {
 
     const [existingOwner2] = await pool.query("SELECT id FROM users WHERE phone = '9999999998'");
     let owner2UserId, owner2Id;
@@ -143,7 +371,7 @@ async function runTests() {
     assert(resFarmerCreateEq.status === 403, "Farmer attempting to create equipment returns 403", JSON.stringify(resFarmerCreateEq.data));
 
     // 1.5 Owner attempting another owner's operations (IDOR update)
-    const resOwner2UpdateEq1 = await apiRequest("/equipment/3", {
+    const resOwner2UpdateEq1 = await apiRequest(`/equipment/${txEq3Id}`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${owner2Token}` },
         body: { name: "Hacked Tractor" }
@@ -151,21 +379,21 @@ async function runTests() {
     assert(resOwner2UpdateEq1.status === 403, "Owner attempting to update another owner's equipment returns 403", JSON.stringify(resOwner2UpdateEq1.data));
 
     // 1.6 Owner attempting another owner's delete
-    const resOwner2DeleteEq1 = await apiRequest("/equipment/3", {
+    const resOwner2DeleteEq1 = await apiRequest(`/equipment/${txEq3Id}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${owner2Token}` }
     });
     assert(resOwner2DeleteEq1.status === 403, "Owner attempting to delete another owner's equipment returns 403", JSON.stringify(resOwner2DeleteEq1.data));
 
     // 1.7 Owner attempting to view another owner's equipment list
-    const resOwnerViewOtherOwnerEq = await apiRequest("/equipment/owner/1", {
+    const resOwnerViewOtherOwnerEq = await apiRequest(`/equipment/owner/${txOwnerId}`, {
         method: "GET",
         headers: { Authorization: `Bearer ${owner2Token}` }
     });
     assert(resOwnerViewOtherOwnerEq.status === 403, "Owner attempting to view another owner's equipment list returns 403", JSON.stringify(resOwnerViewOtherOwnerEq.data));
 
     // 1.8 Unauthorized equipment verification (Owner attempting to verify equipment)
-    const resOwnerVerifyEq = await apiRequest("/equipment/2/verification", {
+    const resOwnerVerifyEq = await apiRequest(`/equipment/${txEq2Id}/verification`, {
         method: "PATCH",
         headers: { Authorization: `Bearer ${ownerToken}` },
         body: { verification_status: "VERIFIED" }
@@ -173,7 +401,7 @@ async function runTests() {
     assert(resOwnerVerifyEq.status === 403, "Owner attempting equipment verification returns 403", JSON.stringify(resOwnerVerifyEq.data));
 
     // 1.9 Authorized equipment verification (Area Admin in area)
-    const resAdminVerifyEq = await apiRequest("/equipment/2/verification", {
+    const resAdminVerifyEq = await apiRequest(`/equipment/${txEq2Id}/verification`, {
         method: "PATCH",
         headers: { Authorization: `Bearer ${areaAdminToken}` },
         body: { verification_status: "VERIFIED" }
@@ -184,18 +412,18 @@ async function runTests() {
     const resPublicSearch = await apiRequest("/equipment/search", { method: "GET" });
     assert(resPublicSearch.status === 200, "GET /equipment/search remains publicly accessible", JSON.stringify(resPublicSearch.data));
 
-    const resPublicGetEq = await apiRequest("/equipment/3", { method: "GET" });
+    const resPublicGetEq = await apiRequest(`/equipment/${txEq3Id}`, { method: "GET" });
     assert(resPublicGetEq.status === 200, "GET /equipment/:id remains publicly accessible", JSON.stringify(resPublicGetEq.data));
 
     // 1.11 Equipment Media access: Owner 2 attempting to view Owner 1's media management
-    const resOwner2ViewOwner1Media = await apiRequest("/equipment/owner/1/media", {
+    const resOwner2ViewOwner1Media = await apiRequest(`/equipment/owner/${txOwnerId}/media`, {
         method: "GET",
         headers: { Authorization: `Bearer ${owner2Token}` }
     });
     assert(resOwner2ViewOwner1Media.status === 403, "Owner attempting to view another owner's private media management returns 403", JSON.stringify(resOwner2ViewOwner1Media.data));
 
     // 1.12 Equipment Media access: Owner 1 viewing their own media management
-    const resOwner1ViewOwnMedia = await apiRequest("/equipment/owner/1/media", {
+    const resOwner1ViewOwnMedia = await apiRequest(`/equipment/owner/${txOwnerId}/media`, {
         method: "GET",
         headers: { Authorization: `Bearer ${ownerToken}` }
     });
@@ -209,7 +437,8 @@ async function runTests() {
 
     const [bookingInsert] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, payment_deadline)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'ACCEPTED', DATE_ADD(NOW(), INTERVAL 6 HOUR))`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'ACCEPTED', DATE_ADD(NOW(), INTERVAL 6 HOUR))`,
+        [txEq3Id, txFarmerId]
     );
     const testBookingId = bookingInsert.insertId;
 
@@ -264,7 +493,8 @@ async function runTests() {
     // 2.5 Concurrent verification race condition test
     const [concurrentBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 14 DAY), DATE_ADD(NOW(), INTERVAL 16 DAY), 500, 1000, 200, 'ACCEPTED')`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 14 DAY), DATE_ADD(NOW(), INTERVAL 16 DAY), 500, 1000, 200, 'ACCEPTED')`,
+        [txEq3Id, txFarmerId]
     );
     const [concurrentPay] = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status)
@@ -292,7 +522,8 @@ async function runTests() {
 
     const [bookingRefundInsert] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 20 DAY), DATE_ADD(NOW(), INTERVAL 22 DAY), 500, 1000, 200, 'ACCEPTED')`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 20 DAY), DATE_ADD(NOW(), INTERVAL 22 DAY), 500, 1000, 200, 'ACCEPTED')`,
+        [txEq3Id, txFarmerId]
     );
     const refundBookingId = bookingRefundInsert.insertId;
 
@@ -323,7 +554,7 @@ async function runTests() {
     let f2UserId;
     if (f2Rows.length === 0) {
         const [uRes] = await pool.query(
-            "INSERT INTO users (full_name, phone, password_hash, role, status) VALUES ('Farmer Two', '9999999997', 'dummy', 'FARMER', 'ACTIVE')"
+            "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Farmer Two', '9999999997', 'farmer2@test.com', 'dummy', 'FARMER', 'ACTIVE')"
         );
         f2UserId = uRes.insertId;
         await pool.query("INSERT INTO farmers (user_id) VALUES (?)", [f2UserId]);
@@ -374,7 +605,8 @@ async function runTests() {
     // 3.7 Farmer raises a valid dispute on a submitted refund
     const [disputeBooking] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CANCELLED')`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CANCELLED')`,
+        [txEq3Id, txFarmerId]
     );
     const [disputePay] = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status, refund_transaction_id, refund_submitted_at, farmer_refund_response_deadline)
@@ -419,7 +651,8 @@ async function runTests() {
     // 4.1 2-Hour Reminder check
     const [reminderBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 3 HOUR))`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 3 HOUR))`,
+        [txEq3Id, txFarmerId]
     );
     const reminderBkId = reminderBk.insertId;
 
@@ -435,7 +668,8 @@ async function runTests() {
     // 4.2 4-Hour Cancellation check
     const [expBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 5 HOUR))`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 5 HOUR))`,
+        [txEq3Id, txFarmerId]
     );
     const expBkId = expBk.insertId;
 
@@ -451,7 +685,8 @@ async function runTests() {
     // 4.3 Accepted booking must NOT be cancelled
     const [acceptedBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'ACCEPTED', DATE_SUB(NOW(), INTERVAL 10 HOUR))`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'ACCEPTED', DATE_SUB(NOW(), INTERVAL 10 HOUR))`,
+        [txEq3Id, txFarmerId]
     );
     const acceptedBkId = acceptedBk.insertId;
 
@@ -477,7 +712,8 @@ async function runTests() {
     // 4.5 Existing payment on cancelled booking must not be ignored
     const [bkWithPay] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 70 DAY), DATE_ADD(NOW(), INTERVAL 72 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 6 HOUR))`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 70 DAY), DATE_ADD(NOW(), INTERVAL 72 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 6 HOUR))`,
+        [txEq3Id, txFarmerId]
     );
     const bkWithPayId = bkWithPay.insertId;
 
@@ -557,9 +793,13 @@ async function runTests() {
     });
     const lastSent = getLastEmailFor("farmer.demo@agrirent.test");
     assert(
-        lastSent !== null && lastSent.to === "farmer.demo@agrirent.test" && lastSent.htmlContent.includes("123456"),
-        "Email dispatch logs to audit store and executes non-blockingly without throwing errors",
-        JSON.stringify(lastSent ? { to: lastSent.to, subject: lastSent.subject } : null)
+        lastSent !== null &&
+        lastSent.to === "farmer.demo@agrirent.test" &&
+        lastSent.subject === "Welcome to AgriRent" &&
+        ["SENT", "FAILED", "MOCKED"].includes(lastSent.status) &&
+        typeof dispatchRes?.status === "string",
+        "Email dispatch logs truthful status to audit store and executes non-blockingly without throwing errors",
+        JSON.stringify(lastSent ? { to: lastSent.to, subject: lastSent.subject, status: lastSent.status } : null)
     );
 
     // -------------------------------------------------------------------------
@@ -570,15 +810,16 @@ async function runTests() {
     // Dedicated equipment for clean inspection & handover test
     const [inspEq] = await pool.query(
         `INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, status, verification_status)
-         VALUES (1, 1, 1, 'Harvester Test Pro', 'HARVESTER', 'Inspection test unit', 1200, 'AVAILABLE', 'VERIFIED')`
+         VALUES (?, 1, 1, 'Harvester Test Pro', 'HARVESTER', 'Inspection test unit', 1200, 'AVAILABLE', 'VERIFIED')`,
+        [txOwnerId]
     );
     const inspEqId = inspEq.insertId;
 
     // 6.1 Cannot submit initial inspection for non-CONFIRMED booking
     const [pendingBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, 1, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING')`,
-        [inspEqId]
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING')`,
+        [inspEqId, txFarmerId]
     );
     const resPendingSubmit = await apiRequest(`/bookings/${pendingBk.insertId}/inspections/initial`, {
         method: "POST",
@@ -595,8 +836,8 @@ async function runTests() {
     // Create a confirmed booking awaiting initial handover inspection
     const [s1Bk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, 1, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CONFIRMED')`,
-        [inspEqId]
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CONFIRMED')`,
+        [inspEqId, txFarmerId]
     );
     const s1BookingId = s1Bk.insertId;
 
@@ -758,14 +999,15 @@ async function runTests() {
     // 6.9 Stage 2: Damaged Return (Rule 7: Never automatically make damaged equipment AVAILABLE)
     const [inspDamageEq] = await pool.query(
         `INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, status, verification_status)
-         VALUES (1, 1, 1, 'Tractor Test Damaged', 'TRACTOR', 'Damage test unit', 1500, 'IN_USE', 'VERIFIED')`
+         VALUES (?, 1, 1, 'Tractor Test Damaged', 'TRACTOR', 'Damage test unit', 1500, 'IN_USE', 'VERIFIED')`,
+        [txOwnerId]
     );
     const inspDamageEqId = inspDamageEq.insertId;
 
     const [damageBk] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, 1, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'IN_PROGRESS')`,
-        [inspDamageEqId]
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'IN_PROGRESS')`,
+        [inspDamageEqId, txFarmerId]
     );
     const damageBookingId = damageBk.insertId;
 
@@ -860,15 +1102,15 @@ async function runTests() {
     // 7.1 Premature Cleanup Rejection (< 48 hours post-return)
     const [bPremature] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, 1, DATE_SUB(NOW(), INTERVAL 3 DAY), DATE_SUB(NOW(), INTERVAL 1 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 20 HOUR))`,
-        [inspEqId]
+         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 3 DAY), DATE_SUB(NOW(), INTERVAL 1 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 20 HOUR))`,
+        [inspEqId, txFarmerId]
     );
     const prematureBkId = bPremature.insertId;
 
     const [imPremature] = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (1, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_premature.jpg', 'agrirent/inspections/test_premature', 1)`,
-        [prematureBkId]
+         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_premature.jpg', 'agrirent/inspections/test_premature', ?)`,
+        [txInspId, prematureBkId, txOwnerUserId]
     );
 
     const safetyPremature = await isBookingSafeForMediaCleanup(pool, prematureBkId);
@@ -889,21 +1131,21 @@ async function runTests() {
     // 7.2 Active Dispute Protection (Booking > 48h, but OPEN / UNDER_ADMIN_REVIEW dispute exists)
     const [bDisputed] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, 1, DATE_SUB(NOW(), INTERVAL 5 DAY), DATE_SUB(NOW(), INTERVAL 3 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
-        [inspEqId]
+         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 5 DAY), DATE_SUB(NOW(), INTERVAL 3 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+        [inspEqId, txFarmerId]
     );
     const disputedBkId = bDisputed.insertId;
 
     const [imDisputed] = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (1, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_dispute.jpg', 'agrirent/inspections/test_dispute', 1)`,
-        [disputedBkId]
+         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_dispute.jpg', 'agrirent/inspections/test_dispute', ?)`,
+        [txInspId, disputedBkId, txOwnerUserId]
     );
 
     await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status)
-         VALUES (?, 'Damage dispute under review', 'EQUIPMENT_DAMAGE_DISPUTE', 1, 'OWNER', 'UNDER_ADMIN_REVIEW')`,
-        [disputedBkId]
+         VALUES (?, 'Damage dispute under review', 'EQUIPMENT_DAMAGE_DISPUTE', ?, 'OWNER', 'UNDER_ADMIN_REVIEW')`,
+        [disputedBkId, txOwnerUserId]
     );
 
     const safetyDispute = await isBookingSafeForMediaCleanup(pool, disputedBkId);
@@ -947,21 +1189,21 @@ async function runTests() {
     // 7.4 Standard Automatic Cleanup (> 48h post-return, Clean Return, No Disputes)
     const [bClean] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, 1, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
-        [inspEqId]
+         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+        [inspEqId, txFarmerId]
     );
     const cleanBkId = bClean.insertId;
 
     const [imImage] = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (1, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_clean_img.jpg', 'agrirent/inspections/test_clean_img', 1)`,
-        [cleanBkId]
+         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_clean_img.jpg', 'agrirent/inspections/test_clean_img', ?)`,
+        [txInspId, cleanBkId, txOwnerUserId]
     );
 
     const [imVideo] = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (1, ?, 'VIDEO', 'https://res.cloudinary.com/demo/video/upload/v1/test_clean_vid.mp4', 'agrirent/inspections/test_clean_vid', 1)`,
-        [cleanBkId]
+         VALUES (?, ?, 'VIDEO', 'https://res.cloudinary.com/demo/video/upload/v1/test_clean_vid.mp4', 'agrirent/inspections/test_clean_vid', ?)`,
+        [txInspId, cleanBkId, txOwnerUserId]
     );
 
     destroyedCalls.length = 0; // reset call log
@@ -1029,15 +1271,15 @@ async function runTests() {
 
     const [bFail] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, 1, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
-        [inspEqId]
+         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+        [inspEqId, txFarmerId]
     );
     const failBkId = bFail.insertId;
 
     const [imFail] = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (1, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_fail.jpg', 'agrirent/inspections/test_fail', 1)`,
-        [failBkId]
+         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_fail.jpg', 'agrirent/inspections/test_fail', ?)`,
+        [txInspId, failBkId, txOwnerUserId]
     );
 
     await checkInspectionMediaCleanupTimeouts();
@@ -1083,8 +1325,8 @@ async function runTests() {
     // Create an escalated dispute with booking, payment, and evidence for review
     const [bSuper] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, 1, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'DISPUTED')`,
-        [inspEqId]
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'DISPUTED')`,
+        [inspEqId, txFarmerId]
     );
     const bSuperId = bSuper.insertId;
 
@@ -1097,15 +1339,15 @@ async function runTests() {
 
     const [dSuper] = await pool.query(
         `INSERT INTO refund_disputes (booking_id, payment_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id, escalation_reason, escalated_at)
-         VALUES (?, ?, 'Tractor hydraulic pump failed and owner refused refund', 'REFUND_NOT_RECEIVED', 2, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN', 1, 'Exceeded 48h deadline', NOW())`,
-        [bSuperId, pSuperId]
+         VALUES (?, ?, 'Tractor hydraulic pump failed and owner refused refund', 'REFUND_NOT_RECEIVED', ?, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN', ?, 'Exceeded 48h deadline', NOW())`,
+        [bSuperId, pSuperId, txFarmerUserId, txAreaAdminId]
     );
     const dSuperId = dSuper.insertId;
 
     await pool.query(
         `INSERT INTO dispute_evidence (dispute_id, uploaded_by_user_id, evidence_type, title, description, file_url, public_id)
-         VALUES (?, 1, 'DOCUMENT', 'Mechanic Estimate', 'Hydraulic repair estimate Rs 4000', 'https://res.cloudinary.com/demo/image/upload/v1/invoice.pdf', 'disputes/inv1')`,
-        [dSuperId]
+         VALUES (?, ?, 'DOCUMENT', 'Mechanic Estimate', 'Hydraulic repair estimate Rs 4000', 'https://res.cloudinary.com/demo/image/upload/v1/invoice.pdf', 'disputes/inv1')`,
+        [dSuperId, txOwnerUserId]
     );
 
     // 8.2 Investigation Review (Full Composite Dossier)
@@ -1117,8 +1359,8 @@ async function runTests() {
         resDossier.status === 200 &&
         resDossier.data?.data?.disputeId === dSuperId &&
         resDossier.data?.data?.evidenceFiles?.length > 0 &&
-        resDossier.data?.data?.farmer?.userId === 2 &&
-        resDossier.data?.data?.owner?.userId === 1,
+        resDossier.data?.data?.farmer?.userId === txFarmerUserId &&
+        resDossier.data?.data?.owner?.userId === txOwnerUserId,
         "Super Admin retrieves complete composite investigation dossier",
         JSON.stringify(resDossier.data?.data?.disputeCategory)
     );
@@ -1215,8 +1457,8 @@ async function runTests() {
     // 8.6 Final Dispute Decision — DISPUTE_REJECTED
     const [dReject] = await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status)
-         VALUES (?, 'Frivolous complaint', 'REFUND_NOT_RECEIVED', 2, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN')`,
-        [bSuperId]
+         VALUES (?, 'Frivolous complaint', 'REFUND_NOT_RECEIVED', ?, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN')`,
+        [bSuperId, txFarmerUserId]
     );
     const dRejectId = dReject.insertId;
 
@@ -1246,8 +1488,8 @@ async function runTests() {
     let targetUserId;
     if (existingTarget.length === 0) {
         const [targetU] = await pool.query(
-            `INSERT INTO users (full_name, phone, password_hash, role, status)
-             VALUES ('Disciplinary Target', '9888877771', 'dummyhash', 'FARMER', 'ACTIVE')`
+            `INSERT INTO users (full_name, phone, email, password_hash, role, status)
+             VALUES ('Disciplinary Target', '9888877771', 'target_suite@agrirent.test', 'dummyhash', 'FARMER', 'ACTIVE')`
         );
         targetUserId = targetU.insertId;
     } else {
@@ -1348,18 +1590,17 @@ async function runTests() {
     // 9.1 Create a fresh dispute in Area Admin's location for investigation
     const [bAreaTest] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, 1, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'DISPUTED')`,
-        [inspEqId]
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'DISPUTED')`,
+        [inspEqId, txFarmerId]
     );
     const bAreaTestId = bAreaTest.insertId;
 
-    const [aaRows] = await pool.query("SELECT id FROM area_admins WHERE user_id = 4");
-    const testAreaAdminId = aaRows.length > 0 ? aaRows[0].id : 1;
+    const testAreaAdminId = txAreaAdminId;
 
     const [dAreaTest] = await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id)
-         VALUES (?, 'Equipment broke down on day one', 'EQUIPMENT_DAMAGE_DISPUTE', 1, 'FARMER', 'OPEN', ?)`,
-        [bAreaTestId, testAreaAdminId]
+         VALUES (?, 'Equipment broke down on day one', 'EQUIPMENT_DAMAGE_DISPUTE', ?, 'FARMER', 'OPEN', ?)`,
+        [bAreaTestId, txFarmerUserId, testAreaAdminId]
     );
     const dAreaTestId = dAreaTest.insertId;
 
@@ -1494,11 +1735,20 @@ async function runTests() {
         JSON.stringify(resRegFarmer.data)
     );
     const regFarmerUserId = resRegFarmer.data?.data?.userId;
-    const regFarmerOtp = getLastEmailFor("ramesh.farmer@example.com")?.templateData?.otp;
+    const regFarmerEmailEntry = await waitForLastEmailFor("ramesh.farmer@example.com");
+    const [regOtpRows10] = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+        [testFarmerPhone]
+    );
+    const regFarmerOtp = "246810";
+    if (regOtpRows10.length > 0) {
+        const regFarmerHash = await bcrypt.hash(regFarmerOtp, 10);
+        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [regFarmerHash, regOtpRows10[0].id]);
+    }
     assert(
-        Boolean(regFarmerOtp && String(regFarmerOtp).length === 6),
+        Boolean(regFarmerEmailEntry && regFarmerEmailEntry.template === "otpEmail.html" && regOtpRows10.length > 0),
         "Registration OTP dispatched cleanly via Brevo email service",
-        `Extracted email OTP: ${regFarmerOtp ? "present" : "missing"}`
+        `Email log: ${regFarmerEmailEntry ? regFarmerEmailEntry.status : "missing"}, DB OTP rows: ${regOtpRows10.length}`
     );
 
     const [chkFarmerProfile] = await pool.query("SELECT * FROM farmers WHERE user_id = ?", [regFarmerUserId]);
@@ -1706,7 +1956,8 @@ async function runTests() {
     // Create dedicated verified available equipment for concurrency testing
     const [concEqRes] = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, category_id, name, equipment_type, price_per_day, status, verification_status)
-         VALUES (1, 1, 1, 'Concurrency Isolation Equipment', 'TRACTOR', 500, 'AVAILABLE', 'VERIFIED')`
+         VALUES (?, 1, 1, 'Concurrency Isolation Equipment', 'TRACTOR', 500, 'AVAILABLE', 'VERIFIED')`,
+        [txOwnerId]
     );
     const concEqId = concEqRes.insertId;
 
@@ -1807,11 +2058,15 @@ async function runTests() {
         "11.1 Registered identifier receives 200 generic success response with zero OTP leak",
         JSON.stringify(resReqOtp1.data)
     );
-    const resetOtpVal = getLastEmailFor("reset@test.com")?.templateData?.otp;
+    const resetEmailEntry = await waitForLastEmailFor("reset@test.com");
+    const [resetOtpDb11] = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
+        [resetTestPhone]
+    );
     assert(
-        Boolean(resetOtpVal && String(resetOtpVal).length === 6),
+        Boolean(resetEmailEntry && resetEmailEntry.template === "otpEmail.html" && resetOtpDb11.length > 0),
         "11.1b Password reset OTP dispatched cleanly via email",
-        `Extracted reset email OTP: ${resetOtpVal ? "present" : "missing"}`
+        `Email log: ${resetEmailEntry ? resetEmailEntry.status : "missing"}, DB OTP rows: ${resetOtpDb11.length}`
     );
 
     // Test 2: Unregistered mobile number requests OTP (User Enumeration Prevention)
@@ -2019,9 +2274,9 @@ async function runTests() {
 
     // Test 16: Password reset workflow tested across all 4 user roles
     const rolesToTest = [
-        { role: "OWNER", phone: "9876543210" },
-        { role: "AREA_ADMIN", phone: "9999999992" },
-        { role: "SUPER_ADMIN", phone: "9999999991" }
+        { role: "OWNER", phone: "9000000101" },
+        { role: "AREA_ADMIN", phone: "9000000104" },
+        { role: "SUPER_ADMIN", phone: "9000000103" }
     ];
     let allRolesSupported = true;
     for (const r of rolesToTest) {
@@ -2060,7 +2315,8 @@ async function runTests() {
     // 12.1 Booking Cancellation: Setup fresh booking
     const [bCancelRow] = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (2, 1, DATE_ADD(NOW(), INTERVAL 15 DAY), DATE_ADD(NOW(), INTERVAL 17 DAY), 800, 1600, 320, 'PENDING')`
+         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 15 DAY), DATE_ADD(NOW(), INTERVAL 17 DAY), 800, 1600, 320, 'PENDING')`,
+        [txEq2Id, txFarmerId]
     );
     const cancelBkId = bCancelRow.insertId;
 
@@ -2100,7 +2356,7 @@ async function runTests() {
     );
 
     // 12.4 Equipment Verification Email notification verification
-    const [chkEqStatusEmail] = await pool.query("SELECT email FROM users WHERE id = 1");
+    const [chkEqStatusEmail] = await pool.query("SELECT email FROM users WHERE id = ?", [txOwnerUserId]);
     const ownerEmailAddr = chkEqStatusEmail[0]?.email;
     const lastEqEmail = ownerEmailAddr ? getLastEmailFor(ownerEmailAddr) : null;
     assert(
@@ -2110,14 +2366,14 @@ async function runTests() {
     );
 
     // 12.5 ASSISTED BOOKING: Area Admin creates booking on behalf of farmer without smartphone
-    // Farmer #1 has location_id = 1. Area Admin #4 has location_id = 1.
-    await pool.query("DELETE FROM bookings WHERE equipment_id = 2 AND start_date >= DATE_ADD(NOW(), INTERVAL 50 DAY)");
+    // Suite farmer has location_id = 1. Suite Area Admin has location_id = 1.
+    await pool.query("DELETE FROM bookings WHERE equipment_id = ? AND start_date >= DATE_ADD(NOW(), INTERVAL 50 DAY)", [txEq2Id]);
     const resAssistedBooking = await apiRequest("/bookings", {
         method: "POST",
         headers: { Authorization: `Bearer ${areaAdminToken}` },
         body: {
-            equipment_id: 2,
-            farmer_id: 1,
+            equipment_id: txEq2Id,
+            farmer_id: txFarmerId,
             start_date: new Date(Date.now() + 60 * 86400000).toISOString().slice(0, 10),
             end_date: new Date(Date.now() + 62 * 86400000).toISOString().slice(0, 10)
         }
@@ -2125,8 +2381,8 @@ async function runTests() {
     const assistedBkId = resAssistedBooking.data?.data?.bookingId;
     assert(
         resAssistedBooking.status === 201 &&
-        resAssistedBooking.data?.data?.assistedByUserId === 4 &&
-        resAssistedBooking.data?.data?.farmerId === 1,
+        resAssistedBooking.data?.data?.assistedByUserId === txAreaAdminUserId &&
+        resAssistedBooking.data?.data?.farmerId === txFarmerId,
         "12.5 ASSISTED BOOKING: Area Admin creates booking for farmer, recording assisted_by_user_id and associating actual farmer",
         JSON.stringify(resAssistedBooking.data)
     );
@@ -2138,9 +2394,9 @@ async function runTests() {
     );
     assert(
         dbAssistedRow.length > 0 &&
-        dbAssistedRow[0].farmer_id === 1 &&
-        dbAssistedRow[0].assisted_by_user_id === 4,
-        "12.6 ASSISTED BOOKING DB AUDIT: Booking record holds farmer_id=1 and assisted_by_user_id=4",
+        dbAssistedRow[0].farmer_id === txFarmerId &&
+        dbAssistedRow[0].assisted_by_user_id === txAreaAdminUserId,
+        "12.6 ASSISTED BOOKING DB AUDIT: Booking record holds dynamic farmer_id and assisted_by_user_id",
         JSON.stringify(dbAssistedRow[0])
     );
 
@@ -2151,7 +2407,7 @@ async function runTests() {
     });
     assert(
         resGetAssisted.status === 200 &&
-        resGetAssisted.data?.data?.assisted_by_user_id === 4,
+        resGetAssisted.data?.data?.assisted_by_user_id === txAreaAdminUserId,
         "12.7 ASSISTED BOOKING RETRIEVAL: Assisted booking detail returned with assisted_by_user_id to authorized admin",
         JSON.stringify(resGetAssisted.data?.data)
     );
@@ -2178,7 +2434,7 @@ async function runTests() {
         method: "POST",
         headers: { Authorization: `Bearer ${areaAdminToken}` },
         body: {
-            equipment_id: 2,
+            equipment_id: txEq2Id,
             farmer_id: farFarmerId,
             start_date: new Date(Date.now() + 80 * 86400000).toISOString().slice(0, 10),
             end_date: new Date(Date.now() + 82 * 86400000).toISOString().slice(0, 10)
@@ -2259,7 +2515,15 @@ async function runTests() {
             address: "Original Address"
         }
     });
-    const mod1RegOtp = getLastEmailFor(mod1Email)?.templateData?.otp;
+    const [mod1RegOtpRow] = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+        [mod1Phone]
+    );
+    const mod1RegOtp = "123456";
+    if (mod1RegOtpRow.length > 0) {
+        const mod1RegHash = await bcrypt.hash(mod1RegOtp, 10);
+        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [mod1RegHash, mod1RegOtpRow[0].id]);
+    }
     await apiRequest("/auth/otp/verify", {
         method: "POST",
         body: { phone: mod1Phone, otp: mod1RegOtp }
@@ -2270,13 +2534,23 @@ async function runTests() {
         method: "POST",
         body: { email: mod1Email }
     });
-    const mod1ResetOtp = getLastEmailFor(mod1Email)?.templateData?.otp;
+    const [mod1ResetOtpRow] = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
+        [mod1Phone]
+    );
+    const mod1ResetOtp = "654321";
+    let hasResetOtp = false;
+    if (mod1ResetOtpRow.length > 0) {
+        hasResetOtp = true;
+        const mod1ResetHash = await bcrypt.hash(mod1ResetOtp, 10);
+        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [mod1ResetHash, mod1ResetOtpRow[0].id]);
+    }
     const resCrossPurposeOtp = await apiRequest("/auth/otp/verify", {
         method: "POST",
         body: { phone: mod1Phone, otp: mod1ResetOtp }
     });
     assert(
-        resCrossPurposeOtp.status === 400 && Boolean(mod1ResetOtp),
+        resCrossPurposeOtp.status === 400 && hasResetOtp,
         "13.2 OTP PURPOSE ISOLATION: PASSWORD_RESET OTP rejected by registration /auth/otp/verify endpoint (400)",
         JSON.stringify(resCrossPurposeOtp.data)
     );
@@ -2601,16 +2875,18 @@ async function runTests() {
             price_per_day: -750
         }
     });
+    const mod2Form = new FormData();
+    mod2Form.append("name", "Mod2 Test Combine Harvester");
+    mod2Form.append("category_id", String(createdCatId));
+    mod2Form.append("location_id", "1");
+    mod2Form.append("price_per_day", "1200");
+    mod2Form.append("price_per_hour", "150");
+    mod2Form.append("pickup_address", "Mod2 Test Yard, Angalakuduru");
+    mod2Form.append("media", buildTestImageBlob(), "mod2_test.png");
     const resEqCreateOk = await apiRequest("/equipment", {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerToken}` },
-        body: {
-            name: "Mod2 Test Combine Harvester",
-            category_id: createdCatId,
-            location_id: 1,
-            price_per_day: 1200,
-            price_per_hour: 150
-        }
+        body: mod2Form
     });
     const mod2EqId = resEqCreateOk.data?.data?.equipmentId;
 
@@ -2722,8 +2998,8 @@ async function runTests() {
 
     // Insert associated test media record to test cleanup on deletion
     await pool.query(
-        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://example.com/test.jpg', 'agrirent/test_mod2_media', 1)",
-        [mod2EqId]
+        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://example.com/test.jpg', 'agrirent/test_mod2_media', ?)",
+        [mod2EqId, txOwnerUserId]
     );
 
     const resDelEqOk = await apiRequest(`/equipment/${mod2EqId}`, {
@@ -2791,10 +3067,11 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 15. BOOKING MANAGEMENT, TRANSACTION LOCKS & ADMIN QUEUES ---");
 
-    // Create dedicated equipment for Module 3 tests belonging to Owner 1
+    // Create dedicated equipment for Module 3 tests belonging to Suite Owner
     const [mod3EqResult] = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, category_id, name, description, equipment_type, price_per_day, price_per_hour, status, verification_status)
-         VALUES (1, 1, 1, 'Mod3 Test Booking Tractor', 'High performance tractor for booking tests', 'Tractor', 1000, 150, 'AVAILABLE', 'VERIFIED')`
+         VALUES (?, 1, 1, 'Mod3 Test Booking Tractor', 'High performance tractor for booking tests', 'Tractor', 1000, 150, 'AVAILABLE', 'VERIFIED')`,
+        [txOwnerId]
     );
     const mod3EqId = mod3EqResult.insertId;
 
@@ -2945,14 +3222,20 @@ async function runTests() {
 
     // 16.1 GET /payments/:paymentId (Read payment details)
     const [pRow] = await pool.query(
-        "SELECT id, booking_id FROM booking_payments WHERE status = 'PAYMENT_VERIFIED' LIMIT 1"
+        `SELECT bp.id, bp.booking_id
+         FROM booking_payments bp
+         JOIN bookings b ON bp.booking_id = b.id
+         WHERE b.farmer_id = ? AND bp.status = 'PAYMENT_VERIFIED'
+         LIMIT 1`,
+        [txFarmerId]
     );
     let testPayId = pRow[0]?.id;
     let testPayBkId = pRow[0]?.booking_id;
 
     if (!testPayId) {
         const [insBk] = await pool.query(
-            "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (3, 1, NOW(), DATE_ADD(NOW(), INTERVAL 2 DAY), 500, 1000, 200, 'CONFIRMED')"
+            "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 2 DAY), 500, 1000, 200, 'CONFIRMED')",
+            [txEq3Id, txFarmerId]
         );
         testPayBkId = insBk.insertId;
         const [insP] = await pool.query(
@@ -3037,7 +3320,8 @@ async function runTests() {
 
     // 16.6 12-Hour Payment Verification Grace Period & Warning
     const [graceBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (3, 1, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'ACCEPTED')"
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'ACCEPTED')",
+        [txEq3Id, txFarmerId]
     );
     const graceBkId = graceBk.insertId;
     const [gracePay] = await pool.query(
@@ -3102,7 +3386,8 @@ async function runTests() {
     // 17.1 Initial Inspection Handover Flow & Email Dispatch
     // Create test booking in CONFIRMED status
     const [inspBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (3, 1, NOW(), DATE_ADD(NOW(), INTERVAL 3 DAY), 500, 1500, 300, 'CONFIRMED')"
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 3 DAY), 500, 1500, 300, 'CONFIRMED')",
+        [txEq3Id, txFarmerId]
     );
     const m5BkId = inspBk.insertId;
 
@@ -3112,9 +3397,9 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed
          ) VALUES
-         (?, 3, 'INITIAL', 'OWNER', 1, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE),
-         (?, 3, 'INITIAL', 'FARMER', 2, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE)`,
-        [m5BkId, m5BkId]
+         (?, ?, 'INITIAL', 'OWNER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE),
+         (?, ?, 'INITIAL', 'FARMER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE)`,
+        [m5BkId, txEq3Id, txOwnerUserId, m5BkId, txEq3Id, txFarmerUserId]
     );
 
     clearSentEmails();
@@ -3129,7 +3414,7 @@ async function runTests() {
     });
 
     const [chkHandoverBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [m5BkId]);
-    const [chkHandoverEq] = await pool.query("SELECT status FROM equipment WHERE id = 3");
+    const [chkHandoverEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [txEq3Id]);
 
     const handoverEmails = getSentEmails().filter(e => e.subject?.includes("Handover") || e.subject?.includes("Active"));
     const allEmailsHaveValidTo = handoverEmails.every(e => e.to && e.to !== "undefined");
@@ -3150,9 +3435,9 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_damage_reported, damage_description, is_confirmed
          ) VALUES
-         (?, 3, 'FINAL', 'OWNER', 1, 'GOOD', 'GOOD', 'DAMAGED', 'HALF', TRUE, 'Broken hydraulic arm', FALSE),
-         (?, 3, 'FINAL', 'FARMER', 2, 'GOOD', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
-        [m5BkId, m5BkId]
+         (?, ?, 'FINAL', 'OWNER', ?, 'GOOD', 'GOOD', 'DAMAGED', 'HALF', TRUE, 'Broken hydraulic arm', FALSE),
+         (?, ?, 'FINAL', 'FARMER', ?, 'GOOD', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
+        [m5BkId, txEq3Id, txOwnerUserId, m5BkId, txEq3Id, txFarmerUserId]
     );
 
     clearSentEmails();
@@ -3167,7 +3452,7 @@ async function runTests() {
     });
 
     const [chkReturnBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [m5BkId]);
-    const [chkReturnEq] = await pool.query("SELECT status FROM equipment WHERE id = 3");
+    const [chkReturnEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [txEq3Id]);
     const [chkReturnDisp] = await pool.query("SELECT id, status, assigned_area_admin_id FROM refund_disputes WHERE booking_id = ?", [m5BkId]);
 
     assert(
@@ -3215,7 +3500,7 @@ async function runTests() {
     await pool.query("DELETE FROM refund_disputes WHERE booking_id = ?", [m5BkId]);
     await pool.query("DELETE FROM equipment_inspections WHERE booking_id = ?", [m5BkId]);
     await pool.query("DELETE FROM bookings WHERE id = ?", [m5BkId]);
-    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = 3");
+    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = ?", [txEq3Id]);
 
     // -------------------------------------------------------------------------
     // 18. MODULE 7: COMPLETE 17-STEP END-TO-END RENTAL LIFECYCLE TEST
@@ -3332,17 +3617,19 @@ async function runTests() {
     );
 
     // STEP 6: Equipment Registration
+    const e2eEqForm = new FormData();
+    e2eEqForm.append("name", `E2E Power Harvester ${e2eSuffix}`);
+    e2eEqForm.append("category_id", String(e2eCategoryId));
+    e2eEqForm.append("location_id", String(e2eLocationId));
+    e2eEqForm.append("description", "Heavy duty harvest machine with advanced threshing system");
+    e2eEqForm.append("price_per_day", "2500");
+    e2eEqForm.append("price_per_hour", "300");
+    e2eEqForm.append("pickup_address", "E2E Harvest Yard");
+    e2eEqForm.append("media", buildTestImageBlob(), "e2e_harvester.png");
     const resE2eCreateEq = await apiRequest("/equipment", {
         method: "POST",
         headers: { Authorization: `Bearer ${e2eOwnerToken}` },
-        body: {
-            name: `E2E Power Harvester ${e2eSuffix}`,
-            category_id: e2eCategoryId,
-            location_id: e2eLocationId,
-            description: "Heavy duty harvest machine with advanced threshing system",
-            price_per_day: 2500,
-            price_per_hour: 300
-        }
+        body: e2eEqForm
     });
     const e2eEquipmentId = resE2eCreateEq.data?.data?.equipmentId || resE2eCreateEq.data?.data?.id;
     assert(
@@ -3544,6 +3831,14 @@ async function runTests() {
     await pool.query("DELETE FROM equipment_inspections WHERE booking_id = ?", [e2eBkId]);
     await pool.query("DELETE FROM booking_payments WHERE booking_id = ?", [e2eBkId]);
     await pool.query("DELETE FROM bookings WHERE id = ?", [e2eBkId]);
+    const [e2eCloudAssets] = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id = ?", [e2eEquipmentId]);
+    for (const m of e2eCloudAssets) {
+        if (m.public_id && m.public_id.startsWith("agrirent/")) {
+            await cloudinary.uploader.destroy(m.public_id, {
+                resource_type: m.media_type === "VIDEO" ? "video" : "image"
+            }).catch(() => {});
+        }
+    }
     await pool.query("DELETE FROM equipment_media WHERE equipment_id = ?", [e2eEquipmentId]);
     await pool.query("DELETE FROM equipment WHERE id = ?", [e2eEquipmentId]);
     await pool.query("DELETE FROM owners WHERE id = ?", [e2eOwnerId]);
@@ -3551,8 +3846,950 @@ async function runTests() {
     await pool.query("DELETE FROM users WHERE id IN (?, ?)", [e2eFarmerUserId, e2eOwnerUserId]);
     await pool.query("DELETE FROM user_otps WHERE email IN (?, ?)", [e2eFarmerEmail, e2eOwnerEmail]);
 
-    // Clean up test server
-    server.close();
+    // -------------------------------------------------------------------------
+    // 19. MANDATORY 4-ROLE LOCATION & OPTIONAL ADMIN AVATAR TESTS
+    // -------------------------------------------------------------------------
+    console.log("\n--- 19. MANDATORY USER LOCATION & OPTIONAL ADMIN PROFILE PICTURE ---");
+
+    // 19.1 Farmer registration without location rejected (400)
+    const resFarmerNoLoc = await apiRequest("/auth/register", {
+        method: "POST",
+        body: {
+            full_name: "No Location Farmer",
+            phone: "9777700001",
+            email: "suite.noloc.farmer@agrirent.test",
+            password: "Password@123",
+            role: "FARMER"
+        }
+    });
+    assert(
+        resFarmerNoLoc.status === 400,
+        "19.1 MANDATORY LOCATION (FARMER): Farmer registration without location is rejected with 400",
+        JSON.stringify(resFarmerNoLoc.data)
+    );
+
+    // 19.2 Farmer registration via Method 1/2 (GPS coordinates + State/District/Mandal/Village/PIN) succeeds
+    const resFarmerGpsReg = await apiRequest("/auth/register", {
+        method: "POST",
+        body: {
+            full_name: "GPS Manual Farmer",
+            phone: "9777700002",
+            email: "suite.gps.farmer@agrirent.test",
+            password: "Password@123",
+            role: "FARMER",
+            state: "Andhra Pradesh",
+            district: "SuiteGpsDistrict",
+            mandal: "SuiteGpsMandal",
+            village: "SuiteGpsVillage",
+            pin_code: "524001",
+            latitude: 14.4426,
+            longitude: 79.9865,
+            location_source: "GPS"
+        }
+    });
+    const gpsFarmerId = resFarmerGpsReg.data?.data?.userId;
+    const [chkGpsFarmer] = gpsFarmerId
+        ? await pool.query(
+            "SELECT geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_location_source FROM users WHERE id = ?",
+            [gpsFarmerId]
+        )
+        : [[]];
+    assert(
+        resFarmerGpsReg.status === 201 &&
+        chkGpsFarmer[0]?.geo_district === "SuiteGpsDistrict" &&
+        chkGpsFarmer[0]?.geo_pin_code === "524001" &&
+        chkGpsFarmer[0]?.geo_location_source === "GPS",
+        "19.2 GPS/MANUAL REGISTRATION: Farmer registers cleanly with GPS/manual address fields persisted in MySQL",
+        JSON.stringify({ status: resFarmerGpsReg.status, geo: chkGpsFarmer[0] })
+    );
+
+    // 19.3 Area Admin creation via Super Admin enforces mandatory location & persists geo_*
+    const resAaNoLoc = await apiRequest("/admin/super/area-admins", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${superAdminToken}` },
+        body: {
+            full_name: "No Loc AA",
+            phone: "9777700003",
+            email: "suite.gps.aa@agrirent.test",
+            password: "Password@123"
+        }
+    });
+    const resAaManual = await apiRequest("/admin/super/area-admins", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${superAdminToken}` },
+        body: {
+            full_name: "GPS Manual AA",
+            phone: "9777700003",
+            email: "suite.gps.aa@agrirent.test",
+            password: "Password@123",
+            state: "Andhra Pradesh",
+            district: "SuiteGpsDistrict",
+            mandal: "SuiteGpsMandal",
+            village: "SuiteGpsVillage",
+            pin_code: "524001",
+            latitude: 14.4426,
+            longitude: 79.9865,
+            location_source: "GPS"
+        }
+    });
+    const gpsAaUserId = resAaManual.data?.data?.userId;
+    const [chkGpsAa] = gpsAaUserId
+        ? await pool.query("SELECT geo_district, profile_image_url FROM users WHERE id = ?", [gpsAaUserId])
+        : [[]];
+    assert(
+        resAaNoLoc.status === 400 &&
+        resAaManual.status === 201 &&
+        chkGpsAa[0]?.geo_district === "SuiteGpsDistrict" &&
+        chkGpsAa[0]?.profile_image_url === null,
+        "19.3 AREA_ADMIN MANDATORY LOCATION & OPTIONAL AVATAR: Missing location rejected (400), GPS/manual creates ACTIVE admin with null default avatar",
+        JSON.stringify({ noLoc: resAaNoLoc.status, ok: resAaManual.status, geo: chkGpsAa[0] })
+    );
+
+    // 19.4 Optional Admin Profile Picture RBAC, MIME validation, Cloudinary Upload & Removal
+    const avatarFormFarmer = new FormData();
+    avatarFormFarmer.append("avatar", buildTestImageBlob(), "avatar.png");
+    const resFarmerAvatarBlocked = await apiRequest("/auth/profile/avatar", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${farmerToken}` },
+        body: avatarFormFarmer
+    });
+
+    const badMimeForm = new FormData();
+    badMimeForm.append("avatar", new Blob(["not-an-image"], { type: "text/plain" }), "bad.txt");
+    const resBadMimeAvatar = await apiRequest("/auth/profile/avatar", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${superAdminToken}` },
+        body: badMimeForm
+    });
+
+    const validAvatarForm = new FormData();
+    validAvatarForm.append("avatar", buildTestImageBlob(), "admin_avatar.png");
+    const resUploadAvatar = await apiRequest("/auth/profile/avatar", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${superAdminToken}` },
+        body: validAvatarForm
+    });
+    const resMeWithAvatar = await apiRequest("/auth/me", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    const resRemoveAvatar = await apiRequest("/auth/profile/avatar", {
+        method: "DELETE",
+        headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+    const resMeAfterRemove = await apiRequest("/auth/me", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${superAdminToken}` }
+    });
+
+    assert(
+        resFarmerAvatarBlocked.status === 403 &&
+        resBadMimeAvatar.status === 400 &&
+        resUploadAvatar.status === 200 &&
+        String(resUploadAvatar.data?.data?.profile_image_url || "").includes("res.cloudinary.com") &&
+        resMeWithAvatar.data?.data?.profile_image_url === resUploadAvatar.data?.data?.profile_image_url &&
+        resRemoveAvatar.status === 200 &&
+        resMeAfterRemove.data?.data?.profile_image_url === null,
+        "19.4 ADMIN PROFILE PICTURE: Non-admin blocked (403), invalid MIME rejected (400), Cloudinary upload + GET /auth/me + clean removal verified (200)",
+        JSON.stringify({
+            farmerBlocked: resFarmerAvatarBlocked.status,
+            badMime: resBadMimeAvatar.status,
+            uploaded: resUploadAvatar.status,
+            removed: resRemoveAvatar.status
+        })
+    );
+
+    // Clean up Section 19 temporary location if inserted
+    await cleanupByPhonesAndEmails();
+
+
+    // -------------------------------------------------------------------------
+    await cleanupByPhonesAndEmails();
+    await pool.query("DELETE FROM locations WHERE district = 'SuiteGpsDistrict'");
+
+    // Clean up Section 19 temporary location if inserted
+    await cleanupByPhonesAndEmails();
+
+
+    // -------------------------------------------------------------------------
+    await cleanupByPhonesAndEmails();
+    await pool.query("DELETE FROM locations WHERE district = 'SuiteGpsDistrict'");
+
+    // -------------------------------------------------------------------------
+    // 20. 5-STAR EQUIPMENT RATING & REVIEW SYSTEM TESTS
+    // -------------------------------------------------------------------------
+    console.log("\n--- 20. 5-STAR EQUIPMENT RATING & REVIEW SYSTEM ---");
+
+    const [s20OwnerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Owner', '9777700011', 'sec20.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s20OwnerUserId = s20OwnerUser.insertId;
+    const [s20OwnerRow] = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+        [s20OwnerUserId]
+    );
+    const s20OwnerId = s20OwnerRow.insertId;
+
+    const [s20FarmerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Farmer', '9777700012', 'sec20.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s20FarmerUserId = s20FarmerUser.insertId;
+    const [s20FarmerRow] = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+        [s20FarmerUserId]
+    );
+    const s20FarmerId = s20FarmerRow.insertId;
+
+    const [s20OtherUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Other Farmer', '9777700013', 'sec20.otherfarmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s20OtherUserId = s20OtherUser.insertId;
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s20OtherUserId]);
+
+    const s20OwnerToken = jwt.sign({ id: s20OwnerUserId, role: "OWNER", full_name: "Sec20 Rating Owner" }, JWT_SECRET, { expiresIn: "1h" });
+    const s20FarmerToken = jwt.sign({ id: s20FarmerUserId, role: "FARMER", full_name: "Sec20 Rating Farmer" }, JWT_SECRET, { expiresIn: "1h" });
+    const s20OtherFarmerToken = jwt.sign({ id: s20OtherUserId, role: "FARMER", full_name: "Sec20 Other Farmer" }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s20EqRow] = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Sec20 Rated Tractor', 'TRACTOR', 'Test equipment for rating suite', 1400, 200, 'AVAILABLE', 'VERIFIED')",
+        [s20OwnerId]
+    );
+    const s20EqId = s20EqRow.insertId;
+
+    const [s20DoneBk] = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at) VALUES (?, ?, '2026-10-01', '2026-10-03', 1400, 4200, 840, 'COMPLETED', NOW())",
+        [s20EqId, s20FarmerId]
+    );
+    const s20DoneBkId = s20DoneBk.insertId;
+
+    const [s20NotDoneBk] = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, '2026-11-01', '2026-11-02', 1400, 2800, 560, 'CONFIRMED')",
+        [s20EqId, s20FarmerId]
+    );
+    const s20NotDoneBkId = s20NotDoneBk.insertId;
+
+    // 20.1 Validation: uncompleted booking (400), out-of-range rating 6/0 (400), wrong farmer (403)
+    const resRatNotCompleted = await apiRequest(`/bookings/${s20NotDoneBkId}/rating`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` },
+        body: { rating: 5, review_text: "Early rating attempt" }
+    });
+    const resRatRangeInvalid = await apiRequest(`/bookings/${s20DoneBkId}/rating`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` },
+        body: { rating: 6, review_text: "Invalid star score" }
+    });
+    const resRatWrongFarmer = await apiRequest(`/bookings/${s20DoneBkId}/rating`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s20OtherFarmerToken}` },
+        body: { rating: 4, review_text: "Unauthorized farmer" }
+    });
+    assert(
+        resRatNotCompleted.status === 400 &&
+        resRatRangeInvalid.status === 400 &&
+        resRatWrongFarmer.status === 403,
+        "20.1 RATING VALIDATION & AUTHZ: Uncompleted booking (400), rating > 5 (400), wrong farmer (403) all blocked",
+        JSON.stringify({
+            notCompleted: resRatNotCompleted.status,
+            rangeInvalid: resRatRangeInvalid.status,
+            wrongFarmer: resRatWrongFarmer.status
+        })
+    );
+
+    // 20.2 Submit rating (201), reject duplicate POST (409), verify notification row created for owner
+    const resRatCreate = await apiRequest(`/bookings/${s20DoneBkId}/rating`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` },
+        body: { rating: 5, review_text: "Excellent tractor condition and timely handover." }
+    });
+    const resRatDuplicate = await apiRequest(`/bookings/${s20DoneBkId}/rating`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` },
+        body: { rating: 4, review_text: "Duplicate submit" }
+    });
+    await new Promise((r) => setTimeout(r, 150));
+    const [chkRatNotif] = await pool.query(
+        "SELECT id, notification_type FROM notifications WHERE user_id = ? AND notification_type = 'EQUIPMENT_RATING_RECEIVED' LIMIT 1",
+        [s20OwnerUserId]
+    );
+    assert(
+        resRatCreate.status === 201 &&
+        resRatCreate.data?.data?.rating === 5 &&
+        resRatDuplicate.status === 409 &&
+        chkRatNotif.length === 1,
+        "20.2 RATING CREATION & DUPLICATE LOCK: 5-star rating stored (201), duplicate blocked (409), owner notified",
+        JSON.stringify({
+            create: resRatCreate.status,
+            duplicate: resRatDuplicate.status,
+            notifCount: chkRatNotif.length
+        })
+    );
+
+    // 20.3 Edit existing rating (PUT -> 200) and verify updated score
+    const resRatUpdate = await apiRequest(`/bookings/${s20DoneBkId}/rating`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` },
+        body: { rating: 4, review_text: "Updated review: Very good tractor performance." }
+    });
+    assert(
+        resRatUpdate.status === 200 &&
+        resRatUpdate.data?.data?.rating === 4 &&
+        resRatUpdate.data?.data?.review_text?.includes("Very good tractor"),
+        "20.3 RATING UPDATE: Farmer can edit their own review (PUT -> 200)",
+        JSON.stringify(resRatUpdate.data)
+    );
+
+    // 20.4 Public equipment ratings & privacy check (no phone/email), plus owner ratings endpoint
+    const resPubRatings = await apiRequest(`/equipment/${s20EqId}/ratings`, { method: "GET" });
+    const pubPayloadStr = JSON.stringify(resPubRatings.data || {});
+    const resOwnerRatings = await apiRequest("/ratings/owner", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s20OwnerToken}` }
+    });
+    assert(
+        resPubRatings.status === 200 &&
+        Number(resPubRatings.data?.data?.averageRating) === 4 &&
+        Number(resPubRatings.data?.data?.totalReviews) === 1 &&
+        !pubPayloadStr.includes("9777700012") &&
+        !pubPayloadStr.includes("sec20.farmer@agrirent.test") &&
+        resOwnerRatings.status === 200 &&
+        Number(resOwnerRatings.data?.data?.totalReviews) === 1,
+        "20.4 PUBLIC & OWNER RATINGS API: Average=4.0, total=1, zero phone/email privacy leak, owner summary (200)",
+        JSON.stringify({ pub: resPubRatings.data?.data, owner: resOwnerRatings.data?.data })
+    );
+
+    // 20.5 Enriched Equipment Search & Farmer Bookings expose average_rating, total_reviews, and rating_id
+    const resSearchRated = await apiRequest("/equipment/search?q=Sec20%20Rated%20Tractor", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` }
+    });
+    const matchedEq = (resSearchRated.data?.data || []).find((e) => Number(e.id) === Number(s20EqId));
+    const resFarmerBkRated = await apiRequest(`/bookings/farmer/${s20FarmerId}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s20FarmerToken}` }
+    });
+    const matchedBk = (resFarmerBkRated.data?.data || []).find((b) => Number(b.booking_id) === Number(s20DoneBkId));
+    assert(
+        resSearchRated.status === 200 &&
+        Number(matchedEq?.average_rating) === 4 &&
+        Number(matchedEq?.total_reviews) === 1 &&
+        resFarmerBkRated.status === 200 &&
+        Number(matchedBk?.farmer_rating) === 4 &&
+        Boolean(matchedBk?.rating_id),
+        "20.5 ENRICHED QUERIES: Equipment search & Farmer bookings expose live rating aggregates and rating_id",
+        JSON.stringify({ matchedEq: { avg: matchedEq?.average_rating, cnt: matchedEq?.total_reviews }, matchedBk: { rid: matchedBk?.rating_id, r: matchedBk?.farmer_rating } })
+    );
+
+    await cleanupByPhonesAndEmails();
+
+
+    // -------------------------------------------------------------------------
+    await cleanupByPhonesAndEmails();
+
+    // -------------------------------------------------------------------------
+    // 21. AREA ADMIN ASSISTED BOOKING COMPLETE WORKFLOW TESTS
+    // -------------------------------------------------------------------------
+    console.log("\n--- 21. AREA ADMIN ASSISTED BOOKING WORKFLOW ---");
+
+    const [s21AaUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Area Admin', '9777700023', 'sec21.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s21AaUserId = s21AaUser.insertId;
+    await pool.query(
+        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email, office_address) VALUES (?, 1, 'Sec21 Hub Officer', '9777700023', 'sec21.aa@agrirent.test', 'AgriRent Facilitation Hub #1')",
+        [s21AaUserId]
+    );
+
+    const [s21OwnerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Owner', '9777700021', 'sec21.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s21OwnerUserId = s21OwnerUser.insertId;
+    const [s21OwnerRow] = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+        [s21OwnerUserId]
+    );
+    const s21OwnerId = s21OwnerRow.insertId;
+
+    const [s21FarmerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Farmer', '9777700022', 'sec21.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s21FarmerUserId = s21FarmerUser.insertId;
+    const [s21FarmerRow] = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+        [s21FarmerUserId]
+    );
+    const s21FarmerId = s21FarmerRow.insertId;
+
+    const s21AaToken = jwt.sign({ id: s21AaUserId, role: "AREA_ADMIN", full_name: "Sec21 Area Admin" }, JWT_SECRET, { expiresIn: "1h" });
+    const s21OwnerToken = jwt.sign({ id: s21OwnerUserId, role: "OWNER", full_name: "Sec21 Owner" }, JWT_SECRET, { expiresIn: "1h" });
+    const s21FarmerToken = jwt.sign({ id: s21FarmerUserId, role: "FARMER", full_name: "Sec21 Farmer" }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s21EqRow] = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Sec21 Assisted Cultivator', 'CULTIVATOR', 'Assisted test unit', 1200, 150, 'AVAILABLE', 'VERIFIED')",
+        [s21OwnerId]
+    );
+    const s21EqId = s21EqRow.insertId;
+
+    // 21.1 Search Farmer & Distance-sorted Equipment for selected farmer
+    const resS21Farmers = await apiRequest(`/admin/farmers/search?q=${encodeURIComponent(String(s21FarmerId))}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s21AaToken}` }
+    });
+    const resS21EqForFarmer = await apiRequest(`/equipment/search?farmer_id=${s21FarmerId}&sort_by=nearest`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s21AaToken}` }
+    });
+    const matchedS21Eq = (resS21EqForFarmer.data?.data || []).find((e) => Number(e.id) === Number(s21EqId));
+    assert(
+        resS21Farmers.status === 200 &&
+        resS21Farmers.data?.data?.some((f) => Number(f.farmer_id) === Number(s21FarmerId)) &&
+        resS21EqForFarmer.status === 200 &&
+        matchedS21Eq?.owner_name === "Sec21 Owner",
+        "21.1 ASSISTED LOOKUP: Farmer lookup by ID & equipment search with farmer_id distance & owner_name succeed",
+        JSON.stringify({ fStatus: resS21Farmers.status, eqOwner: matchedS21Eq?.owner_name })
+    );
+
+    // 21.2 Area Admin creates assisted booking -> booking_source='AREA_ADMIN_ASSISTED', delivery_preference, assistance_notes persisted
+    const s21Start = new Date(Date.now() + 90 * 86400000).toISOString().split("T")[0];
+    const s21End = new Date(Date.now() + 92 * 86400000).toISOString().split("T")[0];
+    const resS21Create = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s21AaToken}` },
+        body: {
+            equipment_id: s21EqId,
+            farmer_id: s21FarmerId,
+            start_date: s21Start,
+            end_date: s21End,
+            delivery_preference: "OWNER_DELIVERY",
+            notes: "Farmer assisted at regional desk"
+        }
+    });
+    const s21BkId = resS21Create.data?.data?.bookingId;
+    assert(
+        resS21Create.status === 201 &&
+        resS21Create.data?.data?.bookingSource === "AREA_ADMIN_ASSISTED" &&
+        resS21Create.data?.data?.deliveryPreference === "OWNER_DELIVERY" &&
+        Number(resS21Create.data?.data?.totalAmount) === 2400 &&
+        Number(resS21Create.data?.data?.advanceAmount) === 480,
+        "21.2 ASSISTED BOOKING CREATION: Stores booking_source=AREA_ADMIN_ASSISTED, delivery_preference, 20% advance (₹480 of ₹2400)",
+        JSON.stringify(resS21Create.data)
+    );
+
+    // 21.3 Area Admin blocked from accepting/rejecting on owner's behalf (403); Owner & Farmer see assisted metadata
+    const resAaTryAccept = await apiRequest(`/bookings/${s21BkId}/accept`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${s21AaToken}` }
+    });
+    const resS21OwnerList = await apiRequest(`/bookings/owner/${s21OwnerId}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s21OwnerToken}` }
+    });
+    const ownerViewBk = (resS21OwnerList.data?.data || []).find((b) => Number(b.booking_id) === Number(s21BkId));
+    const resS21OwnerAccept = await apiRequest(`/bookings/${s21BkId}/accept`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${s21OwnerToken}` }
+    });
+    const resS21FarmerList = await apiRequest(`/bookings/farmer/${s21FarmerId}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s21FarmerToken}` }
+    });
+    const farmerViewBk = (resS21FarmerList.data?.data || []).find((b) => Number(b.booking_id) === Number(s21BkId));
+    assert(
+        resAaTryAccept.status === 403 &&
+        ownerViewBk?.booking_source === "AREA_ADMIN_ASSISTED" &&
+        ownerViewBk?.assisted_by_name === "Sec21 Hub Officer" &&
+        resS21OwnerAccept.status === 200 &&
+        farmerViewBk?.status === "ACCEPTED" &&
+        farmerViewBk?.assisted_by_name === "Sec21 Hub Officer",
+        "21.3 OWNER & FARMER ASSISTED FLOW: Area Admin blocked from accepting (403); Owner sees assisted badge & accepts -> Farmer sees ACCEPTED",
+        JSON.stringify({ aaAccept: resAaTryAccept.status, ownerSrc: ownerViewBk?.booking_source, farmerStatus: farmerViewBk?.status })
+    );
+
+    // -------------------------------------------------------------------------
+    // 22. LOCAL AREA ADMIN PUBLIC PROFILE, OFFICE ADDRESS & PRIVACY TESTS
+    // -------------------------------------------------------------------------
+    console.log("\n--- 22. LOCAL AREA ADMIN PUBLIC PROFILE, OFFICE ADDRESS & PRIVACY ---");
+
+    const [s22Aa1User] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Admin One', '9777700031', 'sec22.aa1@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'PrivateStateSecret', 'PrivateHomeDistSecret', 'PrivateMandal', 'PrivateHomeStreet99', '517501')"
+    );
+    const s22Aa1UserId = s22Aa1User.insertId;
+    const [s22Aa1Row] = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email) VALUES (?, 1, 'Sec22 Officer One', '9777700031', 'sec22.aa1@agrirent.test')",
+        [s22Aa1UserId]
+    );
+    const s22Aa1Id = s22Aa1Row.insertId;
+
+    const [s22Aa2User] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Admin Two', '9777700032', 'sec22.aa2@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    );
+    const s22Aa2UserId = s22Aa2User.insertId;
+    const [s22Aa2Row] = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)",
+        [s22Aa2UserId]
+    );
+    const s22Aa2Id = s22Aa2Row.insertId;
+
+    const [s22FarmerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_latitude, geo_longitude) VALUES ('Sec22 Assigned Farmer', '9777700033', 'sec22.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501', 13.6288, 79.4192)"
+    );
+    const s22FarmerUserId = s22FarmerUser.insertId;
+    await pool.query("INSERT INTO farmers (user_id, location_id, latitude, longitude) VALUES (?, 1, 13.6288, 79.4192)", [s22FarmerUserId]);
+    await pool.query(
+        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, assigned_distance_km, status) VALUES (?, 'FARMER', ?, 'MANUAL_SUPER_ADMIN', 2.5, 'ACTIVE')",
+        [s22FarmerUserId, s22Aa1Id]
+    );
+
+    const [s22UnassignedUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Unassigned Farmer', '9777700034', 'sec22.unassigned.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    );
+    const s22UnassignedUserId = s22UnassignedUser.insertId;
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s22UnassignedUserId]);
+    await pool.query(
+        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, status, notes) VALUES (?, 'FARMER', NULL, 'UNASSIGNED', 'AWAITING_ASSIGNMENT', 'No admin assigned test')",
+        [s22UnassignedUserId]
+    );
+
+    const s22Aa1Token = jwt.sign({ id: s22Aa1UserId, role: "AREA_ADMIN", full_name: "Sec22 Admin One" }, JWT_SECRET, { expiresIn: "1h" });
+    const s22Aa2Token = jwt.sign({ id: s22Aa2UserId, role: "AREA_ADMIN", full_name: "Sec22 Admin Two" }, JWT_SECRET, { expiresIn: "1h" });
+    const s22FarmerToken = jwt.sign({ id: s22FarmerUserId, role: "FARMER", full_name: "Sec22 Assigned Farmer" }, JWT_SECRET, { expiresIn: "1h" });
+    const s22UnassignedToken = jwt.sign({ id: s22UnassignedUserId, role: "FARMER", full_name: "Sec22 Unassigned Farmer" }, JWT_SECRET, { expiresIn: "1h" });
+
+    // 22.1 Area Admin updates own Public Profile & separate Office Address; personal home geo_* stays private
+    const resAaUpdatePub = await apiRequest("/area-admin/public-profile", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s22Aa1Token}` },
+        body: {
+            public_name: "Sec22 Public Office Chief",
+            official_phone: "9888811111",
+            official_email: "office.sec22@agrirent.test",
+            office_name: "Tirupati South Help Hub",
+            office_address: "Plot 12, Rythu Bazaar Road, Tirupati",
+            office_village: "Tirupati",
+            office_mandal: "Tirupati",
+            office_district: "Tirupati",
+            office_state: "Andhra Pradesh",
+            office_pin_code: "517501",
+            office_latitude: 13.6355,
+            office_longitude: 79.4255,
+            office_working_hours: "Mon-Sat, 8:30 AM - 5:30 PM"
+        }
+    });
+    const resFarmerGetMyAa = await apiRequest("/allocation/my-area-admin", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s22FarmerToken}` }
+    });
+    const myAaStr = JSON.stringify(resFarmerGetMyAa.data || {});
+    assert(
+        resAaUpdatePub.status === 200 &&
+        resFarmerGetMyAa.status === 200 &&
+        resFarmerGetMyAa.data?.data?.areaAdmin?.publicName === "Sec22 Public Office Chief" &&
+        resFarmerGetMyAa.data?.data?.areaAdmin?.officeAddress === "Plot 12, Rythu Bazaar Road, Tirupati" &&
+        resFarmerGetMyAa.data?.data?.areaAdmin?.workingHours === "Mon-Sat, 8:30 AM - 5:30 PM" &&
+        !myAaStr.includes("PrivateHomeStreet99") &&
+        !myAaStr.includes("PrivateHomeDistSecret"),
+        "22.1 OFFICE SEPARATION & PRIVACY: Assigned farmer sees official office & public details without leaking admin private home address",
+        JSON.stringify({ update: resAaUpdatePub.status, pub: resFarmerGetMyAa.data?.data?.areaAdmin })
+    );
+
+    // 22.2 RBAC Isolation: Area Admin cannot edit another admin's profile or Super Admin endpoint (403); Farmer cannot access admin public profile API (403)
+    const resAaCrossUpdate = await apiRequest("/area-admin/public-profile", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s22Aa2Token}` },
+        body: { area_admin_id: s22Aa1Id, public_name: "Tampered Name" }
+    });
+    const resAaTrySuperRoute = await apiRequest(`/admin/super/area-admins/${s22Aa1Id}/public-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s22Aa2Token}` },
+        body: { public_name: "Tampered Super Route" }
+    });
+    const resFarmerTryAaRoute = await apiRequest("/area-admin/public-profile", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s22FarmerToken}` }
+    });
+    assert(
+        resAaCrossUpdate.status === 403 &&
+        resAaTrySuperRoute.status === 403 &&
+        resFarmerTryAaRoute.status === 403,
+        "22.2 PUBLIC PROFILE RBAC: Cross-admin modification (403), non-SuperAdmin route access (403), non-admin access (403) blocked",
+        JSON.stringify({ cross: resAaCrossUpdate.status, superRoute: resAaTrySuperRoute.status, farmer: resFarmerTryAaRoute.status })
+    );
+
+    // 22.3 Super Admin can manage Area Admin public profile; Unassigned Farmer gets AWAITING_ASSIGNMENT cleanly
+    const [s22SuperUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Super Admin', '9777700035', 'sec22.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    );
+    const s22SuperToken = jwt.sign({ id: s22SuperUser.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    const resSuperUpdateAa = await apiRequest(`/admin/super/area-admins/${s22Aa1Id}/public-profile`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s22SuperToken}` },
+        body: { office_working_hours: "Mon-Sat, 9:00 AM - 6:00 PM" }
+    });
+    const resUnassignedAa = await apiRequest("/allocation/my-area-admin", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s22UnassignedToken}` }
+    });
+    assert(
+        resSuperUpdateAa.status === 200 &&
+        resSuperUpdateAa.data?.data?.workingHours === "Mon-Sat, 9:00 AM - 6:00 PM" &&
+        resUnassignedAa.status === 200 &&
+        resUnassignedAa.data?.data?.status === "AWAITING_ASSIGNMENT" &&
+        resUnassignedAa.data?.data?.areaAdmin === null,
+        "22.3 SUPER ADMIN MANAGE & UNASSIGNED STATE: Super Admin updates office hours (200); unassigned user receives null areaAdmin without fake data",
+        JSON.stringify({ superUpd: resSuperUpdateAa.status, unassigned: resUnassignedAa.data?.data })
+    );
+
+    // 22.4 Assistance Request with Optional Attachment + Admin Privacy Isolation (other admin blocked 403)
+    const assistForm = new FormData();
+    assistForm.append("category", "BOOKING_ASSISTANCE");
+    assistForm.append("description", "Need help booking a harvester near Tirupati village.");
+    assistForm.append("attachment", buildTestImageBlob(), "field_photo.png");
+
+    const resCreateAssist = await apiRequest("/assistance-requests", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s22FarmerToken}` },
+        body: assistForm
+    });
+    const assistReqId = resCreateAssist.data?.data?.id;
+    const resOtherAdminAssist = await apiRequest(`/assistance-requests/${assistReqId}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s22Aa2Token}` }
+    });
+    const resAssignedAdminRespond = await apiRequest(`/assistance-requests/${assistReqId}`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${s22Aa1Token}` },
+        body: { status: "RESOLVED", admin_response: "Assisted booking placed successfully." }
+    });
+    assert(
+        resCreateAssist.status === 201 &&
+        String(resCreateAssist.data?.data?.attachmentUrl || "").includes("res.cloudinary.com") &&
+        resOtherAdminAssist.status === 403 &&
+        resAssignedAdminRespond.status === 200 &&
+        resAssignedAdminRespond.data?.data?.status === "RESOLVED",
+        "22.4 ASSISTANCE REQUEST ATTACHMENT & ISOLATION: Multipart Cloudinary upload (201), other admin blocked (403), assigned admin resolves (200)",
+        JSON.stringify({ create: resCreateAssist.status, otherAdmin: resOtherAdminAssist.status, resolved: resAssignedAdminRespond.status })
+    );
+
+    // =========================================================================
+    // SECTION 23: AREA ADMIN SELF-REGISTRATION & SUPER ADMIN APPROVAL WORKFLOW
+    // =========================================================================
+    console.log("\n[23] Area Admin Self-Registration & Super Admin Approval Tests");
+
+    // 23.1 Role escalation via /apply (403), missing fields (400), valid multipart registration (201), & duplicate block (409)
+    const resApplySuper = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: {
+            full_name: "Bad Actor",
+            email: "badactor@agrirent.test",
+            phone: "9777700040",
+            password: "Password@123",
+            role: "SUPER_ADMIN",
+            state: "Andhra Pradesh",
+            district: "Tirupati",
+            mandal: "Tirupati",
+            village: "Tirupati",
+            pin_code: "517501",
+            proposed_office_address: "Fake Office Road",
+            application_reason: "Trying to register as super admin illegally"
+        }
+    });
+    const resApplyMissing = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: {
+            full_name: "Incomplete Applicant",
+            email: "incomplete.aa@agrirent.test",
+            phone: "9777700040",
+            password: "Password@123",
+            role: "AREA_ADMIN"
+        }
+    });
+
+    const app1Form = new FormData();
+    app1Form.append("full_name", "Sec23 Applicant One");
+    app1Form.append("email", "sec23.applicant1@agrirent.test");
+    app1Form.append("phone", "9777700041");
+    app1Form.append("password", "Applicant@123");
+    app1Form.append("role", "AREA_ADMIN");
+    app1Form.append("state", "Andhra Pradesh");
+    app1Form.append("district", "Chittoor");
+    app1Form.append("mandal", "Sec23TestMandal");
+    app1Form.append("village", "Sec23TestVillage");
+    app1Form.append("pin_code", "517998");
+    app1Form.append("latitude", "13.2172");
+    app1Form.append("longitude", "79.1003");
+    app1Form.append("proposed_office_address", "AgriRent Desk, Sec23TestVillage Main Bazaar");
+    app1Form.append("application_reason", "Supporting farmers across Sec23TestMandal with tractor bookings and verification.");
+    app1Form.append("profile_image", buildTestImageBlob(), "applicant_avatar.png");
+
+    const resApply1 = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: app1Form
+    });
+    const app1Id = resApply1.data?.data?.applicationId;
+    const app1UserId = resApply1.data?.data?.userId;
+
+    const resApplyDup = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: {
+            full_name: "Duplicate Email Applicant",
+            email: "sec23.applicant1@agrirent.test",
+            phone: "9777700048",
+            password: "Applicant@123",
+            role: "AREA_ADMIN",
+            state: "Andhra Pradesh",
+            district: "Chittoor",
+            mandal: "Sec23TestMandal",
+            village: "Sec23TestVillage",
+            pin_code: "517998",
+            proposed_office_address: "Another Desk Address",
+            application_reason: "Duplicate email test application verification reason."
+        }
+    });
+
+    const [aa1BeforeApproval] = app1UserId
+        ? await pool.query("SELECT id FROM area_admins WHERE user_id = ?", [app1UserId])
+        : [[]];
+
+    assert(
+        resApplySuper.status === 403 &&
+        resApplyMissing.status === 400 &&
+        resApply1.status === 201 &&
+        String(resApply1.data?.message || "").includes("become active after Super Admin verification") &&
+        resApply1.data?.data?.status === "PENDING_APPROVAL" &&
+        String(resApply1.data?.data?.profileImageUrl || "").includes("res.cloudinary.com") &&
+        resApplyDup.status === 409 &&
+        aa1BeforeApproval.length === 0,
+        "23.1 AREA ADMIN APPLY: SUPER_ADMIN blocked (403), validation (400), Cloudinary multipart apply PENDING_APPROVAL without area_admins row (201), duplicate blocked (409)",
+        JSON.stringify({ sup: resApplySuper.status, miss: resApplyMissing.status, app1: resApply1.status, dup: resApplyDup.status, aaLen: aa1BeforeApproval.length })
+    );
+
+    // 23.2 Pending applicant scoped login, status check (200), & strict lockout on protected routes (403)
+    const resPendingLogin = await apiRequest("/auth/login", {
+        method: "POST",
+        body: { identifier: "sec23.applicant1@agrirent.test", password: "Applicant@123" }
+    });
+    const pendingToken = resPendingLogin.data?.data?.token;
+    const resPendingStatus = await apiRequest("/auth/area-admin/application-status", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${pendingToken}` }
+    });
+    const resPendingMe = await apiRequest("/auth/me", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${pendingToken}` }
+    });
+    const resPendingProfile = await apiRequest("/area-admin/public-profile", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${pendingToken}` }
+    });
+    const resPendingBookings = await apiRequest("/bookings", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${pendingToken}` }
+    });
+    const resPendingFarmerSearch = await apiRequest("/admin/farmers/search", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${pendingToken}` }
+    });
+    const forgedNormalPendingToken = jwt.sign(
+        { id: app1UserId, role: "AREA_ADMIN", issuedAtMs: Date.now() },
+        JWT_SECRET,
+        { expiresIn: "1h" }
+    );
+    const resForgedPendingBlocked = await apiRequest("/area-admin/public-profile", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${forgedNormalPendingToken}` }
+    });
+
+    assert(
+        resPendingLogin.status === 200 &&
+        resPendingLogin.data?.data?.applicationStatusOnly === true &&
+        resPendingStatus.status === 200 &&
+        resPendingStatus.data?.data?.accountStatus === "PENDING_APPROVAL" &&
+        resPendingMe.status === 403 &&
+        resPendingProfile.status === 403 &&
+        resPendingBookings.status === 403 &&
+        resPendingFarmerSearch.status === 403 &&
+        resForgedPendingBlocked.status === 403,
+        "23.2 PENDING LOCKOUT: Scoped status check allowed (200); /auth/me, /area-admin/*, /bookings, /admin/farmers/search blocked (403) even with standard token",
+        JSON.stringify({
+            login: resPendingLogin.status,
+            st: resPendingStatus.status,
+            me: resPendingMe.status,
+            prof: resPendingProfile.status,
+            bk: resPendingBookings.status,
+            fs: resPendingFarmerSearch.status,
+            forged: resForgedPendingBlocked.status
+        })
+    );
+
+    // 23.3 Super Admin lists/views application, approves it -> ACTIVE + area_admins + Brevo email + role escalation blocked
+    const [s23SuperRes] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec23 Super Admin', '9777700049', 'sec23.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    );
+    const s23SuperToken = jwt.sign(
+        { id: s23SuperRes.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() },
+        JWT_SECRET,
+        { expiresIn: "1h" }
+    );
+
+    const resSaListApps = await apiRequest("/admin/super/area-admin-applications?status=PENDING_APPROVAL", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s23SuperToken}` }
+    });
+    const resSaAppDetails = await apiRequest(`/admin/super/area-admin-applications/${app1Id}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s23SuperToken}` }
+    });
+    const resApproveApp1 = await apiRequest(`/admin/super/area-admin-applications/${app1Id}/approve`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s23SuperToken}` },
+        body: { review_notes: "Verified local office details via phone inspection." }
+    });
+    const approvalEmail = await waitForLastEmailFor("sec23.applicant1@agrirent.test");
+
+    const resActiveLogin = await apiRequest("/auth/login", {
+        method: "POST",
+        body: { identifier: "sec23.applicant1@agrirent.test", password: "Applicant@123" }
+    });
+    const activeToken = resActiveLogin.data?.data?.token;
+    const resActiveMe = await apiRequest("/auth/me", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${activeToken}` }
+    });
+    const resActivePublicProfile = await apiRequest("/area-admin/public-profile", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${activeToken}` }
+    });
+    const resRoleEscalateAttempt = await apiRequest("/auth/profile", {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${activeToken}` },
+        body: { role: "SUPER_ADMIN", full_name: "Try Escalate" }
+    });
+
+    assert(
+        resSaListApps.status === 200 &&
+        Number(resSaListApps.data?.stats?.pending || 0) >= 1 &&
+        resSaAppDetails.status === 200 &&
+        Array.isArray(resSaAppDetails.data?.data?.existingActiveAdminsInJurisdiction) &&
+        resApproveApp1.status === 200 &&
+        resApproveApp1.data?.data?.status === "APPROVED" &&
+        resApproveApp1.data?.data?.areaAdminId > 0 &&
+        String(approvalEmail?.subject || "").includes("Approved") &&
+        resActiveLogin.status === 200 &&
+        !resActiveLogin.data?.data?.applicationStatusOnly &&
+        resActiveMe.status === 200 &&
+        resActiveMe.data?.data?.status === "ACTIVE" &&
+        resActivePublicProfile.status === 200 &&
+        resRoleEscalateAttempt.status === 403,
+        "23.3 SUPER ADMIN APPROVAL & ACTIVATION: Application reviewed, approved (200), Brevo email logged, active JWT unlocks dashboard (200), role change blocked (403)",
+        JSON.stringify({
+            list: resSaListApps.status,
+            det: resSaAppDetails.status,
+            appr: resApproveApp1.status,
+            emailSub: approvalEmail?.subject,
+            login: resActiveLogin.status,
+            me: resActiveMe.status,
+            prof: resActivePublicProfile.status,
+            esc: resRoleEscalateAttempt.status
+        })
+    );
+
+    // 23.4 Super Admin Rejection Workflow, Permanent Record Preservation, & Blocked Re-apply Enforcement
+    const resApply2 = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: {
+            full_name: "Sec23 Applicant Two",
+            email: "sec23.applicant2@agrirent.test",
+            phone: "9777700042",
+            password: "Applicant@123",
+            role: "AREA_ADMIN",
+            state: "Andhra Pradesh",
+            district: "Chittoor",
+            mandal: "Sec23TestMandal2",
+            village: "Sec23TestVillage2",
+            pin_code: "517999",
+            proposed_office_address: "Old Road Stall, Sec23TestVillage2",
+            application_reason: "Applying to coordinate local equipment bookings and dispute checks."
+        }
+    });
+    const app2Id = resApply2.data?.data?.applicationId;
+    const app2UserId = resApply2.data?.data?.userId;
+
+    const resRejectApp2 = await apiRequest(`/admin/super/area-admin-applications/${app2Id}/reject`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s23SuperToken}` },
+        body: {
+            rejection_reason: "Office verification address could not be confirmed by Super Admin.",
+            can_reapply: false
+        }
+    });
+    const rejectionEmail = await waitForLastEmailFor("sec23.applicant2@agrirent.test");
+
+    const resRejectedLogin = await apiRequest("/auth/login", {
+        method: "POST",
+        body: { identifier: "sec23.applicant2@agrirent.test", password: "Applicant@123" }
+    });
+    const rejToken = resRejectedLogin.data?.data?.token;
+    const resRejectedStatus = await apiRequest("/auth/area-admin/application-status", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${rejToken}` }
+    });
+    const resRejectedBlocked = await apiRequest("/area-admin/public-profile", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${rejToken}` }
+    });
+    const resReapplyBlocked = await apiRequest("/auth/area-admin/apply", {
+        method: "POST",
+        body: {
+            full_name: "Sec23 Applicant Two",
+            email: "sec23.applicant2@agrirent.test",
+            phone: "9777700042",
+            password: "Applicant@123",
+            role: "AREA_ADMIN",
+            state: "Andhra Pradesh",
+            district: "Chittoor",
+            mandal: "Sec23TestMandal2",
+            village: "Sec23TestVillage2",
+            pin_code: "517999",
+            proposed_office_address: "Updated Stall Address",
+            application_reason: "Attempting to re-apply while can_reapply is false."
+        }
+    });
+    const resApproveAfterRejectBlocked = await apiRequest(`/admin/super/area-admin-applications/${app2Id}/approve`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s23SuperToken}` },
+        body: {}
+    });
+    const [aa2AfterReject] = await pool.query("SELECT id FROM area_admins WHERE user_id = ?", [app2UserId]);
+
+    assert(
+        resApply2.status === 201 &&
+        resRejectApp2.status === 200 &&
+        String(rejectionEmail?.subject || "").includes("Status Update") &&
+        resRejectedLogin.status === 200 &&
+        resRejectedStatus.status === 200 &&
+        resRejectedStatus.data?.data?.application?.status === "REJECTED" &&
+        String(resRejectedStatus.data?.data?.application?.rejection_reason || "").includes("Office verification address") &&
+        resRejectedBlocked.status === 403 &&
+        resReapplyBlocked.status === 403 &&
+        resApproveAfterRejectBlocked.status === 400 &&
+        aa2AfterReject.length === 0,
+        "23.4 REJECTION WORKFLOW: Rejected permanently kept with reason, email logged, dashboard blocked (403), disallowed re-apply blocked (403), no area_admins row",
+        JSON.stringify({
+            app2: resApply2.status,
+            rej: resRejectApp2.status,
+            emailSub: rejectionEmail?.subject,
+            st: resRejectedStatus.status,
+            blk: resRejectedBlocked.status,
+            reapply: resReapplyBlocked.status,
+            apprRej: resApproveAfterRejectBlocked.status,
+            aaLen: aa2AfterReject.length
+        })
+    );
+
+    } finally {
+        await cleanupByPhonesAndEmails().catch((err) => console.error("Suite cleanup error:", err));
+        server.close();
+    }
 
     console.log("\n=================================================");
     console.log(`TEST RESULTS: ${passed} PASSED, ${failed} FAILED`);

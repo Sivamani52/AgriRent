@@ -51,8 +51,14 @@ export const authenticateUser = async (req, res, next) => {
                 message: "User account not found"
             });
         }
+        if (decoded.scope === "APPLICANT_STATUS") {
+            return res.status(403).json({
+                success: false,
+                message: "Access restricted: Your Area Admin application requires Super Admin approval before dashboard or platform access."
+            });
+        }
         const [users] = await pool.query(
-            `SELECT id, full_name, phone, email, role, status, suspended_until, suspension_reason,
+            `SELECT id, full_name, phone, email, role, status, profile_image_url, suspended_until, suspension_reason,
                     password_changed_at, token_invalidated_before,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                     geo_latitude, geo_longitude, geo_location_source
@@ -126,6 +132,20 @@ export const authenticateUser = async (req, res, next) => {
             });
         }
 
+        if (user.status === "PENDING_APPROVAL") {
+            return res.status(403).json({
+                success: false,
+                message: "Your Area Admin application is awaiting Super Admin verification."
+            });
+        }
+
+        if (user.status === "REJECTED") {
+            return res.status(403).json({
+                success: false,
+                message: "Your Area Admin application was rejected. Dashboard access is disabled."
+            });
+        }
+
         if (user.status !== "ACTIVE") {
             return res.status(403).json({
                 success: false,
@@ -182,4 +202,88 @@ export const authorizeRoles = (...allowedRoles) => {
         }
         next();
     };
+};
+
+/**
+ * Allows ONLY password-authenticated Area Admin applicants (PENDING_APPROVAL, REJECTED, or ACTIVE)
+ * to check their own application status or re-submit if permitted.
+ */
+export const authenticateApplicantStatus = async (req, res, next) => {
+    try {
+        const authHeader = req.headers.authorization;
+        if (!authHeader || !authHeader.startsWith("Bearer ")) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication token is missing or invalid"
+            });
+        }
+        const token = authHeader.split(" ")[1];
+        const secret = process.env.JWT_SECRET;
+        if (!token || !secret) {
+            return res.status(401).json({
+                success: false,
+                message: "Authentication token is missing or invalid"
+            });
+        }
+
+        let decoded;
+        try {
+            decoded = jwt.verify(token, secret);
+        } catch {
+            return res.status(401).json({ success: false, message: "Invalid or expired token" });
+        }
+
+        const userId = decoded.id || decoded.userId;
+        if (!userId) {
+            return res.status(401).json({ success: false, message: "User account not found" });
+        }
+
+        const [users] = await pool.query(
+            `SELECT id, full_name, phone, email, role, status, profile_image_url,
+                    password_changed_at, token_invalidated_before
+             FROM users WHERE id = ? LIMIT 1`,
+            [userId]
+        );
+        if (users.length === 0) {
+            return res.status(401).json({ success: false, message: "User account not found" });
+        }
+        const user = users[0];
+
+        if (user.role !== "AREA_ADMIN") {
+            return res.status(403).json({
+                success: false,
+                message: "This endpoint is restricted to Area Admin applicants"
+            });
+        }
+        if (["BLOCKED", "SUSPENDED", "INACTIVE"].includes(user.status)) {
+            return res.status(403).json({ success: false, message: "User account is not permitted to access this resource" });
+        }
+
+        const tokenIssuedEpoch =
+            typeof decoded.issuedAtMs === "number"
+                ? decoded.issuedAtMs
+                : decoded.iat
+                ? decoded.iat * 1000
+                : null;
+        if (tokenIssuedEpoch !== null && user.password_changed_at && tokenIssuedEpoch < new Date(user.password_changed_at).getTime()) {
+            return res.status(401).json({ success: false, message: "Session expired due to password reset" });
+        }
+        if (tokenIssuedEpoch !== null && user.token_invalidated_before && tokenIssuedEpoch < new Date(user.token_invalidated_before).getTime()) {
+            return res.status(401).json({ success: false, message: "Session logged out" });
+        }
+
+        req.user = {
+            id: user.id,
+            full_name: user.full_name,
+            phone: user.phone,
+            email: user.email,
+            role: user.role,
+            status: user.status,
+            profile_image_url: user.profile_image_url || null
+        };
+        next();
+    } catch (error) {
+        console.error("Applicant status auth error:", error);
+        return res.status(500).json({ success: false, message: "Authentication error" });
+    }
 };
