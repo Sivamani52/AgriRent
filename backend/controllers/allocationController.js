@@ -105,12 +105,13 @@ export const createAssistanceRequest = async (req, res) => {
         const assignedAreaAdminId = allocation?.areaAdmin?.areaAdminId || null;
         const assignedAdminUserId = allocation?.areaAdmin?.userId || null;
 
-        const [insertResult] = await pool.query(
+        const insertResult = await pool.query(
             `INSERT INTO assistance_requests (
                 requester_user_id, requester_role, assigned_area_admin_id, category, description,
                 attachment_url, attachment_public_id, status
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'PENDING')
+             RETURNING id`,
             [
                 req.user.id,
                 req.user.role,
@@ -121,7 +122,7 @@ export const createAssistanceRequest = async (req, res) => {
                 uploadedAttachment?.public_id || null
             ]
         );
-        const requestId = insertResult.insertId;
+        const requestId = insertResult.rows[0].id;
 
         if (assignedAdminUserId) {
             if (allocation?.areaAdmin?.email) {
@@ -198,7 +199,7 @@ export const createAssistanceRequest = async (req, res) => {
  */
 export const getMyAssistanceRequests = async (req, res) => {
     try {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT ar.id,
                     ar.requester_user_id,
                     ar.requester_role,
@@ -221,7 +222,7 @@ export const getMyAssistanceRequests = async (req, res) => {
              LEFT JOIN area_admins aa ON aa.id = ar.assigned_area_admin_id
              LEFT JOIN users aa_u ON aa_u.id = aa.user_id
              LEFT JOIN locations l ON l.id = aa.location_id
-             WHERE ar.requester_user_id = ?
+             WHERE ar.requester_user_id = $1
              ORDER BY ar.created_at DESC, ar.id DESC
              LIMIT 100`,
             [req.user.id]
@@ -259,29 +260,30 @@ export const getAssignedAssistanceRequests = async (req, res) => {
                     message: "Area Admin profile not linked"
                 });
             }
-            conditions.push("ar.assigned_area_admin_id = ?");
             params.push(req.user.area_admin_id);
+            conditions.push(`ar.assigned_area_admin_id = $${params.length}`);
         }
 
         if (status && VALID_ASSISTANCE_STATUSES.includes(String(status).toUpperCase())) {
-            conditions.push("ar.status = ?");
             params.push(String(status).toUpperCase());
+            conditions.push(`ar.status = $${params.length}`);
         }
 
         if (category && VALID_ASSISTANCE_CATEGORIES.includes(String(category).toUpperCase())) {
-            conditions.push("ar.category = ?");
             params.push(String(category).toUpperCase());
+            conditions.push(`ar.category = $${params.length}`);
         }
 
         if (search && String(search).trim()) {
             const like = `%${String(search).trim()}%`;
-            conditions.push("(u.full_name LIKE ? OR u.phone LIKE ? OR ar.description LIKE ?)");
-            params.push(like, like, like);
+            params.push(like);
+            const p = params.length;
+            conditions.push(`(u.full_name ILIKE $${p} OR u.phone ILIKE $${p} OR ar.description ILIKE $${p})`);
         }
 
         const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT ar.id,
                     ar.requester_user_id,
                     ar.requester_role,
@@ -315,7 +317,12 @@ export const getAssignedAssistanceRequests = async (req, res) => {
              LEFT JOIN area_admins aa ON aa.id = ar.assigned_area_admin_id
              LEFT JOIN users aa_u ON aa_u.id = aa.user_id
              ${whereSql}
-             ORDER BY FIELD(ar.status, 'PENDING', 'IN_PROGRESS', 'ESCALATED', 'RESOLVED'), ar.created_at DESC
+             ORDER BY CASE ar.status
+                WHEN 'PENDING' THEN 1
+                WHEN 'IN_PROGRESS' THEN 2
+                WHEN 'ESCALATED' THEN 3
+                ELSE 4
+             END, ar.created_at DESC
              LIMIT 200`,
             params
         );
@@ -345,7 +352,7 @@ export const getAssistanceRequestById = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid requestId" });
         }
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT ar.*,
                     u.full_name AS requester_name,
                     u.phone AS requester_phone,
@@ -358,7 +365,7 @@ export const getAssistanceRequestById = async (req, res) => {
              LEFT JOIN farmers f ON f.user_id = u.id
              LEFT JOIN owners o ON o.user_id = u.id
              LEFT JOIN locations l ON l.id = COALESCE(f.location_id, o.location_id)
-             WHERE ar.id = ?
+             WHERE ar.id = $1
              LIMIT 1`,
             [requestId]
         );
@@ -403,11 +410,11 @@ export const updateAssistanceRequestStatus = async (req, res) => {
             });
         }
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT ar.*, u.full_name AS requester_name, u.email AS requester_email
              FROM assistance_requests ar
              JOIN users u ON u.id = ar.requester_user_id
-             WHERE ar.id = ? LIMIT 1`,
+             WHERE ar.id = $1 LIMIT 1`,
             [requestId]
         );
         if (rows.length === 0) {
@@ -437,11 +444,11 @@ export const updateAssistanceRequestStatus = async (req, res) => {
 
         await pool.query(
             `UPDATE assistance_requests
-             SET status = ?,
-                 admin_response = ?,
-                 responded_by_user_id = ?,
+             SET status = $1,
+                 admin_response = $2,
+                 responded_by_user_id = $3,
                  resolved_at = ${resolvedAtSql}
-             WHERE id = ?`,
+             WHERE id = $4`,
             [nextStatus, nextResponse, req.user.id, requestId]
         );
 
@@ -527,7 +534,7 @@ export const getSuperAdminAllocationsOverview = async (req, res) => {
     try {
         const maxWorkload = await getMaxAreaAdminWorkload();
 
-        const [areaAdmins] = await pool.query(
+        const { rows: areaAdmins } = await pool.query(
             `SELECT aa.id AS area_admin_id,
                     aa.user_id,
                     aa.location_id,
@@ -543,32 +550,32 @@ export const getSuperAdminAllocationsOverview = async (req, res) => {
                     l.latitude,
                     l.longitude,
                     (
-                        SELECT COUNT(*)
+                        SELECT COUNT(*)::int
                         FROM area_admin_assignments aaa
                         WHERE aaa.area_admin_id = aa.id AND aaa.status = 'ACTIVE'
                     ) AS assigned_users_count,
                     (
-                        SELECT COUNT(*)
+                        SELECT COUNT(*)::int
                         FROM area_admin_assignments aaa
                         WHERE aaa.area_admin_id = aa.id AND aaa.status = 'ACTIVE' AND aaa.user_role = 'FARMER'
                     ) AS assigned_farmers_count,
                     (
-                        SELECT COUNT(*)
+                        SELECT COUNT(*)::int
                         FROM area_admin_assignments aaa
                         WHERE aaa.area_admin_id = aa.id AND aaa.status = 'ACTIVE' AND aaa.user_role = 'OWNER'
                     ) AS assigned_owners_count,
                     (
-                        SELECT COUNT(*)
+                        SELECT COUNT(*)::int
                         FROM assistance_requests ar
                         WHERE ar.assigned_area_admin_id = aa.id AND ar.status IN ('PENDING', 'IN_PROGRESS')
                     ) AS open_assistance_count
              FROM area_admins aa
              JOIN users u ON u.id = aa.user_id
              JOIN locations l ON l.id = aa.location_id
-             ORDER BY u.status = 'ACTIVE' DESC, assigned_users_count DESC, u.full_name ASC`
+             ORDER BY (u.status = 'ACTIVE') DESC, assigned_users_count DESC, u.full_name ASC`
         );
 
-        const [assignments] = await pool.query(
+        const { rows: assignments } = await pool.query(
             `SELECT u.id AS user_id,
                     u.full_name,
                     u.phone,
@@ -616,7 +623,7 @@ export const getSuperAdminAllocationsOverview = async (req, res) => {
             (row) => row.area_admin_id && row.assigned_admin_status && row.assigned_admin_status !== "ACTIVE"
         );
 
-        const [history] = await pool.query(
+        const { rows: history } = await pool.query(
             `SELECT h.id,
                     h.user_id,
                     u.full_name AS user_name,
@@ -720,7 +727,7 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
             });
         }
 
-        const [targetUsers] = await pool.query(
+        const { rows: targetUsers } = await pool.query(
             `SELECT u.id, u.full_name, u.role, u.status,
                     COALESCE(f.location_id, o.location_id) AS location_id,
                     COALESCE(f.latitude, o.latitude) AS user_lat,
@@ -731,7 +738,7 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
              LEFT JOIN farmers f ON f.user_id = u.id
              LEFT JOIN owners o ON o.user_id = u.id
              LEFT JOIN locations ul ON ul.id = COALESCE(f.location_id, o.location_id)
-             WHERE u.id = ? LIMIT 1`,
+             WHERE u.id = $1 LIMIT 1`,
             [targetUserId]
         );
         if (targetUsers.length === 0) {
@@ -746,13 +753,13 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
             });
         }
 
-        const [aaRows] = await pool.query(
+        const { rows: aaRows } = await pool.query(
             `SELECT aa.id AS area_admin_id, aa.user_id, u.full_name, u.status,
                     l.village, l.mandal, l.district, l.latitude, l.longitude
              FROM area_admins aa
              JOIN users u ON u.id = aa.user_id
              JOIN locations l ON l.id = aa.location_id
-             WHERE aa.id = ? LIMIT 1`,
+             WHERE aa.id = $1 LIMIT 1`,
             [areaAdminId]
         );
         if (aaRows.length === 0) {
@@ -767,8 +774,8 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
             });
         }
 
-        const [existingRows] = await pool.query(
-            "SELECT area_admin_id FROM area_admin_assignments WHERE user_id = ? LIMIT 1",
+        const { rows: existingRows } = await pool.query(
+            "SELECT area_admin_id FROM area_admin_assignments WHERE user_id = $1 LIMIT 1",
             [targetUserId]
         );
         const prevAdminId = existingRows[0]?.area_admin_id || null;
@@ -786,14 +793,14 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
                 user_id, user_role, area_admin_id, assignment_method,
                 assigned_distance_km, status, assigned_by_user_id, notes
              )
-             VALUES (?, ?, ?, 'MANUAL_SUPER_ADMIN', ?, 'ACTIVE', ?, ?)
-             ON DUPLICATE KEY UPDATE
-                area_admin_id = VALUES(area_admin_id),
+             VALUES ($1, $2, $3, 'MANUAL_SUPER_ADMIN', $4, 'ACTIVE', $5, $6)
+             ON CONFLICT (user_id) DO UPDATE SET
+                area_admin_id = EXCLUDED.area_admin_id,
                 assignment_method = 'MANUAL_SUPER_ADMIN',
-                assigned_distance_km = VALUES(assigned_distance_km),
+                assigned_distance_km = EXCLUDED.assigned_distance_km,
                 status = 'ACTIVE',
-                assigned_by_user_id = VALUES(assigned_by_user_id),
-                notes = VALUES(notes),
+                assigned_by_user_id = EXCLUDED.assigned_by_user_id,
+                notes = EXCLUDED.notes,
                 assigned_at = CURRENT_TIMESTAMP`,
             [targetUserId, targetUser.role, areaAdminId, distanceKm, req.user.id, reason.slice(0, 300)]
         );
@@ -803,15 +810,15 @@ export const manualReassignUserAreaAdmin = async (req, res) => {
                 user_id, previous_area_admin_id, new_area_admin_id,
                 action_type, reason, distance_km, changed_by_user_id
              )
-             VALUES (?, ?, ?, 'MANUAL_REASSIGNED', ?, ?, ?)`,
+             VALUES ($1, $2, $3, 'MANUAL_REASSIGNED', $4, $5, $6)`,
             [targetUserId, prevAdminId, areaAdminId, reason.slice(0, 300), distanceKm, req.user.id]
         );
 
         // Route open/pending assistance requests of this user to newly assigned Area Admin
         await pool.query(
             `UPDATE assistance_requests
-             SET assigned_area_admin_id = ?
-             WHERE requester_user_id = ? AND status IN ('PENDING', 'IN_PROGRESS')`,
+             SET assigned_area_admin_id = $1
+             WHERE requester_user_id = $2 AND status IN ('PENDING', 'IN_PROGRESS')`,
             [areaAdminId, targetUserId]
         );
 
@@ -879,7 +886,7 @@ export const triggerAutoAssignForUser = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid userId" });
         }
 
-        const [users] = await pool.query(
+        const { rows: users } = await pool.query(
             `SELECT u.id, u.role,
                     COALESCE(f.location_id, o.location_id) AS location_id,
                     COALESCE(f.latitude, o.latitude) AS latitude,
@@ -887,7 +894,7 @@ export const triggerAutoAssignForUser = async (req, res) => {
              FROM users u
              LEFT JOIN farmers f ON f.user_id = u.id
              LEFT JOIN owners o ON o.user_id = u.id
-             WHERE u.id = ? LIMIT 1`,
+             WHERE u.id = $1 LIMIT 1`,
             [targetUserId]
         );
         if (users.length === 0) {
@@ -916,8 +923,8 @@ export const triggerAutoAssignForUser = async (req, res) => {
         if (result.areaAdminId) {
             await pool.query(
                 `UPDATE assistance_requests
-                 SET assigned_area_admin_id = ?
-                 WHERE requester_user_id = ? AND status IN ('PENDING', 'IN_PROGRESS')`,
+                 SET assigned_area_admin_id = $1
+                 WHERE requester_user_id = $2 AND status IN ('PENDING', 'IN_PROGRESS')`,
                 [result.areaAdminId, u.id]
             );
         }
@@ -939,7 +946,7 @@ export const triggerAutoAssignForUser = async (req, res) => {
 };
 
 async function fetchAreaAdminPublicProfileById(areaAdminId) {
-    const [rows] = await pool.query(
+    const { rows } = await pool.query(
         `SELECT aa.id AS area_admin_id,
                 aa.user_id,
                 aa.location_id,
@@ -971,7 +978,7 @@ async function fetchAreaAdminPublicProfileById(areaAdminId) {
          FROM area_admins aa
          JOIN users u ON u.id = aa.user_id
          LEFT JOIN locations l ON l.id = aa.location_id
-         WHERE aa.id = ?
+         WHERE aa.id = $1
          LIMIT 1`,
         [areaAdminId]
     );
@@ -1090,14 +1097,17 @@ async function validateAndSaveAreaAdminPublicProfile(areaAdminId, body = {}) {
     for (const [col, val, maxLen] of strFields) {
         if (val !== undefined) {
             const clean = val === null ? "" : String(val).trim().slice(0, maxLen);
-            updates.push(`${col} = ?`);
             params.push(clean || null);
+            updates.push(`${col} = $${params.length}`);
         }
     }
 
     if (hasLat) {
-        updates.push("office_latitude = ?", "office_longitude = ?");
-        params.push(Number(Number(office_latitude).toFixed(7)), Number(Number(office_longitude).toFixed(7)));
+        params.push(Number(Number(office_latitude).toFixed(7)));
+        const pLat = params.length;
+        params.push(Number(Number(office_longitude).toFixed(7)));
+        const pLng = params.length;
+        updates.push(`office_latitude = $${pLat}`, `office_longitude = $${pLng}`);
     } else if (office_latitude === null || office_longitude === null) {
         updates.push("office_latitude = NULL", "office_longitude = NULL");
     }
@@ -1107,7 +1117,7 @@ async function validateAndSaveAreaAdminPublicProfile(areaAdminId, body = {}) {
     }
 
     params.push(areaAdminId);
-    await pool.query(`UPDATE area_admins SET ${updates.join(", ")} WHERE id = ?`, params);
+    await pool.query(`UPDATE area_admins SET ${updates.join(", ")} WHERE id = $${params.length}`, params);
     const updated = await fetchAreaAdminPublicProfileById(areaAdminId);
     return { data: updated };
 }

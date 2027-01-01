@@ -45,7 +45,7 @@ export function calculateHaversineDistanceKm(lat1, lon1, lat2, lon2) {
  */
 export async function getMaxAreaAdminWorkload(connection = pool) {
     try {
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT setting_value FROM platform_settings WHERE setting_key = 'area_admin_max_workload' LIMIT 1`
         );
         if (rows.length > 0) {
@@ -70,8 +70,10 @@ export async function setMaxAreaAdminWorkload(maxWorkload, updatedByUserId) {
     }
     await pool.query(
         `INSERT INTO platform_settings (setting_key, setting_value, updated_by_user_id)
-         VALUES ('area_admin_max_workload', ?, ?)
-         ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_by_user_id = VALUES(updated_by_user_id)`,
+         VALUES ('area_admin_max_workload', $1, $2)
+         ON CONFLICT (setting_key) DO UPDATE SET
+            setting_value = EXCLUDED.setting_value,
+            updated_by_user_id = EXCLUDED.updated_by_user_id`,
         [String(val), updatedByUserId || null]
     );
     return val;
@@ -87,9 +89,9 @@ export async function resolveUserCoordinatesAndLocation(
     let resolvedLocation = null;
 
     if (locationId) {
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
-             FROM locations WHERE id = ? LIMIT 1`,
+             FROM locations WHERE id = $1 LIMIT 1`,
             [locationId]
         );
         if (rows.length > 0) {
@@ -101,25 +103,25 @@ export async function resolveUserCoordinatesAndLocation(
         const conditions = [];
         const params = [];
         if (pinCode && String(pinCode).trim()) {
-            conditions.push("pin_code = ?");
             params.push(String(pinCode).trim());
+            conditions.push(`pin_code = $${params.length}`);
         }
         if (village && String(village).trim()) {
-            conditions.push("LOWER(village) = LOWER(?)");
             params.push(String(village).trim());
+            conditions.push(`LOWER(village) = LOWER($${params.length})`);
         }
         if (mandal && String(mandal).trim()) {
-            conditions.push("LOWER(mandal) = LOWER(?)");
             params.push(String(mandal).trim());
+            conditions.push(`LOWER(mandal) = LOWER($${params.length})`);
         }
         if (district && String(district).trim()) {
-            conditions.push("LOWER(district) = LOWER(?)");
             params.push(String(district).trim());
+            conditions.push(`LOWER(district) = LOWER($${params.length})`);
         }
 
         if (conditions.length > 0) {
             // Try progressively broader matching: full criteria first, then pin_code, then district
-            const [exact] = await connection.query(
+            const { rows: exact } = await connection.query(
                 `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
                  FROM locations
                  WHERE ${conditions.join(" AND ")}
@@ -130,10 +132,10 @@ export async function resolveUserCoordinatesAndLocation(
             if (exact.length > 0) {
                 resolvedLocation = exact[0];
             } else if (pinCode && String(pinCode).trim()) {
-                const [byPin] = await connection.query(
+                const { rows: byPin } = await connection.query(
                     `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
                      FROM locations
-                     WHERE pin_code = ?
+                     WHERE pin_code = $1
                      ORDER BY CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL THEN 0 ELSE 1 END, id ASC
                      LIMIT 1`,
                     [String(pinCode).trim()]
@@ -141,10 +143,10 @@ export async function resolveUserCoordinatesAndLocation(
                 if (byPin.length > 0) resolvedLocation = byPin[0];
             }
             if (!resolvedLocation && district && String(district).trim()) {
-                const [byDist] = await connection.query(
+                const { rows: byDist } = await connection.query(
                     `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
                      FROM locations
-                     WHERE LOWER(district) = LOWER(?)
+                     WHERE LOWER(district) = LOWER($1)
                      ORDER BY CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL THEN 0 ELSE 1 END, id ASC
                      LIMIT 1`,
                     [String(district).trim()]
@@ -189,12 +191,12 @@ async function getEligibleActiveAreaAdmins({ excludeAreaAdminIds = [] } = {}, co
     if (Array.isArray(excludeAreaAdminIds) && excludeAreaAdminIds.length > 0) {
         const cleanIds = excludeAreaAdminIds.map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0);
         if (cleanIds.length > 0) {
-            excludeClause = ` AND aa.id NOT IN (${cleanIds.map(() => "?").join(", ")})`;
+            excludeClause = ` AND aa.id NOT IN (${cleanIds.map((_, i) => `$${i + 1}`).join(", ")})`;
             params.push(...cleanIds);
         }
     }
 
-    const [rows] = await connection.query(
+    const { rows } = await connection.query(
         `SELECT aa.id AS area_admin_id,
                 aa.user_id,
                 aa.location_id,
@@ -258,12 +260,12 @@ export async function allocateNearestAreaAdminForUser({
     }
 
     // Check existing assignment
-    const [existingRows] = await pool.query(
+    const { rows: existingRows } = await pool.query(
         `SELECT aaa.*, u.status AS admin_account_status
          FROM area_admin_assignments aaa
          LEFT JOIN area_admins aa ON aa.id = aaa.area_admin_id
          LEFT JOIN users u ON u.id = aa.user_id
-         WHERE aaa.user_id = ?
+         WHERE aaa.user_id = $1
          LIMIT 1`,
         [userId]
     );
@@ -293,8 +295,8 @@ export async function allocateNearestAreaAdminForUser({
 
     if (!effectiveLocId || !isValidCoordinatePair(effectiveLat, effectiveLon)) {
         const table = upperRole === "OWNER" ? "owners" : "farmers";
-        const [profileRows] = await pool.query(
-            `SELECT location_id, latitude, longitude FROM ${table} WHERE user_id = ? LIMIT 1`,
+        const { rows: profileRows } = await pool.query(
+            `SELECT location_id, latitude, longitude FROM ${table} WHERE user_id = $1 LIMIT 1`,
             [userId]
         );
         if (profileRows.length > 0) {
@@ -426,15 +428,15 @@ export async function allocateNearestAreaAdminForUser({
             user_id, user_role, area_admin_id, assignment_method,
             assigned_distance_km, status, assigned_by_user_id, notes
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-         ON DUPLICATE KEY UPDATE
-            user_role = VALUES(user_role),
-            area_admin_id = VALUES(area_admin_id),
-            assignment_method = VALUES(assignment_method),
-            assigned_distance_km = VALUES(assigned_distance_km),
-            status = VALUES(status),
-            assigned_by_user_id = VALUES(assigned_by_user_id),
-            notes = VALUES(notes),
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         ON CONFLICT (user_id) DO UPDATE SET
+            user_role = EXCLUDED.user_role,
+            area_admin_id = EXCLUDED.area_admin_id,
+            assignment_method = EXCLUDED.assignment_method,
+            assigned_distance_km = EXCLUDED.assigned_distance_km,
+            status = EXCLUDED.status,
+            assigned_by_user_id = EXCLUDED.assigned_by_user_id,
+            notes = EXCLUDED.notes,
             assigned_at = CURRENT_TIMESTAMP`,
         [
             userId,
@@ -453,7 +455,7 @@ export async function allocateNearestAreaAdminForUser({
             user_id, previous_area_admin_id, new_area_admin_id,
             action_type, reason, distance_km, changed_by_user_id
          )
-         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7)`,
         [
             userId,
             previousAreaAdminId,
@@ -486,7 +488,7 @@ export async function allocateNearestAreaAdminForUser({
                 })
             ]);
         } else {
-            const [uRows] = await pool.query("SELECT full_name FROM users WHERE id = ?", [userId]);
+            const { rows: uRows } = await pool.query("SELECT full_name FROM users WHERE id = $1", [userId]);
             const userName = uRows[0]?.full_name || `User #${userId}`;
             await Promise.allSettled([
                 notifySuperAdmins({
@@ -537,13 +539,13 @@ export async function handleAreaAdminBecameUnavailable({
     reason = "Assigned Area Admin became inactive",
     actorUserId = null
 }) {
-    const [aaRows] = await pool.query("SELECT id FROM area_admins WHERE user_id = ? LIMIT 1", [areaAdminUserId]);
+    const { rows: aaRows } = await pool.query("SELECT id FROM area_admins WHERE user_id = $1 LIMIT 1", [areaAdminUserId]);
     if (aaRows.length === 0) {
         return { affectedCount: 0, reassignedCount: 0, awaitingCount: 0 };
     }
     const inactiveAreaAdminId = aaRows[0].id;
 
-    const [affectedUsers] = await pool.query(
+    const { rows: affectedUsers } = await pool.query(
         `SELECT aaa.user_id, aaa.user_role,
                 u.full_name,
                 COALESCE(f.location_id, o.location_id) AS location_id,
@@ -553,7 +555,7 @@ export async function handleAreaAdminBecameUnavailable({
          JOIN users u ON u.id = aaa.user_id
          LEFT JOIN farmers f ON f.user_id = aaa.user_id
          LEFT JOIN owners o ON o.user_id = aaa.user_id
-         WHERE aaa.area_admin_id = ?
+         WHERE aaa.area_admin_id = $1
            AND aaa.status = 'ACTIVE'`,
         [inactiveAreaAdminId]
     );
@@ -581,8 +583,8 @@ export async function handleAreaAdminBecameUnavailable({
         // Re-route any open/pending/in-progress assistance requests belonging to this user to the new admin
         await pool.query(
             `UPDATE assistance_requests
-             SET assigned_area_admin_id = ?
-             WHERE requester_user_id = ?
+             SET assigned_area_admin_id = $1
+             WHERE requester_user_id = $2
                AND status IN ('PENDING', 'IN_PROGRESS')`,
             [result.areaAdminId || null, userRow.user_id]
         );
@@ -680,7 +682,7 @@ export async function getAssignedAreaAdminDetailsForUser(userId, role) {
     }
 
     const fetchQuery = async () => {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT aaa.id AS assignment_id,
                     aaa.user_id,
                     aaa.user_role,
@@ -731,7 +733,7 @@ export async function getAssignedAreaAdminDetailsForUser(userId, role) {
                  SELECT user_id, location_id, latitude, longitude FROM owners
              ) uf ON uf.user_id = aaa.user_id
              LEFT JOIN locations ul ON ul.id = uf.location_id
-             WHERE aaa.user_id = ?
+             WHERE aaa.user_id = $1
              LIMIT 1`,
             [userId]
         );

@@ -69,9 +69,9 @@ export async function resolveOrCreateMandatoryLocation(
             return { errorStatus: 400, errorMessage: "Invalid location_id" };
         }
 
-        const [locRows] = await connection.query(
+        const { rows: locRows } = await connection.query(
             `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
-             FROM locations WHERE id = ? LIMIT 1`,
+             FROM locations WHERE id = $1 LIMIT 1`,
             [parsedId]
         );
         if (locRows.length === 0) {
@@ -112,13 +112,13 @@ export async function resolveOrCreateMandatoryLocation(
     }
 
     // Match existing location row case-insensitively
-    const [existingLoc] = await connection.query(
+    const { rows: existingLoc } = await connection.query(
         `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
          FROM locations
-         WHERE LOWER(state) = LOWER(?)
-           AND LOWER(district) = LOWER(?)
-           AND LOWER(mandal) = LOWER(?)
-           AND LOWER(village) = LOWER(?)
+         WHERE LOWER(state) = LOWER($1)
+           AND LOWER(district) = LOWER($2)
+           AND LOWER(mandal) = LOWER($3)
+           AND LOWER(village) = LOWER($4)
          LIMIT 1`,
         [cleanState, cleanDistrict, cleanMandal, cleanVillage]
     );
@@ -140,9 +140,10 @@ export async function resolveOrCreateMandatoryLocation(
     }
 
     // Create a clean real location row for this validated address
-    const [insLoc] = await connection.query(
+    const insLoc = await connection.query(
         `INSERT INTO locations (state, district, mandal, panchayat, village, pin_code, latitude, longitude)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+         RETURNING id`,
         [
             cleanState,
             cleanDistrict,
@@ -154,9 +155,10 @@ export async function resolveOrCreateMandatoryLocation(
             normalizedLng
         ]
     );
+    const insertedId = insLoc.rows[0].id;
 
     const newLoc = {
-        id: insLoc.insertId,
+        id: insertedId,
         state: cleanState,
         district: cleanDistrict,
         mandal: cleanMandal,
@@ -168,7 +170,7 @@ export async function resolveOrCreateMandatoryLocation(
     };
 
     return {
-        locationId: insLoc.insertId,
+        locationId: insertedId,
         locationRow: newLoc,
         geoState: cleanState,
         geoDistrict: cleanDistrict,

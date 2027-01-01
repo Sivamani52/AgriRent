@@ -138,10 +138,10 @@ export const createBooking = async (req, res) => {
 
         // Role-based farmer resolution and ownership check
         if (req.user.role === "FARMER") {
-            const [farmerRows] = await pool.query(
+            const { rows: farmerRows } = await pool.query(
                 `SELECT id, location_id
                  FROM farmers
-                 WHERE user_id = ?`,
+                 WHERE user_id = $1`,
                 [req.user.id]
             );
 
@@ -165,11 +165,11 @@ export const createBooking = async (req, res) => {
             }
         } else if (req.user.role === "AREA_ADMIN") {
             // Assisted booking: Area Admin booking on behalf of a farmer
-            const [farmerRows] = await pool.query(
+            const { rows: farmerRows } = await pool.query(
                 `SELECT f.id, f.user_id, f.location_id,
                         (SELECT area_admin_id FROM area_admin_assignments aaa WHERE aaa.user_id = f.user_id AND aaa.status = 'ACTIVE' LIMIT 1) AS assigned_area_admin_id
                  FROM farmers f
-                 WHERE f.id = ?`,
+                 WHERE f.id = $1`,
                 [farmer_id]
             );
 
@@ -204,11 +204,11 @@ export const createBooking = async (req, res) => {
             });
         }
 
-        const connection = await pool.getConnection();
+        const connection = await pool.connect();
         try {
-            await connection.beginTransaction();
+            await connection.query("BEGIN");
 
-            const [equipment] = await connection.query(
+            const { rows: equipment } = await connection.query(
                 `SELECT
                     e.id,
                     e.name,
@@ -229,13 +229,13 @@ export const createBooking = async (req, res) => {
                  FROM equipment e
                  JOIN owners o ON e.owner_id = o.id
                  JOIN users ou ON o.user_id = ou.id
-                 WHERE e.id = ?
-                 FOR UPDATE`,
+                 WHERE e.id = $1
+                 FOR UPDATE OF e`,
                 [equipment_id]
             );
 
             if (equipment.length === 0) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(404).json({
                     success: false,
                     message: "Equipment not found"
@@ -247,7 +247,7 @@ export const createBooking = async (req, res) => {
             // Restrict Area Admin from booking equipment outside their assigned area
             if (req.user.role === "AREA_ADMIN" && req.user.location_id) {
                 if (selectedEquipment.location_id && selectedEquipment.location_id !== req.user.location_id) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     return res.status(403).json({
                         success: false,
                         message: "Area Admin cannot book equipment outside their assigned area"
@@ -256,7 +256,7 @@ export const createBooking = async (req, res) => {
             }
 
             if (selectedEquipment.verification_status !== "VERIFIED") {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
                     message: "Equipment is not verified"
@@ -264,7 +264,7 @@ export const createBooking = async (req, res) => {
             }
 
             if (selectedEquipment.status !== "AVAILABLE") {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
                     message: "Equipment is not currently available"
@@ -272,18 +272,18 @@ export const createBooking = async (req, res) => {
             }
 
             // Lock and check overlapping bookings inside the transaction
-            const [overlappingBookings] = await connection.query(
+            const { rows: overlappingBookings } = await connection.query(
                 `SELECT id
                  FROM bookings
-                 WHERE equipment_id = ?
+                 WHERE equipment_id = $1
                  AND status IN (
                     'PENDING',
                     'ACCEPTED',
                     'CONFIRMED',
                     'IN_PROGRESS'
                  )
-                 AND start_date < ?
-                 AND end_date > ?
+                 AND start_date < $2
+                 AND end_date > $3
                  FOR UPDATE`,
                 [
                     equipment_id,
@@ -293,7 +293,7 @@ export const createBooking = async (req, res) => {
             );
 
             if (overlappingBookings.length > 0) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(409).json({
                     success: false,
                     message: "Equipment is already booked for the selected dates"
@@ -302,7 +302,7 @@ export const createBooking = async (req, res) => {
 
             const rawBookingType = String(booking_type || "EQUIPMENT_ONLY").trim().toUpperCase();
             if (!["EQUIPMENT_ONLY", "EQUIPMENT_WITH_DRIVER"].includes(rawBookingType)) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
                     message: "booking_type must be EQUIPMENT_ONLY or EQUIPMENT_WITH_DRIVER"
@@ -312,7 +312,7 @@ export const createBooking = async (req, res) => {
 
             const pricePerDay = Number(selectedEquipment.price_per_day);
             if (!pricePerDay || pricePerDay <= 0) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
                     message: "Equipment does not have a valid daily rental price"
@@ -328,14 +328,14 @@ export const createBooking = async (req, res) => {
                     forUpdate: true
                 });
                 if (!driverCheck.provided) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     return res.status(400).json({
                         success: false,
                         message: "Driver service is not provided by this Owner."
                     });
                 }
                 if (!driverCheck.available) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     return res.status(409).json({
                         success: false,
                         message: driverCheck.message || "No driver available for these dates."
@@ -366,7 +366,7 @@ export const createBooking = async (req, res) => {
             const rawNotes = assistance_notes !== undefined ? assistance_notes : notes;
             const normalizedNotes = rawNotes ? String(rawNotes).trim().slice(0, 1000) : null;
 
-            const [result] = await connection.query(
+            const result = await connection.query(
                 `INSERT INTO bookings (
                     equipment_id,
                     farmer_id,
@@ -386,7 +386,8 @@ export const createBooking = async (req, res) => {
                     advance_amount,
                     status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, 'PENDING')
+                RETURNING id`,
                 [
                     equipment_id,
                     effectiveFarmerId,
@@ -406,26 +407,27 @@ export const createBooking = async (req, res) => {
                     advanceAmount
                 ]
             );
+            const newBookingId = result.rows[0].id;
 
             if (includeDriver) {
                 await connection.query(
                     `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-                     VALUES (?, 'DRIVER_REQUESTED', ?, ?)`,
+                     VALUES ($1, 'DRIVER_REQUESTED', $2, $3)`,
                     [
-                        result.insertId,
+                        newBookingId,
                         req.user.id,
                         `Driver service requested (${pricing.driverChargeType}, ₹${driverChargeAmount})`
                     ]
                 );
             }
 
-            await connection.commit();
+            await connection.query("COMMIT");
 
             sendBookingRequestEmail({
                 ownerEmail: selectedEquipment.owner_email,
                 ownerName: selectedEquipment.owner_name,
                 equipmentName: selectedEquipment.name,
-                bookingId: result.insertId,
+                bookingId: newBookingId,
                 totalAmount,
                 advanceAmount
             }).catch(err => console.error("Booking request email error:", err));
@@ -437,11 +439,11 @@ export const createBooking = async (req, res) => {
                 notifTasks.push(createNotification({
                     userId: effectiveFarmerUserId,
                     title: isAssisted
-                        ? `Your Booking Request Has Been Submitted (#${result.insertId})`
-                        : `Booking Request Sent (#${result.insertId})`,
+                        ? `Your Booking Request Has Been Submitted (#${newBookingId})`
+                        : `Booking Request Sent (#${newBookingId})`,
                     titleTe: isAssisted
-                        ? `మీ సహాయ బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`
-                        : `బుకింగ్ అభ్యర్థన పంపబడింది (#${result.insertId})`,
+                        ? `మీ సహాయ బుకింగ్ అభ్యర్థన పంపబడింది (#${newBookingId})`
+                        : `బుకింగ్ అభ్యర్థన పంపబడింది (#${newBookingId})`,
                     message: isAssisted
                         ? `Area Admin ${req.user.full_name} submitted a booking request on your behalf for ${selectedEquipment.name} (${start_date} to ${end_date}).`
                         : `Your request for ${selectedEquipment.name} (${start_date} to ${end_date}) has been sent to the owner.`,
@@ -452,9 +454,9 @@ export const createBooking = async (req, res) => {
                     category: "BOOKING",
                     priority: isAssisted ? "ACTION" : "INFO",
                     relatedEntityType: "BOOKING",
-                    relatedEntityId: result.insertId,
+                    relatedEntityId: newBookingId,
                     actionUrl: "/farmer/bookings",
-                    dedupKey: `bk-sub-frm-${result.insertId}`
+                    dedupKey: `bk-sub-frm-${newBookingId}`
                 }));
             }
 
@@ -463,11 +465,11 @@ export const createBooking = async (req, res) => {
                 notifTasks.push(createNotification({
                     userId: selectedEquipment.owner_user_id,
                     title: includeDriver
-                        ? `New Driver + Equipment Request (#${result.insertId})`
+                        ? `New Driver + Equipment Request (#${newBookingId})`
                         : isAssisted
-                            ? `New Assisted Booking Request (#${result.insertId})`
-                            : `New Booking Request (#${result.insertId})`,
-                    titleTe: `కొత్త బుకింగ్ అభ్యర్థన (#${result.insertId})`,
+                            ? `New Assisted Booking Request (#${newBookingId})`
+                            : `New Booking Request (#${newBookingId})`,
+                    titleTe: `కొత్త బుకింగ్ అభ్యర్థన (#${newBookingId})`,
                     message: isAssisted
                         ? `Booking created with Area Admin assistance for ${selectedEquipment.name}${driverReqText} (${start_date} to ${end_date}). Please accept or reject.`
                         : `A farmer requested ${selectedEquipment.name}${driverReqText} (${start_date} to ${end_date}). Please accept or reject.`,
@@ -478,25 +480,25 @@ export const createBooking = async (req, res) => {
                     category: "BOOKING",
                     priority: "ACTION",
                     relatedEntityType: "BOOKING",
-                    relatedEntityId: result.insertId,
+                    relatedEntityId: newBookingId,
                     actionUrl: "/owner/bookings?tab=requests",
-                    dedupKey: `bk-sub-own-${result.insertId}`
+                    dedupKey: `bk-sub-own-${newBookingId}`
                 }));
             }
 
             if (assistedByUserId && selectedEquipment.location_id) {
                 notifTasks.push(notifyLocationAreaAdmins(selectedEquipment.location_id, {
-                    title: `Assisted Booking Created (#${result.insertId})`,
-                    titleTe: `సహాయ బుకింగ్ నమోదు చేయబడింది (#${result.insertId})`,
+                    title: `Assisted Booking Created (#${newBookingId})`,
+                    titleTe: `సహాయ బుకింగ్ నమోదు చేయబడింది (#${newBookingId})`,
                     message: `Assisted booking for ${selectedEquipment.name} was submitted and is awaiting owner reply.`,
                     messageTe: `${selectedEquipment.name} కోసం సహాయ బుకింగ్ పంపబడింది. యజమాని సమాధానం కోసం వేచి ఉంది.`,
                     notificationType: "ASSISTED_BOOKING_CREATED",
                     category: "BOOKING",
                     priority: "INFO",
                     relatedEntityType: "BOOKING",
-                    relatedEntityId: result.insertId,
+                    relatedEntityId: newBookingId,
                     actionUrl: "/area-admin/bookings",
-                    dedupKey: `bk-sub-aa-${result.insertId}`
+                    dedupKey: `bk-sub-aa-${newBookingId}`
                 }));
             }
             if (notifTasks.length > 0) await Promise.allSettled(notifTasks);
@@ -505,7 +507,7 @@ export const createBooking = async (req, res) => {
                 farmerId: effectiveFarmerId,
                 farmerUserId: effectiveFarmerUserId,
                 equipmentId: equipment_id,
-                bookingId: result.insertId,
+                bookingId: newBookingId,
                 ipAddress: extractClientIp(req)
             });
 
@@ -513,7 +515,7 @@ export const createBooking = async (req, res) => {
                 success: true,
                 message: "Booking request created successfully",
                 data: {
-                    bookingId: result.insertId,
+                    bookingId: newBookingId,
                     equipmentId: Number(equipment_id),
                     farmerId: Number(effectiveFarmerId),
                     assistedByUserId: assistedByUserId ? Number(assistedByUserId) : null,
@@ -536,7 +538,11 @@ export const createBooking = async (req, res) => {
             });
 
         } catch (trxErr) {
-            await connection.rollback();
+            try {
+                await connection.query("ROLLBACK");
+            } catch {
+                // ignore
+            }
             throw trxErr;
         } finally {
             connection.release();
@@ -556,22 +562,22 @@ export const createBooking = async (req, res) => {
 };
 
 export const acceptBooking = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         const { bookingId } = req.params;
 
         // Retrieve authenticated owner profile
-        const [ownerRows] = await connection.query(
+        const { rows: ownerRows } = await connection.query(
             `SELECT id
              FROM owners
-             WHERE user_id = ?`,
+             WHERE user_id = $1`,
             [req.user.id]
         );
 
         if (ownerRows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "Owner profile not found"
@@ -580,7 +586,7 @@ export const acceptBooking = async (req, res) => {
 
         const authenticatedOwnerId = ownerRows[0].id;
 
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT
                 b.id,
                 b.equipment_id,
@@ -591,7 +597,7 @@ export const acceptBooking = async (req, res) => {
                 b.driver_charge_amount,
                 b.advance_amount,
                 b.created_at,
-                (b.created_at <= DATE_SUB(NOW(), INTERVAL 4 HOUR)) AS is_expired,
+                (b.created_at <= NOW() - INTERVAL '4 hours') AS is_expired,
                 e.status AS equipment_status,
                 e.name AS equipment_name,
                 e.owner_id,
@@ -622,13 +628,13 @@ export const acceptBooking = async (req, res) => {
              LEFT JOIN locations l ON e.location_id = l.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Booking not found"
@@ -639,7 +645,7 @@ export const acceptBooking = async (req, res) => {
 
         // Equipment ownership validation: Owner can only accept bookings for their own equipment
         if (booking.owner_id !== authenticatedOwnerId) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to accept bookings for equipment you do not own"
@@ -647,7 +653,7 @@ export const acceptBooking = async (req, res) => {
         }
 
         if (booking.status !== "PENDING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Only pending bookings can be accepted"
@@ -660,10 +666,10 @@ export const acceptBooking = async (req, res) => {
                  SET status = 'CANCELLED',
                      cancellation_reason = 'Owner did not respond within the 4-hour deadline',
                      cancelled_at = NOW()
-                 WHERE id = ? AND status = 'PENDING'`,
+                 WHERE id = $1 AND status = 'PENDING'`,
                 [bookingId]
             );
-            await connection.commit();
+            await connection.query("COMMIT");
 
             return res.status(400).json({
                 success: false,
@@ -672,16 +678,12 @@ export const acceptBooking = async (req, res) => {
         }
 
         if (booking.equipment_status !== "AVAILABLE") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Equipment is no longer available"
             });
         }
-
-        const paymentDeadline = new Date(
-            Date.now() + 6 * 60 * 60 * 1000
-        );
 
         const snapVillage = booking.pickup_village || booking.loc_village || null;
         const snapMandal = booking.pickup_mandal || booking.loc_mandal || null;
@@ -713,7 +715,7 @@ export const acceptBooking = async (req, res) => {
                 forUpdate: true
             });
             if (!driverCheck.available) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(409).json({
                     success: false,
                     message: "Cannot accept driver booking: No driver available for these dates."
@@ -724,12 +726,13 @@ export const acceptBooking = async (req, res) => {
                 assignedDriverId = driverCheck.candidateDriver.id;
                 assignedDriverLabel = driverCheck.candidateDriver.driver_label;
             } else {
-                const [insVirtual] = await connection.query(
+                const insVirtual = await connection.query(
                     `INSERT INTO owner_drivers (owner_id, driver_label, experience_summary, is_active)
-                     VALUES (?, 'Assigned Operator #1', 'Owner-provided equipment operator', 1)`,
+                     VALUES ($1, 'Assigned Operator #1', 'Owner-provided equipment operator', TRUE)
+                     RETURNING id`,
                     [booking.owner_id]
                 );
-                assignedDriverId = insVirtual.insertId;
+                assignedDriverId = insVirtual.rows[0].id;
                 assignedDriverLabel = "Assigned Operator #1";
             }
             nextDriverStatus = "ASSIGNED";
@@ -738,22 +741,21 @@ export const acceptBooking = async (req, res) => {
         await connection.query(
             `UPDATE bookings
             SET status = 'ACCEPTED',
-                payment_deadline = ?,
-                pickup_address = ?,
-                pickup_village = ?,
-                pickup_mandal = ?,
-                pickup_district = ?,
-                pickup_pin_code = ?,
-                pickup_latitude = ?,
-                pickup_longitude = ?,
-                pickup_change_pending = 0,
-                assigned_driver_id = ?,
-                driver_assigned_label = ?,
-                driver_assignment_status = ?,
+                payment_deadline = NOW() + INTERVAL '6 hours',
+                pickup_address = $1,
+                pickup_village = $2,
+                pickup_mandal = $3,
+                pickup_district = $4,
+                pickup_pin_code = $5,
+                pickup_latitude = $6,
+                pickup_longitude = $7,
+                pickup_change_pending = FALSE,
+                assigned_driver_id = $8,
+                driver_assigned_label = $9,
+                driver_assignment_status = $10,
                 driver_updated_at = NOW()
-            WHERE id = ?`,
+            WHERE id = $11`,
             [
-                paymentDeadline,
                 snapAddress,
                 snapVillage,
                 snapMandal,
@@ -771,12 +773,12 @@ export const acceptBooking = async (req, res) => {
         if (nextDriverStatus === "ASSIGNED") {
             await connection.query(
                 `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-                 VALUES (?, 'DRIVER_ASSIGNED', ?, ?)`,
+                 VALUES ($1, 'DRIVER_ASSIGNED', $2, $3)`,
                 [bookingId, req.user.id, `Driver "${assignedDriverLabel}" assigned on booking acceptance`]
             );
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         sendBookingAcceptedEmail({
             farmerEmail: booking.farmer_email,
@@ -821,7 +823,11 @@ export const acceptBooking = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error(
             "Accept booking error:",
             error.message || error
@@ -837,7 +843,7 @@ export const acceptBooking = async (req, res) => {
 };
 
 export const rejectBooking = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const { reason } = req.body;
@@ -849,18 +855,18 @@ export const rejectBooking = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // Retrieve authenticated owner profile
-        const [ownerRows] = await connection.query(
+        const { rows: ownerRows } = await connection.query(
             `SELECT id
              FROM owners
-             WHERE user_id = ?`,
+             WHERE user_id = $1`,
             [req.user.id]
         );
 
         if (ownerRows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "Owner profile not found"
@@ -869,11 +875,11 @@ export const rejectBooking = async (req, res) => {
 
         const authenticatedOwnerId = ownerRows[0].id;
 
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT
                 b.id,
                 b.status,
-                (b.created_at <= DATE_SUB(NOW(), INTERVAL 4 HOUR)) AS is_expired,
+                (b.created_at <= NOW() - INTERVAL '4 hours') AS is_expired,
                 e.owner_id,
                 e.name AS equipment_name,
                 f.user_id AS farmer_user_id,
@@ -884,13 +890,13 @@ export const rejectBooking = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Booking not found"
@@ -901,7 +907,7 @@ export const rejectBooking = async (req, res) => {
 
         // Equipment ownership validation: Owner can only reject bookings for their own equipment
         if (booking.owner_id !== authenticatedOwnerId) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to reject bookings for equipment you do not own"
@@ -909,7 +915,7 @@ export const rejectBooking = async (req, res) => {
         }
 
         if (booking.status !== "PENDING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Only pending bookings can be rejected"
@@ -922,10 +928,10 @@ export const rejectBooking = async (req, res) => {
                  SET status = 'CANCELLED',
                      cancellation_reason = 'Owner did not respond within the 4-hour deadline',
                      cancelled_at = NOW()
-                 WHERE id = ? AND status = 'PENDING'`,
+                 WHERE id = $1 AND status = 'PENDING'`,
                 [bookingId]
             );
-            await connection.commit();
+            await connection.query("COMMIT");
 
             return res.status(400).json({
                 success: false,
@@ -936,12 +942,12 @@ export const rejectBooking = async (req, res) => {
         await connection.query(
             `UPDATE bookings
              SET status = 'REJECTED',
-                 cancellation_reason = ?
-             WHERE id = ?`,
+                 cancellation_reason = $1
+             WHERE id = $2`,
             [reason.trim(), bookingId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         sendBookingRejectedEmail({
             farmerEmail: booking.farmer_email,
@@ -990,7 +996,11 @@ export const rejectBooking = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error(
             "Reject booking error:",
             error.message || error
@@ -1010,14 +1020,14 @@ export const rejectBooking = async (req, res) => {
  * Allowed when status is PENDING or ACCEPTED.
  */
 export const cancelBooking = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const { reason } = req.body || {};
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT
                 b.id,
                 b.status,
@@ -1042,13 +1052,13 @@ export const cancelBooking = async (req, res) => {
              JOIN users ou ON o.user_id = ou.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
@@ -1066,7 +1076,7 @@ export const cancelBooking = async (req, res) => {
         const isSuperAdmin = req.user.role === "SUPER_ADMIN";
 
         if (!isBookingFarmer && !isAreaAdmin && !isSuperAdmin) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to cancel this booking"
@@ -1075,7 +1085,7 @@ export const cancelBooking = async (req, res) => {
 
         // Validate status: Only PENDING or ACCEPTED bookings can be cancelled
         if (booking.status === "CANCELLED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "This booking is already cancelled"
@@ -1083,7 +1093,7 @@ export const cancelBooking = async (req, res) => {
         }
 
         if (booking.status !== "PENDING" && booking.status !== "ACCEPTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: `Cannot cancel a booking in '${booking.status}' status`
@@ -1095,9 +1105,9 @@ export const cancelBooking = async (req, res) => {
         await connection.query(
             `UPDATE bookings
              SET status = 'CANCELLED',
-                 cancellation_reason = ?,
+                 cancellation_reason = $1,
                  cancelled_at = CURRENT_TIMESTAMP
-             WHERE id = ?`,
+             WHERE id = $2`,
             [cancellationReason, bookingId]
         );
 
@@ -1107,12 +1117,12 @@ export const cancelBooking = async (req, res) => {
              SET status = 'PAYMENT_REJECTED',
                  refund_status = 'REFUND_REQUIRED',
                  refund_required_at = CURRENT_TIMESTAMP,
-                 refund_deadline = DATE_ADD(CURRENT_TIMESTAMP, INTERVAL 24 HOUR)
-             WHERE booking_id = ? AND status = 'PAYMENT_PENDING'`,
+                 refund_deadline = CURRENT_TIMESTAMP + INTERVAL '24 hours'
+             WHERE booking_id = $1 AND status = 'PAYMENT_PENDING'`,
             [bookingId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Dispatch notifications to owner and farmer (non-blocking)
         if (booking.farmer_email) {
@@ -1181,7 +1191,11 @@ export const cancelBooking = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Cancel booking error:", error);
         return res.status(500).json({
             success: false,
@@ -1196,7 +1210,7 @@ export const getBookingById = async (req, res) => {
     try {
         const { bookingId } = req.params;
 
-        const [bookings] = await pool.query(
+        const { rows: bookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.start_date,
@@ -1290,7 +1304,7 @@ export const getBookingById = async (req, res) => {
              LEFT JOIN area_admins aa_assist
                 ON aa_assist.user_id = au.id
 
-             WHERE b.id = ?`,
+             WHERE b.id = $1`,
             [bookingId]
         );
 
@@ -1352,10 +1366,10 @@ export const getBookingById = async (req, res) => {
             ...bookingData
         } = booking;
 
-        const [driverHistory] = await pool.query(
+        const { rows: driverHistory } = await pool.query(
             `SELECT id, action_type, actor_user_id, details, created_at
              FROM booking_driver_history
-             WHERE booking_id = ?
+             WHERE booking_id = $1
              ORDER BY created_at DESC, id DESC`,
             [bookingId]
         );
@@ -1386,10 +1400,10 @@ export const getFarmerBookings = async (req, res) => {
     try {
         const { farmerId } = req.params;
 
-        const [farmerRows] = await pool.query(
+        const { rows: farmerRows } = await pool.query(
             `SELECT id, user_id, location_id
              FROM farmers
-             WHERE id = ?`,
+             WHERE id = $1`,
             [farmerId]
         );
 
@@ -1425,7 +1439,7 @@ export const getFarmerBookings = async (req, res) => {
             });
         }
 
-        const [bookings] = await pool.query(
+        const { rows: bookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.start_date,
@@ -1512,7 +1526,7 @@ export const getFarmerBookings = async (req, res) => {
              LEFT JOIN area_admins aa_assist
                 ON aa_assist.user_id = au.id
 
-             WHERE b.farmer_id = ?
+             WHERE b.farmer_id = $1
 
              ORDER BY b.created_at DESC`,
             [farmerId]
@@ -1543,10 +1557,10 @@ export const getOwnerBookings = async (req, res) => {
     try {
         const { ownerId } = req.params;
 
-        const [ownerRows] = await pool.query(
+        const { rows: ownerRows } = await pool.query(
             `SELECT id, user_id, location_id
              FROM owners
-             WHERE id = ?`,
+             WHERE id = $1`,
             [ownerId]
         );
 
@@ -1582,7 +1596,7 @@ export const getOwnerBookings = async (req, res) => {
             });
         }
 
-        const [bookings] = await pool.query(
+        const { rows: bookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.start_date,
@@ -1655,7 +1669,7 @@ export const getOwnerBookings = async (req, res) => {
              LEFT JOIN area_admins aa_assist
                 ON aa_assist.user_id = au.id
 
-             WHERE e.owner_id = ?
+             WHERE e.owner_id = $1
 
              ORDER BY b.created_at DESC`,
             [ownerId]
@@ -1713,45 +1727,45 @@ export const getAllBookings = async (req, res) => {
         // Scoping for AREA_ADMIN:
         if (role === "AREA_ADMIN") {
             if (adminLocationId) {
-                conditions.push("(e.location_id = ? OR f.location_id = ? OR o.location_id = ? OR b.assisted_by_user_id = ?)");
                 params.push(adminLocationId, adminLocationId, adminLocationId, userId);
+                conditions.push(`(e.location_id = $${params.length - 3} OR f.location_id = $${params.length - 2} OR o.location_id = $${params.length - 1} OR b.assisted_by_user_id = $${params.length})`);
             } else {
-                conditions.push("b.assisted_by_user_id = ?");
                 params.push(userId);
+                conditions.push(`b.assisted_by_user_id = $${params.length}`);
             }
         }
 
         // Query Filters
         if (status) {
-            conditions.push("b.status = ?");
             params.push(status);
+            conditions.push(`b.status = $${params.length}`);
         }
         if (farmer_id) {
-            conditions.push("b.farmer_id = ?");
             params.push(farmer_id);
+            conditions.push(`b.farmer_id = $${params.length}`);
         }
         if (owner_id) {
-            conditions.push("e.owner_id = ?");
             params.push(owner_id);
+            conditions.push(`e.owner_id = $${params.length}`);
         }
         if (equipment_id) {
-            conditions.push("b.equipment_id = ?");
             params.push(equipment_id);
+            conditions.push(`b.equipment_id = $${params.length}`);
         }
         if (start_date) {
-            conditions.push("b.start_date >= ?");
             params.push(start_date);
+            conditions.push(`b.start_date >= $${params.length}`);
         }
         if (end_date) {
-            conditions.push("b.end_date <= ?");
             params.push(end_date);
+            conditions.push(`b.end_date <= $${params.length}`);
         }
 
         const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
 
         // Count query
-        const [countResult] = await pool.query(
-            `SELECT COUNT(b.id) AS total
+        const { rows: countResult } = await pool.query(
+            `SELECT COUNT(b.id)::int AS total
              FROM bookings b
              JOIN equipment e ON b.equipment_id = e.id
              JOIN farmers f ON b.farmer_id = f.id
@@ -1762,7 +1776,7 @@ export const getAllBookings = async (req, res) => {
         const total = countResult[0].total;
 
         // Data query
-        const [bookings] = await pool.query(
+        const { rows: bookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.start_date,
@@ -1836,7 +1850,7 @@ export const getAllBookings = async (req, res) => {
              LEFT JOIN area_admins aa_assist ON aa_assist.user_id = au.id
              ${whereClause}
              ORDER BY b.created_at DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
             [...params, limitNum, offset]
         );
 
@@ -1865,12 +1879,12 @@ export const getAllBookings = async (req, res) => {
  * PATCH /api/bookings/:bookingId/confirm-pickup-location
  */
 export const confirmBookingPickupLocation = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT b.id, b.status, b.pickup_change_pending,
                     b.pending_pickup_address, b.pending_pickup_village, b.pending_pickup_mandal,
                     b.pending_pickup_district, b.pending_pickup_pin_code,
@@ -1882,19 +1896,19 @@ export const confirmBookingPickupLocation = async (req, res) => {
              JOIN farmers f ON b.farmer_id = f.id
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (rows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
         const booking = rows[0];
         if (booking.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to confirm pickup location for this booking"
@@ -1902,7 +1916,7 @@ export const confirmBookingPickupLocation = async (req, res) => {
         }
 
         if (!["ACCEPTED", "CONFIRMED"].includes(booking.status)) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Pickup location confirmation is only available for accepted or confirmed bookings"
@@ -1910,7 +1924,7 @@ export const confirmBookingPickupLocation = async (req, res) => {
         }
 
         if (!booking.pickup_change_pending) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "There is no pending pickup location change to confirm"
@@ -1926,7 +1940,7 @@ export const confirmBookingPickupLocation = async (req, res) => {
                  pickup_pin_code = pending_pickup_pin_code,
                  pickup_latitude = pending_pickup_latitude,
                  pickup_longitude = pending_pickup_longitude,
-                 pickup_change_pending = 0,
+                 pickup_change_pending = FALSE,
                  pending_pickup_address = NULL,
                  pending_pickup_village = NULL,
                  pending_pickup_mandal = NULL,
@@ -1935,11 +1949,11 @@ export const confirmBookingPickupLocation = async (req, res) => {
                  pending_pickup_latitude = NULL,
                  pending_pickup_longitude = NULL,
                  pickup_confirmed_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $1`,
             [bookingId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (booking.owner_user_id) {
             await createNotification({
@@ -1985,7 +1999,11 @@ export const confirmBookingPickupLocation = async (req, res) => {
             }
         });
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Confirm pickup location error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -2001,33 +2019,30 @@ export const confirmBookingPickupLocation = async (req, res) => {
  * PATCH /api/bookings/:bookingId/dates
  */
 export const updateBookingDates = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const { start_date, end_date, booking_type } = req.body || {};
 
         if (!start_date || !end_date) {
-            connection.release();
             return res.status(400).json({ success: false, message: "start_date and end_date are required" });
         }
 
         const startDate = new Date(start_date);
         const endDate = new Date(end_date);
         if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
-            connection.release();
             return res.status(400).json({ success: false, message: "End date must be after start date" });
         }
 
         const today = new Date();
         today.setHours(0, 0, 0, 0);
         if (startDate < today) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Start date cannot be in the past" });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT b.*, f.user_id AS farmer_user_id,
                     e.owner_id, e.name AS equipment_name, e.price_per_day AS current_price_per_day,
                     e.driver_service_available, e.driver_charge, e.driver_charge_type,
@@ -2038,51 +2053,51 @@ export const updateBookingDates = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
         if (rows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
         const bk = rows[0];
 
         if (req.user.role === "FARMER" && bk.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Not authorized to modify this booking" });
         }
         if (!["PENDING", "ACCEPTED"].includes(bk.status)) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Booking dates can only be changed while PENDING or ACCEPTED before payment verification"
             });
         }
 
-        const [verifiedPay] = await connection.query(
-            `SELECT id FROM booking_payments WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
+        const { rows: verifiedPay } = await connection.query(
+            `SELECT id FROM booking_payments WHERE booking_id = $1 AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
             [bookingId]
         );
         if (verifiedPay.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Cannot change booking dates after payment has been submitted"
             });
         }
 
-        const [eqOverlap] = await connection.query(
+        const { rows: eqOverlap } = await connection.query(
             `SELECT id FROM bookings
-             WHERE equipment_id = ?
-               AND id != ?
+             WHERE equipment_id = $1
+               AND id != $2
                AND status IN ('PENDING', 'ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
-               AND start_date < ? AND end_date > ?
+               AND start_date < $3 AND end_date > $4
              FOR UPDATE`,
             [bk.equipment_id, bookingId, end_date, start_date]
         );
         if (eqOverlap.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(409).json({
                 success: false,
                 message: "Equipment is already booked for those updated dates"
@@ -2091,7 +2106,7 @@ export const updateBookingDates = async (req, res) => {
 
         const requestedType = booking_type ? String(booking_type).trim().toUpperCase() : bk.booking_type;
         if (!["EQUIPMENT_ONLY", "EQUIPMENT_WITH_DRIVER"].includes(requestedType)) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({ success: false, message: "Invalid booking_type" });
         }
         const includeDriver = requestedType === "EQUIPMENT_WITH_DRIVER";
@@ -2110,11 +2125,11 @@ export const updateBookingDates = async (req, res) => {
                 forUpdate: true
             });
             if (!driverCheck.provided) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({ success: false, message: "Driver service is not provided by this Owner." });
             }
             if (!driverCheck.available) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(409).json({ success: false, message: "No driver available for these dates." });
             }
             if (bk.status === "ACCEPTED" && driverCheck.candidateDriver) {
@@ -2142,19 +2157,19 @@ export const updateBookingDates = async (req, res) => {
 
         await connection.query(
             `UPDATE bookings
-             SET start_date = ?,
-                 end_date = ?,
-                 booking_type = ?,
-                 equipment_rental_amount = ?,
-                 driver_charge_amount = ?,
-                 driver_charge_type = ?,
-                 total_amount = ?,
-                 advance_amount = ?,
-                 assigned_driver_id = ?,
-                 driver_assigned_label = ?,
-                 driver_assignment_status = ?,
+             SET start_date = $1,
+                 end_date = $2,
+                 booking_type = $3,
+                 equipment_rental_amount = $4,
+                 driver_charge_amount = $5,
+                 driver_charge_type = $6,
+                 total_amount = $7,
+                 advance_amount = $8,
+                 assigned_driver_id = $9,
+                 driver_assigned_label = $10,
+                 driver_assignment_status = $11,
                  driver_updated_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $12`,
             [
                 start_date,
                 end_date,
@@ -2173,11 +2188,11 @@ export const updateBookingDates = async (req, res) => {
 
         await connection.query(
             `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-             VALUES (?, 'DATES_CHANGED_RECHECKED', ?, ?)`,
+             VALUES ($1, 'DATES_CHANGED_RECHECKED', $2, $3)`,
             [bookingId, req.user.id, `Dates updated to ${start_date} -> ${end_date} (${requestedType}, Total ₹${pricing.totalAmount})`]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (bk.owner_user_id) {
             await createNotification({
@@ -2208,7 +2223,7 @@ export const updateBookingDates = async (req, res) => {
             }
         });
     } catch (error) {
-        try { await connection.rollback(); } catch { /* ignore */ }
+        try { await connection.query("ROLLBACK"); } catch { /* ignore */ }
         console.error("updateBookingDates error:", error.message || error);
         return res.status(500).json({ success: false, message: "Failed to update booking dates" });
     } finally {
@@ -2222,38 +2237,38 @@ export const updateBookingDates = async (req, res) => {
  * POST /api/bookings/:bookingId/driver-unavailable
  */
 export const reportDriverUnavailable = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const reason = String(req.body?.reason || "Assigned driver became unexpectedly unavailable").trim().slice(0, 500);
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT b.*, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id, f.user_id AS farmer_user_id
              FROM bookings b
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
         if (rows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
         const bk = rows[0];
         if (bk.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Access denied" });
         }
         if (bk.booking_type !== "EQUIPMENT_WITH_DRIVER") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({ success: false, message: "This booking does not include a driver" });
         }
         if (!["ACCEPTED", "CONFIRMED"].includes(bk.status)) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Driver unavailability can only be flagged for ACCEPTED or CONFIRMED bookings"
@@ -2263,19 +2278,19 @@ export const reportDriverUnavailable = async (req, res) => {
         await connection.query(
             `UPDATE bookings
              SET driver_assignment_status = 'UNAVAILABLE_AFTER_BOOKING',
-                 driver_status_notes = ?,
+                 driver_status_notes = $1,
                  driver_updated_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $2`,
             [reason, bookingId]
         );
 
         await connection.query(
             `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-             VALUES (?, 'DRIVER_UNAVAILABLE', ?, ?)`,
+             VALUES ($1, 'DRIVER_UNAVAILABLE', $2, $3)`,
             [bookingId, req.user.id, reason]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (bk.farmer_user_id) {
             await createNotification({
@@ -2304,7 +2319,7 @@ export const reportDriverUnavailable = async (req, res) => {
             }
         });
     } catch (error) {
-        try { await connection.rollback(); } catch { /* ignore */ }
+        try { await connection.query("ROLLBACK"); } catch { /* ignore */ }
         console.error("reportDriverUnavailable error:", error.message || error);
         return res.status(500).json({ success: false, message: "Failed to record driver unavailability" });
     } finally {
@@ -2317,41 +2332,40 @@ export const reportDriverUnavailable = async (req, res) => {
  * POST /api/bookings/:bookingId/driver-resolution
  */
 export const resolveDriverUnavailability = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const action = String(req.body?.action || "").trim().toUpperCase();
         if (!["ACCEPT_EQUIPMENT_ONLY", "CANCEL_BOOKING"].includes(action)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "action must be ACCEPT_EQUIPMENT_ONLY or CANCEL_BOOKING"
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT b.*, f.user_id AS farmer_user_id, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id
              FROM bookings b
              JOIN farmers f ON b.farmer_id = f.id
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
         if (rows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
         const bk = rows[0];
         if (bk.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Access denied" });
         }
         if (bk.driver_assignment_status !== "UNAVAILABLE_AFTER_BOOKING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "No pending driver unavailability resolution on this booking"
@@ -2367,21 +2381,21 @@ export const resolveDriverUnavailability = async (req, res) => {
                  SET booking_type = 'EQUIPMENT_ONLY',
                      driver_charge_amount = 0.00,
                      driver_charge_type = NULL,
-                     total_amount = ?,
-                     advance_amount = ?,
+                     total_amount = $1,
+                     advance_amount = $2,
                      assigned_driver_id = NULL,
                      driver_assigned_label = NULL,
                      driver_assignment_status = 'CANCELLED',
                      driver_updated_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $3`,
                 [eqRental, newAdvance, bookingId]
             );
             await connection.query(
                 `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-                 VALUES (?, 'FARMER_ACCEPTED_EQUIPMENT_ONLY', ?, ?)`,
+                 VALUES ($1, 'FARMER_ACCEPTED_EQUIPMENT_ONLY', $2, $3)`,
                 [bookingId, req.user.id, `Farmer agreed to Equipment Only (New total ₹${eqRental})`]
             );
-            await connection.commit();
+            await connection.query("COMMIT");
 
             if (bk.owner_user_id) {
                 await createNotification({
@@ -2419,27 +2433,27 @@ export const resolveDriverUnavailability = async (req, res) => {
                  cancellation_reason = 'Cancelled by farmer after driver became unavailable',
                  cancelled_at = NOW(),
                  driver_updated_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $1`,
             [bookingId]
         );
         await connection.query(
             `UPDATE booking_payments
              SET refund_status = 'REFUND_REQUIRED',
                  refund_required_at = NOW(),
-                 refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR)
-             WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
+                 refund_deadline = NOW() + INTERVAL '24 hours'
+             WHERE booking_id = $1 AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
             [bookingId]
         );
         await connection.query(
-            `UPDATE equipment SET status = 'AVAILABLE' WHERE id = ? AND status = 'BOOKED'`,
+            `UPDATE equipment SET status = 'AVAILABLE' WHERE id = $1 AND status = 'BOOKED'`,
             [bk.equipment_id]
         );
         await connection.query(
             `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-             VALUES (?, 'FARMER_CANCELLED_NO_DRIVER', ?, 'Farmer cancelled booking because driver became unavailable')`,
+             VALUES ($1, 'FARMER_CANCELLED_NO_DRIVER', $2, 'Farmer cancelled booking because driver became unavailable')`,
             [bookingId, req.user.id]
         );
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (bk.owner_user_id) {
             await createNotification({
@@ -2462,7 +2476,7 @@ export const resolveDriverUnavailability = async (req, res) => {
             data: { bookingId: Number(bookingId), action, status: "CANCELLED" }
         });
     } catch (error) {
-        try { await connection.rollback(); } catch { /* ignore */ }
+        try { await connection.query("ROLLBACK"); } catch { /* ignore */ }
         console.error("resolveDriverUnavailability error:", error.message || error);
         return res.status(500).json({ success: false, message: "Failed to process driver resolution" });
     } finally {
@@ -2475,60 +2489,59 @@ export const resolveDriverUnavailability = async (req, res) => {
  * PATCH /api/bookings/:bookingId/assign-driver
  */
 export const assignBookingDriver = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const { driver_id } = req.body || {};
         if (!driver_id) {
-            connection.release();
             return res.status(400).json({ success: false, message: "driver_id is required" });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [bkRows] = await connection.query(
+        const { rows: bkRows } = await connection.query(
             `SELECT b.*, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id, f.user_id AS farmer_user_id
              FROM bookings b
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
-             WHERE b.id = ? FOR UPDATE`,
+             WHERE b.id = $1 FOR UPDATE OF b`,
             [bookingId]
         );
         if (bkRows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
         const bk = bkRows[0];
         if (bk.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Access denied" });
         }
         if (bk.booking_type !== "EQUIPMENT_WITH_DRIVER") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({ success: false, message: "Driver assignment applies only to driver bookings" });
         }
 
-        const [drvRows] = await connection.query(
-            `SELECT * FROM owner_drivers WHERE id = ? AND owner_id = ? AND is_active = 1 FOR UPDATE`,
+        const { rows: drvRows } = await connection.query(
+            `SELECT * FROM owner_drivers WHERE id = $1 AND owner_id = $2 AND is_active = TRUE FOR UPDATE`,
             [driver_id, bk.owner_id]
         );
         if (drvRows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Active driver not found in your pool" });
         }
         const drv = drvRows[0];
 
-        const [drvOverlap] = await connection.query(
+        const { rows: drvOverlap } = await connection.query(
             `SELECT id FROM bookings
-             WHERE assigned_driver_id = ? AND id != ?
+             WHERE assigned_driver_id = $1 AND id != $2
                AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
-               AND start_date < ? AND end_date > ?
+               AND start_date < $3 AND end_date > $4
              FOR UPDATE`,
             [drv.id, bookingId, bk.end_date, bk.start_date]
         );
         if (drvOverlap.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(409).json({
                 success: false,
                 message: `Driver "${drv.driver_label}" is already assigned to an overlapping booking`
@@ -2537,20 +2550,20 @@ export const assignBookingDriver = async (req, res) => {
 
         await connection.query(
             `UPDATE bookings
-             SET assigned_driver_id = ?,
-                 driver_assigned_label = ?,
+             SET assigned_driver_id = $1,
+                 driver_assigned_label = $2,
                  driver_assignment_status = 'ASSIGNED',
                  driver_status_notes = NULL,
                  driver_updated_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $3`,
             [drv.id, drv.driver_label, bookingId]
         );
         await connection.query(
             `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
-             VALUES (?, 'DRIVER_ASSIGNED', ?, ?)`,
+             VALUES ($1, 'DRIVER_ASSIGNED', $2, $3)`,
             [bookingId, req.user.id, `Driver updated to "${drv.driver_label}"`]
         );
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (bk.farmer_user_id) {
             await createNotification({
@@ -2573,7 +2586,7 @@ export const assignBookingDriver = async (req, res) => {
             data: { bookingId: Number(bookingId), assignedDriverId: drv.id, driverAssignedLabel: drv.driver_label }
         });
     } catch (error) {
-        try { await connection.rollback(); } catch { /* ignore */ }
+        try { await connection.query("ROLLBACK"); } catch { /* ignore */ }
         console.error("assignBookingDriver error:", error.message || error);
         return res.status(500).json({ success: false, message: "Failed to assign driver" });
     } finally {

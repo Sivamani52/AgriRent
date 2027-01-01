@@ -57,12 +57,12 @@ export const authenticateUser = async (req, res, next) => {
                 message: "Access restricted: Your Area Admin application requires Super Admin approval before dashboard or platform access."
             });
         }
-        const [users] = await pool.query(
+        const { rows: users } = await pool.query(
             `SELECT id, full_name, phone, email, role, status, profile_image_url, suspended_until, suspension_reason,
                     password_changed_at, token_invalidated_before,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                     geo_latitude, geo_longitude, geo_location_source
-             FROM users WHERE id = ?`,
+             FROM users WHERE id = $1`,
             [userId]
         );
 
@@ -112,7 +112,7 @@ export const authenticateUser = async (req, res, next) => {
             if (user.suspended_until && new Date() > new Date(user.suspended_until)) {
                 // Auto-reactivate expired suspension
                 await pool.query(
-                    "UPDATE users SET status = 'ACTIVE', suspended_until = NULL, suspension_reason = NULL WHERE id = ?",
+                    "UPDATE users SET status = 'ACTIVE', suspended_until = NULL, suspension_reason = NULL WHERE id = $1",
                     [user.id]
                 );
                 user.status = "ACTIVE";
@@ -155,22 +155,22 @@ export const authenticateUser = async (req, res, next) => {
 
         // Attach role-specific profile details (id and location_id)
         if (user.role === "AREA_ADMIN") {
-            const [adminProfiles] = await pool.query(
-                "SELECT id, location_id FROM area_admins WHERE user_id = ?",
+            const { rows: adminProfiles } = await pool.query(
+                "SELECT id, location_id FROM area_admins WHERE user_id = $1",
                 [user.id]
             );
             user.area_admin_id = adminProfiles.length > 0 ? adminProfiles[0].id : null;
             user.location_id = adminProfiles.length > 0 ? adminProfiles[0].location_id : null;
         } else if (user.role === "OWNER") {
-            const [ownerProfiles] = await pool.query(
-                "SELECT id, location_id FROM owners WHERE user_id = ?",
+            const { rows: ownerProfiles } = await pool.query(
+                "SELECT id, location_id FROM owners WHERE user_id = $1",
                 [user.id]
             );
             user.owner_id = ownerProfiles.length > 0 ? ownerProfiles[0].id : null;
             user.location_id = ownerProfiles.length > 0 ? ownerProfiles[0].location_id : null;
         } else if (user.role === "FARMER") {
-            const [farmerProfiles] = await pool.query(
-                "SELECT id, location_id FROM farmers WHERE user_id = ?",
+            const { rows: farmerProfiles } = await pool.query(
+                "SELECT id, location_id FROM farmers WHERE user_id = $1",
                 [user.id]
             );
             user.farmer_id = farmerProfiles.length > 0 ? farmerProfiles[0].id : null;
@@ -238,10 +238,10 @@ export const authenticateApplicantStatus = async (req, res, next) => {
             return res.status(401).json({ success: false, message: "User account not found" });
         }
 
-        const [users] = await pool.query(
+        const { rows: users } = await pool.query(
             `SELECT id, full_name, phone, email, role, status, profile_image_url,
                     password_changed_at, token_invalidated_before
-             FROM users WHERE id = ? LIMIT 1`,
+             FROM users WHERE id = $1 LIMIT 1`,
             [userId]
         );
         if (users.length === 0) {

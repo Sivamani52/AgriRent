@@ -155,35 +155,37 @@ export async function checkDriverAvailabilityForDates({
     const lockSuffix = forUpdate ? " FOR UPDATE" : "";
 
     // Load owner's configured drivers (ordered deterministically)
-    const [driverRows] = await db.query(
+    const driversRes = await db.query(
         `SELECT id, driver_label, experience_summary, driver_phone_masked, unavailable_dates
          FROM owner_drivers
-         WHERE owner_id = ? AND is_active = 1
+         WHERE owner_id = $1 AND is_active = TRUE
          ORDER BY id ASC${lockSuffix}`,
         [equipmentRow.owner_id]
     );
+    const driverRows = driversRes.rows;
 
     // Load overlapping active driver bookings across this owner's equipment fleet
     // ACCEPTED, CONFIRMED, IN_PROGRESS hold a driver commitment so double-booking is prevented.
     const overlapParams = [equipmentRow.owner_id, endDate, startDate];
     let excludeSql = "";
     if (excludeBookingId) {
-        excludeSql = " AND b.id != ?";
+        excludeSql = " AND b.id != $4";
         overlapParams.push(Number(excludeBookingId));
     }
 
-    const [overlappingDriverBookings] = await db.query(
+    const overlapRes = await db.query(
         `SELECT b.id, b.assigned_driver_id, b.status
          FROM bookings b
          JOIN equipment eq ON eq.id = b.equipment_id
-         WHERE eq.owner_id = ?
+         WHERE eq.owner_id = $1
            AND b.booking_type = 'EQUIPMENT_WITH_DRIVER'
            AND b.driver_assignment_status != 'UNAVAILABLE_AFTER_BOOKING'
            AND b.status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
-           AND b.start_date < ?
-           AND b.end_date > ?${excludeSql}${lockSuffix}`,
+           AND b.start_date < $2
+           AND b.end_date > $3${excludeSql}${lockSuffix}`,
         overlapParams
     );
+    const overlappingDriverBookings = overlapRes.rows;
 
     const start = new Date(startDate);
     const end = new Date(endDate);

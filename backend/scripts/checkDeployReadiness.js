@@ -27,11 +27,14 @@ async function runChecks() {
   console.log(`Mode: ${isProdMode ? 'production' : process.env.NODE_ENV || 'development'}\n`);
 
   // 1. Required environment keys (never log secret values)
+  if (!String(process.env.DATABASE_URL || '').trim()) {
+    record('FAIL', 'PostgreSQL Connection String', 'DATABASE_URL is missing in environment variables');
+  } else {
+    record('PASS', 'PostgreSQL Connection String', 'DATABASE_URL is configured (value hidden)');
+  }
+
   const requiredEnv = [
-    'DB_HOST',
-    'DB_PORT',
-    'DB_USER',
-    'DB_NAME',
+    'DATABASE_URL',
     'JWT_SECRET',
     'CLOUDINARY_CLOUD_NAME',
     'CLOUDINARY_API_KEY',
@@ -70,19 +73,23 @@ async function runChecks() {
     record('PASS', 'CORS Policy', `Allowed origins configured: ${corsOrigins.join(', ')}`);
   }
 
-  if (isProdMode && String(process.env.DB_SSL || '').toLowerCase() !== 'true') {
-    record('WARN', 'MySQL SSL', 'DB_SSL is not true; enable DB_SSL=true for managed cloud MySQL');
+  const pgSslEnabled =
+    String(process.env.DATABASE_URL || '').includes('sslmode=require') ||
+    String(process.env.PG_SSL || '').toLowerCase() === 'true' ||
+    isProdMode;
+  if (isProdMode && !pgSslEnabled) {
+    record('WARN', 'PostgreSQL SSL', 'Enable sslmode=require in DATABASE_URL or PG_SSL=true for production PostgreSQL');
   } else {
-    record('PASS', 'MySQL SSL Config', `DB_SSL=${process.env.DB_SSL || 'false'}`);
+    record('PASS', 'PostgreSQL SSL Config', `SSL=${pgSslEnabled ? 'enabled' : 'disabled'}`);
   }
 
-  // 2. MySQL connectivity & required tables
+  // 2. PostgreSQL connectivity & required tables
   try {
     await db.query('SELECT 1');
-    const [tables] = await db.query(
-      'SELECT COUNT(*) AS cnt FROM information_schema.tables WHERE table_schema = DATABASE()'
+    const tablesRes = await db.query(
+      "SELECT COUNT(*)::int AS cnt FROM information_schema.tables WHERE table_schema = 'public' AND table_type = 'BASE TABLE'"
     );
-    const tableCount = Number(tables?.[0]?.cnt || 0);
+    const tableCount = Number(tablesRes.rows?.[0]?.cnt || 0);
     const requiredTables = [
       'users',
       'user_otps',
@@ -92,20 +99,20 @@ async function runChecks() {
       'notifications',
       'area_admin_applications',
     ];
-    const [foundRows] = await db.query(
+    const foundRes = await db.query(
       `SELECT table_name FROM information_schema.tables
-       WHERE table_schema = DATABASE() AND table_name IN (${requiredTables.map(() => '?').join(',')})`,
+       WHERE table_schema = 'public' AND table_name IN (${requiredTables.map((_, i) => `$${i + 1}`).join(',')})`,
       requiredTables
     );
-    const foundSet = new Set(foundRows.map((r) => r.table_name || r.TABLE_NAME));
+    const foundSet = new Set(foundRes.rows.map((r) => r.table_name));
     const missingTables = requiredTables.filter((t) => !foundSet.has(t));
     if (missingTables.length === 0) {
-      record('PASS', 'MySQL Database', `Connected; ${tableCount} tables verified including all core auth/booking tables`);
+      record('PASS', 'PostgreSQL Database', `Connected; ${tableCount} tables verified in public schema`);
     } else {
-      record('FAIL', 'MySQL Database', `Missing tables: ${missingTables.join(', ')}`);
+      record('FAIL', 'PostgreSQL Database', `Missing tables: ${missingTables.join(', ')}`);
     }
   } catch (err) {
-    record('FAIL', 'MySQL Database', `Connection check failed: ${err.message}`);
+    record('FAIL', 'PostgreSQL Database', `Connection check failed: ${err.message}`);
   }
 
   // 3. Cloudinary connectivity

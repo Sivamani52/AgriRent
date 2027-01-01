@@ -87,22 +87,22 @@ export const getRefundDisputes = async (req, res) => {
         // Role-based access control:
         if (role === "AREA_ADMIN") {
             if (location_id) {
-                query += ` AND (e.location_id = ? OR rd.assigned_area_admin_id = ?)`;
                 queryParams.push(location_id, area_admin_id || 0);
+                query += ` AND (e.location_id = $${queryParams.length - 1} OR rd.assigned_area_admin_id = $${queryParams.length})`;
             } else if (area_admin_id) {
-                query += ` AND rd.assigned_area_admin_id = ?`;
                 queryParams.push(area_admin_id);
+                query += ` AND rd.assigned_area_admin_id = $${queryParams.length}`;
             }
         }
 
         if (status) {
-            query += ` AND rd.status = ?`;
             queryParams.push(status.toUpperCase());
+            query += ` AND rd.status = $${queryParams.length}`;
         }
 
         query += ` ORDER BY rd.created_at DESC`;
 
-        const [rows] = await pool.query(query, queryParams);
+        const { rows } = await pool.query(query, queryParams);
 
         const formattedDisputes = rows.map((row) => ({
             dispute_id: row.dispute_id,
@@ -239,13 +239,13 @@ export const getSuperAdminDisputesDashboard = async (req, res) => {
 
         const queryParams = [];
         if (status) {
-            query += ` AND rd.status = ?`;
             queryParams.push(status.toUpperCase());
+            query += ` AND rd.status = $${queryParams.length}`;
         }
 
         query += ` ORDER BY rd.created_at DESC`;
 
-        const [rows] = await pool.query(query, queryParams);
+        const { rows } = await pool.query(query, queryParams);
 
         const formatted = rows.map(r => ({
             disputeId: r.dispute_id,
@@ -334,7 +334,7 @@ export const getSuperAdminDisputeDossier = async (req, res) => {
         const { disputeId } = req.params;
 
         // 1. Fetch primary dispute record with joins
-        const [disputes] = await pool.query(
+        const { rows: disputes } = await pool.query(
             `SELECT
                 rd.*,
                 b.total_amount,
@@ -382,7 +382,7 @@ export const getSuperAdminDisputeDossier = async (req, res) => {
              INNER JOIN users ou ON o.user_id = ou.id
              LEFT JOIN area_admins aa ON rd.assigned_area_admin_id = aa.id
              LEFT JOIN users aau ON aa.user_id = aau.id
-             WHERE rd.id = ?`,
+             WHERE rd.id = $1`,
             [disputeId]
         );
 
@@ -393,30 +393,30 @@ export const getSuperAdminDisputeDossier = async (req, res) => {
         const d = disputes[0];
 
         // 2. Fetch evidence uploaded to dispute_evidence
-        const [evidenceRows] = await pool.query(
+        const { rows: evidenceRows } = await pool.query(
             `SELECT de.*, u.full_name AS uploaded_by_name, u.role AS uploaded_by_role
              FROM dispute_evidence de
              JOIN users u ON de.uploaded_by_user_id = u.id
-             WHERE de.dispute_id = ?
+             WHERE de.dispute_id = $1
              ORDER BY de.created_at ASC`,
             [disputeId]
         );
 
         // 3. Fetch inspection history & media for this booking (Initial & Final)
-        const [inspections] = await pool.query(
+        const { rows: inspections } = await pool.query(
             `SELECT ei.*, u.full_name AS inspector_name
              FROM equipment_inspections ei
              JOIN users u ON ei.inspector_user_id = u.id
-             WHERE ei.booking_id = ?
+             WHERE ei.booking_id = $1
              ORDER BY ei.inspection_stage ASC, ei.created_at ASC`,
             [d.booking_id]
         );
 
         for (const insp of inspections) {
-            const [media] = await pool.query(
+            const { rows: media } = await pool.query(
                 `SELECT id, media_type, file_url, is_deleted, created_at
                  FROM inspection_media
-                 WHERE inspection_id = ?`,
+                 WHERE inspection_id = $1`,
                 [insp.id]
             );
             insp.media = media.map(m => ({
@@ -429,11 +429,11 @@ export const getSuperAdminDisputeDossier = async (req, res) => {
         }
 
         // 4. Fetch audit trail for this dispute
-        const [auditLogs] = await pool.query(
+        const { rows: auditLogs } = await pool.query(
             `SELECT dal.*, u.full_name AS performed_by_name
              FROM dispute_audit_logs dal
              JOIN users u ON dal.performed_by_user_id = u.id
-             WHERE dal.dispute_id = ?
+             WHERE dal.dispute_id = $1
              ORDER BY dal.created_at ASC`,
             [disputeId]
         );
@@ -527,7 +527,7 @@ export const getSuperAdminDisputeDossier = async (req, res) => {
  * preserves all previous findings, and notifies Area Admin via SMS.
  */
 export const requestAdditionalEvidence = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         if (req.user.role !== "SUPER_ADMIN") {
             return res.status(403).json({
@@ -546,22 +546,22 @@ export const requestAdditionalEvidence = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // Lock dispute row
-        const [disputes] = await connection.query(
+        const { rows: disputes } = await connection.query(
             `SELECT rd.id, rd.booking_id, rd.status, rd.assigned_area_admin_id,
                     aa.id AS area_admin_id, aa.user_id AS admin_user_id, u.email AS admin_email, u.phone AS admin_phone, u.full_name AS admin_name
              FROM refund_disputes rd
              LEFT JOIN area_admins aa ON rd.assigned_area_admin_id = aa.id
              LEFT JOIN users u ON aa.user_id = u.id
-             WHERE rd.id = ?
-             FOR UPDATE`,
+             WHERE rd.id = $1
+             FOR UPDATE OF rd`,
             [disputeId]
         );
 
         if (disputes.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Dispute not found" });
         }
 
@@ -569,7 +569,7 @@ export const requestAdditionalEvidence = async (req, res) => {
 
         // Reject if dispute is already resolved or closed
         if (dispute.status === "RESOLVED" || dispute.status === "CLOSED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Cannot request evidence for an already resolved dispute"
@@ -580,21 +580,21 @@ export const requestAdditionalEvidence = async (req, res) => {
         await connection.query(
             `UPDATE refund_disputes
              SET status = 'EVIDENCE_REQUESTED',
-                 evidence_request_instructions = ?,
-                 super_admin_remarks = ?,
-                 admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' Super Admin Remand]: ', ?)
-             WHERE id = ?`,
+                 evidence_request_instructions = $1,
+                 super_admin_remarks = $2,
+                 admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' Super Admin Remand]: ', $3::text)
+             WHERE id = $4`,
             [instructions.trim(), instructions.trim(), instructions.trim(), disputeId]
         );
 
         // Record immutable audit log
         await connection.query(
             `INSERT INTO dispute_audit_logs (dispute_id, action_type, performed_by_user_id, performed_by_role, details)
-             VALUES (?, 'EVIDENCE_REQUESTED_BY_SUPER_ADMIN', ?, 'SUPER_ADMIN', ?)`,
+             VALUES ($1, 'EVIDENCE_REQUESTED_BY_SUPER_ADMIN', $2, 'SUPER_ADMIN', $3)`,
             [disputeId, req.user.id, `Instructions: ${instructions.trim()}`]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Dispatch Email to Area Admin (via Brevo Email)
         if (dispute.admin_email) {
@@ -635,7 +635,11 @@ export const requestAdditionalEvidence = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Request additional evidence error:", error);
         return res.status(500).json({
             success: false,
@@ -656,7 +660,7 @@ export const requestAdditionalEvidence = async (req, res) => {
  * - ACCOUNT_ACTION_REQUIRED: marks dispute resolved with account sanction flag.
  */
 export const submitFinalDisputeDecision = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         if (req.user.role !== "SUPER_ADMIN") {
             return res.status(403).json({
@@ -689,10 +693,10 @@ export const submitFinalDisputeDecision = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // 1. Lock dispute and related records
-        const [disputes] = await connection.query(
+        const { rows: disputes } = await connection.query(
             `SELECT
                 rd.id AS dispute_id,
                 rd.booking_id,
@@ -726,13 +730,13 @@ export const submitFinalDisputeDecision = async (req, res) => {
              INNER JOIN users ou ON o.user_id = ou.id
              LEFT JOIN area_admins aa ON rd.assigned_area_admin_id = aa.id
              LEFT JOIN users aau ON aa.user_id = aau.id
-             WHERE rd.id = ?
-             FOR UPDATE`,
+             WHERE rd.id = $1
+             FOR UPDATE OF rd`,
             [disputeId]
         );
 
         if (disputes.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Dispute not found" });
         }
 
@@ -740,7 +744,7 @@ export const submitFinalDisputeDecision = async (req, res) => {
 
         // 2. Prevent duplicate final decisions (Feature 7)
         if (d.dispute_status === "RESOLVED" || d.dispute_status === "CLOSED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Dispute has already been resolved with a final decision and cannot be re-adjudicated"
@@ -754,11 +758,11 @@ export const submitFinalDisputeDecision = async (req, res) => {
                 `UPDATE refund_disputes
                  SET status = 'RESOLVED',
                      resolution_outcome = 'REFUND_REQUIRED',
-                     resolution_explanation = ?,
-                     super_admin_remarks = ?,
-                     resolved_by_user_id = ?,
+                     resolution_explanation = $1,
+                     super_admin_remarks = $2,
+                     resolved_by_user_id = $3,
                      resolved_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $4`,
                 [reason.trim(), remarks ? remarks.trim() : null, req.user.id, disputeId]
             );
 
@@ -769,9 +773,9 @@ export const submitFinalDisputeDecision = async (req, res) => {
                      SET status = 'PAYMENT_REJECTED',
                          refund_status = 'REFUND_REQUIRED',
                          refund_required_at = NOW(),
-                         refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR),
-                         rejection_reason = ?
-                     WHERE id = ?`,
+                         refund_deadline = NOW() + INTERVAL '24 hours',
+                         rejection_reason = $1
+                     WHERE id = $2`,
                     [`Super Admin ruling: ${reason.trim()}`, d.payment_id]
                 );
             }
@@ -779,8 +783,8 @@ export const submitFinalDisputeDecision = async (req, res) => {
             // Update booking status
             await connection.query(
                 `UPDATE bookings
-                 SET cancellation_reason = ?
-                 WHERE id = ?`,
+                 SET cancellation_reason = $1
+                 WHERE id = $2`,
                 [`Super Admin dispute resolution: Refund ordered. ${reason.trim()}`, d.booking_id]
             );
 
@@ -789,11 +793,11 @@ export const submitFinalDisputeDecision = async (req, res) => {
                 `UPDATE refund_disputes
                  SET status = 'RESOLVED',
                      resolution_outcome = 'REFUND_CONFIRMED',
-                     resolution_explanation = ?,
-                     super_admin_remarks = ?,
-                     resolved_by_user_id = ?,
+                     resolution_explanation = $1,
+                     super_admin_remarks = $2,
+                     resolved_by_user_id = $3,
                      resolved_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $4`,
                 [reason.trim(), remarks ? remarks.trim() : null, req.user.id, disputeId]
             );
 
@@ -803,7 +807,7 @@ export const submitFinalDisputeDecision = async (req, res) => {
                      SET status = 'REFUNDED',
                          refund_status = 'REFUNDED',
                          refund_verified_at = NOW()
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [d.payment_id]
                 );
             }
@@ -813,28 +817,28 @@ export const submitFinalDisputeDecision = async (req, res) => {
                 `UPDATE refund_disputes
                  SET status = 'RESOLVED',
                      resolution_outcome = 'DISPUTE_REJECTED',
-                     resolution_explanation = ?,
-                     super_admin_remarks = ?,
-                     resolved_by_user_id = ?,
+                     resolution_explanation = $1,
+                     super_admin_remarks = $2,
+                     resolved_by_user_id = $3,
                      resolved_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $4`,
                 [reason.trim(), remarks ? remarks.trim() : null, req.user.id, disputeId]
             );
 
             // If booking was placed in DISPUTED, mark COMPLETED and restore equipment to AVAILABLE
             await connection.query(
-                `UPDATE bookings SET status = 'COMPLETED' WHERE id = ? AND status = 'DISPUTED'`,
+                `UPDATE bookings SET status = 'COMPLETED' WHERE id = $1 AND status = 'DISPUTED'`,
                 [d.booking_id]
             );
 
             // Restore equipment to AVAILABLE if no other active booking prevents it
-            const [otherActive] = await connection.query(
-                `SELECT id FROM bookings WHERE equipment_id = ? AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS') AND id != ?`,
+            const { rows: otherActive } = await connection.query(
+                `SELECT id FROM bookings WHERE equipment_id = $1 AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS') AND id != $2`,
                 [d.equipment_id, d.booking_id]
             );
             if (otherActive.length === 0) {
                 await connection.query(
-                    `UPDATE equipment SET status = 'AVAILABLE' WHERE id = ? AND status = 'DAMAGED'`,
+                    `UPDATE equipment SET status = 'AVAILABLE' WHERE id = $1 AND status = 'DAMAGED'`,
                     [d.equipment_id]
                 );
             }
@@ -844,11 +848,11 @@ export const submitFinalDisputeDecision = async (req, res) => {
                 `UPDATE refund_disputes
                  SET status = 'RESOLVED',
                      resolution_outcome = 'ACCOUNT_ACTION_REQUIRED',
-                     resolution_explanation = ?,
-                     super_admin_remarks = ?,
-                     resolved_by_user_id = ?,
+                     resolution_explanation = $1,
+                     super_admin_remarks = $2,
+                     resolved_by_user_id = $3,
                      resolved_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $4`,
                 [reason.trim(), remarks ? remarks.trim() : null, req.user.id, disputeId]
             );
         }
@@ -856,11 +860,11 @@ export const submitFinalDisputeDecision = async (req, res) => {
         // 4. Record audit log
         await connection.query(
             `INSERT INTO dispute_audit_logs (dispute_id, action_type, performed_by_user_id, performed_by_role, details)
-             VALUES (?, 'FINAL_DECISION_ISSUED', ?, 'SUPER_ADMIN', ?)`,
+             VALUES ($1, 'FINAL_DECISION_ISSUED', $2, 'SUPER_ADMIN', $3)`,
             [disputeId, req.user.id, JSON.stringify({ decision, reason: reason.trim(), remarks: remarks || null })]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // 5. Multi-Party Email Notifications (via Brevo Email)
         const notifyParams = {
@@ -966,7 +970,11 @@ export const submitFinalDisputeDecision = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Submit final dispute decision error:", error);
         return res.status(500).json({
             success: false,
@@ -1011,8 +1019,8 @@ export const executeUserAccountAction = async (req, res) => {
         }
 
         // Verify target user exists and is not a SUPER_ADMIN
-        const [users] = await pool.query(
-            "SELECT id, full_name, email, phone, role, status, warning_count FROM users WHERE id = ?",
+        const { rows: users } = await pool.query(
+            "SELECT id, full_name, email, phone, role, status, warning_count FROM users WHERE id = $1",
             [userId]
         );
 
@@ -1035,7 +1043,7 @@ export const executeUserAccountAction = async (req, res) => {
 
         if (actionType === "WARN") {
             await pool.query(
-                "UPDATE users SET warning_count = warning_count + 1 WHERE id = ?",
+                "UPDATE users SET warning_count = warning_count + 1 WHERE id = $1",
                 [userId]
             );
             auditAction = "USER_WARNING_ISSUED";
@@ -1046,9 +1054,9 @@ export const executeUserAccountAction = async (req, res) => {
             await pool.query(
                 `UPDATE users
                  SET status = 'SUSPENDED',
-                     suspended_until = DATE_ADD(NOW(), INTERVAL ? DAY),
-                     suspension_reason = ?
-                 WHERE id = ?`,
+                     suspended_until = NOW() + ($1 * INTERVAL '1 day'),
+                     suspension_reason = $2
+                 WHERE id = $3`,
                 [days, reason.trim(), userId]
             );
             updatedStatus = "SUSPENDED";
@@ -1059,8 +1067,8 @@ export const executeUserAccountAction = async (req, res) => {
                 `UPDATE users
                  SET status = 'BLOCKED',
                      suspended_until = NULL,
-                     suspension_reason = ?
-                 WHERE id = ?`,
+                     suspension_reason = $1
+                 WHERE id = $2`,
                 [reason.trim(), userId]
             );
             updatedStatus = "BLOCKED";
@@ -1072,7 +1080,7 @@ export const executeUserAccountAction = async (req, res) => {
                  SET status = 'ACTIVE',
                      suspended_until = NULL,
                      suspension_reason = NULL
-                 WHERE id = ?`,
+                 WHERE id = $1`,
                 [userId]
             );
             updatedStatus = "ACTIVE";
@@ -1082,7 +1090,7 @@ export const executeUserAccountAction = async (req, res) => {
         // Record audit trail
         await pool.query(
             `INSERT INTO dispute_audit_logs (dispute_id, target_user_id, action_type, performed_by_user_id, performed_by_role, details)
-             VALUES (?, ?, ?, ?, 'SUPER_ADMIN', ?)`,
+             VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', $5)`,
             [disputeId || null, userId, auditAction, req.user.id, JSON.stringify({ actionType, reason: reason.trim(), durationDays: durationDays || null })]
         );
 
@@ -1173,9 +1181,9 @@ export const getUserAccountAuditHistory = async (req, res) => {
 
         const { userId } = req.params;
 
-        const [users] = await pool.query(
+        const { rows: users } = await pool.query(
             `SELECT id, full_name, phone, email, role, status, warning_count, suspended_until, suspension_reason, created_at
-             FROM users WHERE id = ?`,
+             FROM users WHERE id = $1`,
             [userId]
         );
 
@@ -1183,17 +1191,17 @@ export const getUserAccountAuditHistory = async (req, res) => {
             return res.status(404).json({ success: false, message: "User not found" });
         }
 
-        const [auditLogs] = await pool.query(
+        const { rows: auditLogs } = await pool.query(
             `SELECT dal.*, u.full_name AS performed_by_name
              FROM dispute_audit_logs dal
              JOIN users u ON dal.performed_by_user_id = u.id
-             WHERE dal.target_user_id = ? OR dal.dispute_id IN (
+             WHERE dal.target_user_id = $1 OR dal.dispute_id IN (
                  SELECT rd.id FROM refund_disputes rd
                  JOIN bookings b ON rd.booking_id = b.id
                  JOIN equipment e ON b.equipment_id = e.id
                  LEFT JOIN owners o ON e.owner_id = o.id
                  LEFT JOIN farmers f ON b.farmer_id = f.id
-                 WHERE o.user_id = ? OR f.user_id = ?
+                 WHERE o.user_id = $2 OR f.user_id = $3
              )
              ORDER BY dal.created_at DESC`,
             [userId, userId, userId]
@@ -1248,14 +1256,14 @@ export const updateDisputeInvestigation = async (req, res) => {
         const { role, location_id, area_admin_id } = req.user;
 
         // Fetch dispute with location and assignment details
-        const [disputes] = await pool.query(
+        const { rows: disputes } = await pool.query(
             `SELECT rd.*, e.location_id AS equipment_location_id, f.user_id AS farmer_user_id, o.user_id AS owner_user_id
              FROM refund_disputes rd
              JOIN bookings b ON rd.booking_id = b.id
              JOIN equipment e ON b.equipment_id = e.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN owners o ON e.owner_id = o.id
-             WHERE rd.id = ?`,
+             WHERE rd.id = $1`,
             [disputeId]
         );
 
@@ -1295,44 +1303,44 @@ export const updateDisputeInvestigation = async (req, res) => {
         const params = [];
 
         if (investigationFindings !== undefined) {
-            updates.push("investigation_findings = ?");
             params.push(investigationFindings ? investigationFindings.trim() : null);
+            updates.push(`investigation_findings = $${params.length}`);
         }
 
         if (recommendedAction !== undefined) {
-            updates.push("recommended_action = ?");
             params.push(recommendedAction ? recommendedAction.trim() : null);
+            updates.push(`recommended_action = $${params.length}`);
         }
 
         if (ownerExplanation !== undefined) {
-            updates.push("owner_explanation = ?");
             params.push(ownerExplanation ? ownerExplanation.trim() : null);
+            updates.push(`owner_explanation = $${params.length}`);
         }
 
         if (adminNotes && adminNotes.trim()) {
-            updates.push("admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' ', ?, ' (', ?, ')]: ', ?)");
             params.push(req.user.full_name || "Admin", role, adminNotes.trim());
+            updates.push(`admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' ', $${params.length - 2}::text, ' (', $${params.length - 1}::text, ')]: ', $${params.length}::text)`);
         }
 
         // If currently OPEN or EVIDENCE_REQUESTED, transition to UNDER_ADMIN_REVIEW
         if (dispute.status === "OPEN" || dispute.status === "EVIDENCE_REQUESTED") {
             updates.push("status = 'UNDER_ADMIN_REVIEW'");
             if (!dispute.assigned_area_admin_id && area_admin_id) {
-                updates.push("assigned_area_admin_id = ?");
                 params.push(area_admin_id);
+                updates.push(`assigned_area_admin_id = $${params.length}`);
             }
         }
 
         if (updates.length > 0) {
             params.push(disputeId);
             await pool.query(
-                `UPDATE refund_disputes SET ${updates.join(", ")}, updated_at = NOW() WHERE id = ?`,
+                `UPDATE refund_disputes SET ${updates.join(", ")}, updated_at = NOW() WHERE id = $${params.length}`,
                 params
             );
         }
 
-        const [refetched] = await pool.query(
-            "SELECT id, status, investigation_findings, recommended_action, admin_notes, owner_explanation, updated_at FROM refund_disputes WHERE id = ?",
+        const { rows: refetched } = await pool.query(
+            "SELECT id, status, investigation_findings, recommended_action, admin_notes, owner_explanation, updated_at FROM refund_disputes WHERE id = $1",
             [disputeId]
         );
 
@@ -1403,7 +1411,7 @@ export const uploadDisputeEvidence = async (req, res) => {
         }
 
         // Verify dispute & access
-        const [disputes] = await pool.query(
+        const { rows: disputes } = await pool.query(
             `SELECT rd.id, rd.status, rd.booking_id, rd.assigned_area_admin_id,
                     e.location_id, e.owner_id, o.user_id AS owner_user_id,
                     b.farmer_id, f.user_id AS farmer_user_id
@@ -1412,7 +1420,7 @@ export const uploadDisputeEvidence = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
-             WHERE rd.id = ?`,
+             WHERE rd.id = $1`,
             [disputeId]
         );
 
@@ -1460,7 +1468,7 @@ export const uploadDisputeEvidence = async (req, res) => {
 
             const uploadResult = await uploadDisputeBufferToCloudinary(file.buffer, resourceType);
 
-            const [insertRes] = await pool.query(
+            const insertRes = await pool.query(
                 `INSERT INTO dispute_evidence (
                     dispute_id,
                     uploaded_by_user_id,
@@ -1469,7 +1477,8 @@ export const uploadDisputeEvidence = async (req, res) => {
                     description,
                     file_url,
                     public_id
-                ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                ) VALUES ($1, $2, $3, $4, $5, $6, $7)
+                RETURNING id`,
                 [
                     disputeId,
                     user.id,
@@ -1482,7 +1491,7 @@ export const uploadDisputeEvidence = async (req, res) => {
             );
 
             uploadedItems.push({
-                id: insertRes.insertId,
+                id: insertRes.rows[0].id,
                 disputeId: Number(disputeId),
                 evidenceType: inferredType,
                 title: title ? title.trim() : file.originalname,
@@ -1528,7 +1537,7 @@ export const uploadDisputeEvidence = async (req, res) => {
  * Allows Area Admin to escalate an active dispute directly to Super Admin with a justification reason.
  */
 export const escalateDisputeToSuperAdmin = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { disputeId } = req.params;
         const { reason } = req.body;
@@ -1548,20 +1557,20 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [disputes] = await connection.query(
+        const { rows: disputes } = await connection.query(
             `SELECT rd.id, rd.status, rd.booking_id, rd.assigned_area_admin_id, e.location_id
              FROM refund_disputes rd
              JOIN bookings b ON rd.booking_id = b.id
              JOIN equipment e ON b.equipment_id = e.id
-             WHERE rd.id = ?
-             FOR UPDATE`,
+             WHERE rd.id = $1
+             FOR UPDATE OF rd`,
             [disputeId]
         );
 
         if (disputes.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Dispute not found" });
         }
 
@@ -1571,7 +1580,7 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         const matchesLocation = location_id && dispute.location_id === location_id;
         const matchesAssignment = area_admin_id && dispute.assigned_area_admin_id === area_admin_id;
         if (!matchesLocation && !matchesAssignment) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "Area Admin can only escalate disputes within their assigned area"
@@ -1579,7 +1588,7 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         }
 
         if (dispute.status === "RESOLVED" || dispute.status === "CLOSED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Cannot escalate an already resolved or closed dispute"
@@ -1587,7 +1596,7 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         }
 
         if (dispute.status === "ESCALATED_TO_SUPER_ADMIN") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Dispute is already escalated to Super Admin"
@@ -1597,26 +1606,26 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         await connection.query(
             `UPDATE refund_disputes
              SET status = 'ESCALATED_TO_SUPER_ADMIN',
-                 escalation_reason = ?,
-                 escalated_by_user_id = ?,
+                 escalation_reason = $1,
+                 escalated_by_user_id = $2,
                  escalated_at = NOW(),
-                 admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' Manual Escalation by Area Admin]: ', ?)
-             WHERE id = ?`,
+                 admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' Manual Escalation by Area Admin]: ', $3::text)
+             WHERE id = $4`,
             [reason.trim(), req.user.id, reason.trim(), disputeId]
         );
 
         await connection.query(
             `INSERT INTO dispute_audit_logs (dispute_id, action_type, performed_by_user_id, performed_by_role, details)
-             VALUES (?, 'DISPUTE_ESCALATED', ?, 'AREA_ADMIN', ?)`,
+             VALUES ($1, 'DISPUTE_ESCALATED', $2, 'AREA_ADMIN', $3)`,
             [disputeId, req.user.id, `Manual escalation: ${reason.trim()}`]
         );
 
         // Fetch Super Admin for Email notification
-        const [superAdmins] = await connection.query(
+        const { rows: superAdmins } = await connection.query(
             "SELECT email, phone, full_name FROM users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE' LIMIT 1"
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (superAdmins.length > 0 && superAdmins[0].email) {
             sendSuperAdminEscalationEmail({
@@ -1654,7 +1663,11 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Escalate dispute error:", error);
         return res.status(500).json({
             success: false,
@@ -1671,7 +1684,7 @@ export const escalateDisputeToSuperAdmin = async (req, res) => {
  * Reuses refund_disputes + dispute_evidence + dispute_audit_logs.
  */
 export const submitProblemReport = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     const uploadedCloudinaryAssets = [];
     try {
         const { booking_id, problem_category, description } = req.body;
@@ -1706,9 +1719,9 @@ export const submitProblemReport = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [bookingRows] = await connection.query(
+        const { rows: bookingRows } = await connection.query(
             `SELECT b.id, b.status,
                     f.user_id AS farmer_user_id, fu.full_name AS farmer_name, fu.email AS farmer_email,
                     o.user_id AS owner_user_id, ou.full_name AS owner_name, ou.email AS owner_email,
@@ -1719,13 +1732,13 @@ export const submitProblemReport = async (req, res) => {
              JOIN equipment e ON e.id = b.equipment_id
              JOIN owners o ON o.id = e.owner_id
              JOIN users ou ON ou.id = o.user_id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookingRows.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
@@ -1734,22 +1747,22 @@ export const submitProblemReport = async (req, res) => {
         const isOwnerParty = req.user.role === "OWNER" && Number(booking.owner_user_id) === Number(req.user.id);
 
         if (!isFarmerParty && !isOwnerParty) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You can only report a problem for your own bookings"
             });
         }
 
-        const [dupCheck] = await connection.query(
+        const { rows: dupCheck } = await connection.query(
             `SELECT id FROM refund_disputes
-             WHERE booking_id = ? AND raised_by_user_id = ? AND dispute_category = ?
+             WHERE booking_id = $1 AND raised_by_user_id = $2 AND dispute_category = $3
                AND status IN ('OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED', 'ESCALATED_TO_SUPER_ADMIN')
              LIMIT 1`,
             [bookingId, req.user.id, upperCategory]
         );
         if (dupCheck.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(409).json({
                 success: false,
                 message: "An active problem report of this type already exists for this booking"
@@ -1757,41 +1770,42 @@ export const submitProblemReport = async (req, res) => {
         }
 
         // Link latest payment if present (optional FK)
-        const [payRows] = await connection.query(
-            "SELECT id FROM booking_payments WHERE booking_id = ? ORDER BY id DESC LIMIT 1",
+        const { rows: payRows } = await connection.query(
+            "SELECT id FROM booking_payments WHERE booking_id = $1 ORDER BY id DESC LIMIT 1",
             [bookingId]
         );
         const paymentId = payRows[0]?.id || null;
 
         // Resolve assigned Area Admin (allocation table first, fallback location match)
-        const [allocRows] = await connection.query(
+        const { rows: allocRows } = await connection.query(
             `SELECT aaa.area_admin_id
              FROM area_admin_assignments aaa
              JOIN area_admins aa ON aa.id = aaa.area_admin_id
              JOIN users u ON u.id = aa.user_id
-             WHERE aaa.user_id = ? AND aaa.status = 'ACTIVE' AND u.status = 'ACTIVE'
+             WHERE aaa.user_id = $1 AND aaa.status = 'ACTIVE' AND u.status = 'ACTIVE'
              LIMIT 1`,
             [req.user.id]
         );
         let assignedAdminId = allocRows[0]?.area_admin_id || null;
         if (!assignedAdminId && booking.location_id) {
-            const [locAaRows] = await connection.query(
+            const { rows: locAaRows } = await connection.query(
                 `SELECT aa.id FROM area_admins aa JOIN users u ON u.id = aa.user_id
-                 WHERE aa.location_id = ? AND u.status = 'ACTIVE' LIMIT 1`,
+                 WHERE aa.location_id = $1 AND u.status = 'ACTIVE' LIMIT 1`,
                 [booking.location_id]
             );
             assignedAdminId = locAaRows[0]?.id || null;
         }
 
-        const [ins] = await connection.query(
+        const ins = await connection.query(
             `INSERT INTO refund_disputes (
                 payment_id, booking_id, dispute_reason, dispute_category,
                 raised_by_user_id, raised_by_role, status, assigned_area_admin_id
              )
-             VALUES (?, ?, ?, ?, ?, ?, 'OPEN', ?)`,
+             VALUES ($1, $2, $3, $4, $5, $6, 'OPEN', $7)
+             RETURNING id`,
             [paymentId, bookingId, trimmedDesc, upperCategory, req.user.id, req.user.role, assignedAdminId]
         );
-        const disputeId = ins.insertId;
+        const disputeId = ins.rows[0].id;
 
         // Optional supporting evidence files via Cloudinary
         const files = Array.isArray(req.files) ? req.files : [];
@@ -1814,12 +1828,12 @@ export const submitProblemReport = async (req, res) => {
                 `INSERT INTO dispute_evidence (
                     dispute_id, uploaded_by_user_id, uploaded_by_role, file_url, public_id, evidence_type, description
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, $5, $6, $7)`,
                 [disputeId, req.user.id, req.user.role, cloudRes.secure_url, cloudRes.public_id, evidenceType, upperCategory]
             );
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         await logSecurityEvent({
             userId: req.user.id,
@@ -1895,9 +1909,9 @@ export const submitProblemReport = async (req, res) => {
         // Dispatch Brevo emails to local Area Admin and counterparty safely (non-blocking)
         if (assignedAdminId) {
             pool.query(
-                `SELECT u.email, u.full_name FROM area_admins aa JOIN users u ON u.id = aa.user_id WHERE aa.id = ? LIMIT 1`,
+                `SELECT u.email, u.full_name FROM area_admins aa JOIN users u ON u.id = aa.user_id WHERE aa.id = $1 LIMIT 1`,
                 [assignedAdminId]
-            ).then(([aaEmailRows]) => {
+            ).then(({ rows: aaEmailRows }) => {
                 if (aaEmailRows[0]?.email) {
                     sendAreaAdminDisputeEmail({
                         adminEmail: aaEmailRows[0].email,
@@ -1933,7 +1947,7 @@ export const submitProblemReport = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
@@ -1957,7 +1971,7 @@ export const submitProblemReport = async (req, res) => {
 export const getMyProblemReports = async (req, res) => {
     try {
         const userId = req.user.id;
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT rd.id,
                     rd.booking_id,
                     rd.payment_id,
@@ -1978,16 +1992,16 @@ export const getMyProblemReports = async (req, res) => {
                     e.name AS equipment_name,
                     b.status AS booking_status,
                     ru.full_name AS raised_by_name,
-                    (SELECT COUNT(*) FROM dispute_evidence de WHERE de.dispute_id = rd.id) AS evidence_count
+                    (SELECT COUNT(*)::int FROM dispute_evidence de WHERE de.dispute_id = rd.id) AS evidence_count
              FROM refund_disputes rd
              JOIN bookings b ON b.id = rd.booking_id
              JOIN equipment e ON e.id = b.equipment_id
              JOIN farmers f ON f.id = b.farmer_id
              JOIN owners o ON o.id = e.owner_id
              JOIN users ru ON ru.id = rd.raised_by_user_id
-             WHERE rd.raised_by_user_id = ?
-                OR f.user_id = ?
-                OR o.user_id = ?
+             WHERE rd.raised_by_user_id = $1
+                OR f.user_id = $2
+                OR o.user_id = $3
              ORDER BY rd.created_at DESC, rd.id DESC
              LIMIT 100`,
             [userId, userId, userId]

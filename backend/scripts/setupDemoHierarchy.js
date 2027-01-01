@@ -17,26 +17,26 @@ function generateTempPassword(prefix) {
 }
 
 async function getLocationByVillage(connection, village) {
-    const [rows] = await connection.query(
+    const { rows } = await connection.query(
         `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
          FROM locations
-         WHERE LOWER(village) = LOWER(?)
+         WHERE LOWER(village) = LOWER($1)
          LIMIT 1`,
         [village]
     );
     if (rows.length === 0) {
-        throw new Error(`Required location not found in MySQL: ${village}. Run migrateLocationCoordinates.js first.`);
+        throw new Error(`Required location not found in PostgreSQL: ${village}.`);
     }
     return rows[0];
 }
 
 async function archivePreResetHistory(connection) {
     fs.mkdirSync(privateDir, { recursive: true });
-    const [users] = await connection.query(
+    const { rows: users } = await connection.query(
         "SELECT id, full_name, email, phone, role, status, warning_count, created_at FROM users ORDER BY id"
     );
-    const [disputeAuditLogs] = await connection.query("SELECT * FROM dispute_audit_logs ORDER BY id");
-    const [disputes] = await connection.query("SELECT * FROM refund_disputes ORDER BY id");
+    const { rows: disputeAuditLogs } = await connection.query("SELECT * FROM dispute_audit_logs ORDER BY id");
+    const { rows: disputes } = await connection.query("SELECT * FROM refund_disputes ORDER BY id");
     const snapshot = {
         archivedAt: new Date().toISOString(),
         reason: "Authorized clean demo reset to 10 accounts (1 Super Admin, 3 Area Admins, 3 Owners, 3 Farmers)",
@@ -52,8 +52,8 @@ async function archivePreResetHistory(connection) {
 }
 
 async function resetUserAndDemoData(connection) {
-    // Delete in strict bottom-up foreign-key dependency order inside a single transaction
-    // without disabling FOREIGN_KEY_CHECKS. Preserves locations & equipment_categories.
+    // Delete in strict bottom-up foreign-key dependency order inside a single transaction.
+    // Preserves locations & equipment_categories.
     const deleteOrder = [
         "dispute_audit_logs",
         "dispute_evidence",
@@ -73,14 +73,14 @@ async function resetUserAndDemoData(connection) {
 
     const deletedCounts = {};
     for (const tbl of deleteOrder) {
-        const [res] = await connection.query(`DELETE FROM \`${tbl}\``);
-        deletedCounts[tbl] = res.affectedRows;
+        const res = await connection.query(`DELETE FROM "${tbl}"`);
+        deletedCounts[tbl] = res.rowCount || 0;
     }
     return deletedCounts;
 }
 
 async function seedCleanRegionalEquipment(connection, locs, ownersByCity, adminsByCity) {
-    const [cats] = await connection.query(`SELECT id, name FROM equipment_categories WHERE status = 'ACTIVE'`);
+    const { rows: cats } = await connection.query(`SELECT id, name FROM equipment_categories WHERE status = 'ACTIVE'`);
     const findCat = (keyword) =>
         (cats.find((c) => c.name.toLowerCase().includes(keyword.toLowerCase())) || cats[0]).id;
 
@@ -160,7 +160,7 @@ async function seedCleanRegionalEquipment(connection, locs, ownersByCity, admins
                 description, price_per_hour, price_per_day, status,
                 verification_status, verified_by, verified_at
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'AVAILABLE', 'VERIFIED', ?, NOW())`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'AVAILABLE', 'VERIFIED', $9, NOW())`,
             [
                 item.ownerId,
                 item.locationId,
@@ -179,7 +179,7 @@ async function seedCleanRegionalEquipment(connection, locs, ownersByCity, admins
 }
 
 async function main() {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const locs = {
             Nellore: await getLocationByVillage(connection, "Nellore"),
@@ -189,7 +189,7 @@ async function main() {
 
         await archivePreResetHistory(connection);
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         const deletedCounts = await resetUserAndDemoData(connection);
         console.log("[reset] Cleared legacy user & demo records:", deletedCounts);
@@ -329,47 +329,53 @@ async function main() {
 
         // 1. Insert SUPER_ADMIN
         const saHash = await bcrypt.hash(superAdminSpec.tempPassword, 10);
-        const [saIns] = await connection.query(
+        const saIns = await connection.query(
             `INSERT INTO users (full_name, email, phone, password_hash, role, status)
-             VALUES (?, ?, ?, ?, 'SUPER_ADMIN', 'ACTIVE')`,
+             VALUES ($1, $2, $3, $4, 'SUPER_ADMIN', 'ACTIVE')
+             RETURNING id`,
             [superAdminSpec.fullName, superAdminSpec.email, superAdminSpec.phone, saHash]
         );
-        const superAdminUserId = saIns.insertId;
+        const superAdminUserId = saIns.rows[0].id;
 
         // 2. Insert 3 AREA_ADMINs
         const adminsByCity = {};
         for (const aa of areaAdminSpecs) {
             const hash = await bcrypt.hash(aa.tempPassword, 10);
-            const [uIns] = await connection.query(
+            const uIns = await connection.query(
                 `INSERT INTO users (full_name, email, phone, password_hash, role, status)
-                 VALUES (?, ?, ?, ?, 'AREA_ADMIN', 'ACTIVE')`,
+                 VALUES ($1, $2, $3, $4, 'AREA_ADMIN', 'ACTIVE')
+                 RETURNING id`,
                 [aa.fullName, aa.email, aa.phone, hash]
             );
-            const [aaIns] = await connection.query(
-                `INSERT INTO area_admins (user_id, location_id) VALUES (?, ?)`,
-                [uIns.insertId, aa.location.id]
+            const aaUserId = uIns.rows[0].id;
+            const aaIns = await connection.query(
+                `INSERT INTO area_admins (user_id, location_id) VALUES ($1, $2) RETURNING id`,
+                [aaUserId, aa.location.id]
             );
-            adminsByCity[aa.key] = { ...aa, userId: uIns.insertId, areaAdminId: aaIns.insertId };
+            adminsByCity[aa.key] = { ...aa, userId: aaUserId, areaAdminId: aaIns.rows[0].id };
         }
 
         // 3. Insert 3 OWNERs (verified + payout details configured)
         const ownersByCity = {};
         for (const ow of ownerSpecs) {
             const hash = await bcrypt.hash(ow.tempPassword, 10);
-            const [uIns] = await connection.query(
+            const uIns = await connection.query(
                 `INSERT INTO users (full_name, email, phone, password_hash, role, status)
-                 VALUES (?, ?, ?, ?, 'OWNER', 'ACTIVE')`,
+                 VALUES ($1, $2, $3, $4, 'OWNER', 'ACTIVE')
+                 RETURNING id`,
                 [ow.fullName, ow.email, ow.phone, hash]
             );
-            const [owIns] = await connection.query(
+            const owUserId = uIns.rows[0].id;
+            const owIns = await connection.query(
                 `INSERT INTO owners (
                     user_id, location_id, verification_status,
                     upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name,
                     verified_by, verified_at
                  )
-                 VALUES (?, ?, 'VERIFIED', ?, ?, ?, ?, ?, ?, NOW())`,
+                 VALUES ($1, $2, 'VERIFIED', $3, $4, $5, $6, $7, $8, NOW())
+                 RETURNING id`,
                 [
-                    uIns.insertId,
+                    owUserId,
                     ow.location.id,
                     ow.upiId,
                     ow.holderName,
@@ -379,30 +385,33 @@ async function main() {
                     superAdminUserId,
                 ]
             );
-            ownersByCity[ow.key] = { ...ow, userId: uIns.insertId, ownerId: owIns.insertId };
+            ownersByCity[ow.key] = { ...ow, userId: owUserId, ownerId: owIns.rows[0].id };
         }
 
         // 4. Insert 3 FARMERs
         const farmersCreated = [];
         for (const fm of farmerSpecs) {
             const hash = await bcrypt.hash(fm.tempPassword, 10);
-            const [uIns] = await connection.query(
+            const uIns = await connection.query(
                 `INSERT INTO users (full_name, email, phone, password_hash, role, status)
-                 VALUES (?, ?, ?, ?, 'FARMER', 'ACTIVE')`,
+                 VALUES ($1, $2, $3, $4, 'FARMER', 'ACTIVE')
+                 RETURNING id`,
                 [fm.fullName, fm.email, fm.phone, hash]
             );
-            const [fmIns] = await connection.query(
+            const fmUserId = uIns.rows[0].id;
+            const fmIns = await connection.query(
                 `INSERT INTO farmers (user_id, location_id, farmer_id, address)
-                 VALUES (?, ?, ?, ?)`,
-                [uIns.insertId, fm.location.id, fm.farmerCode, fm.address]
+                 VALUES ($1, $2, $3, $4)
+                 RETURNING id`,
+                [fmUserId, fm.location.id, fm.farmerCode, fm.address]
             );
-            farmersCreated.push({ ...fm, userId: uIns.insertId, farmerProfileId: fmIns.insertId });
+            farmersCreated.push({ ...fm, userId: fmUserId, farmerProfileId: fmIns.rows[0].id });
         }
 
         // 5. Seed clean verified equipment across Nellore, Gudur, Tirupati
         const eqCount = await seedCleanRegionalEquipment(connection, locs, ownersByCity, adminsByCity);
 
-        await connection.commit();
+        await connection.query("COMMIT");
         console.log(`[setup] Successfully created 10 fresh demo accounts and ${eqCount} verified regional equipment listings.`);
 
         // 6. Write readable local private credentials file (gitignored under backend/private/)
@@ -474,7 +483,7 @@ async function main() {
         fs.writeFileSync(credsFile, lines.join("\n"), "utf8");
         console.log(`[creds] Saved all 10 account credentials to ${credsFile}`);
     } catch (err) {
-        await connection.rollback().catch(() => {});
+        await connection.query("ROLLBACK").catch(() => {});
         throw err;
     } finally {
         connection.release();

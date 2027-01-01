@@ -56,46 +56,47 @@ export const getLocations = async (req, res) => {
         const values = [];
 
         if (state && state.trim()) {
-            whereSql += " AND LOWER(state) = LOWER(?)";
             values.push(state.trim());
+            whereSql += ` AND LOWER(state) = LOWER($${values.length})`;
         }
         if (district && district.trim()) {
-            whereSql += " AND LOWER(district) = LOWER(?)";
             values.push(district.trim());
+            whereSql += ` AND LOWER(district) = LOWER($${values.length})`;
         }
         if (mandal && mandal.trim()) {
-            whereSql += " AND LOWER(mandal) = LOWER(?)";
             values.push(mandal.trim());
+            whereSql += ` AND LOWER(mandal) = LOWER($${values.length})`;
         }
         if (panchayat && panchayat.trim()) {
-            whereSql += " AND LOWER(panchayat) = LOWER(?)";
             values.push(panchayat.trim());
+            whereSql += ` AND LOWER(panchayat) = LOWER($${values.length})`;
         }
         if (village && village.trim()) {
-            whereSql += " AND LOWER(village) = LOWER(?)";
             values.push(village.trim());
+            whereSql += ` AND LOWER(village) = LOWER($${values.length})`;
         }
         if (search && search.trim()) {
             const pattern = `%${search.trim()}%`;
-            whereSql += " AND (state LIKE ? OR district LIKE ? OR mandal LIKE ? OR panchayat LIKE ? OR village LIKE ? OR pin_code LIKE ?)";
-            values.push(pattern, pattern, pattern, pattern, pattern, pattern);
+            values.push(pattern);
+            const p = values.length;
+            whereSql += ` AND (state ILIKE $${p} OR district ILIKE $${p} OR mandal ILIKE $${p} OR panchayat ILIKE $${p} OR village ILIKE $${p} OR pin_code ILIKE $${p})`;
         }
 
         const pageNum = Math.max(Number(page) || 1, 1);
         const limitNum = Math.min(Math.max(Number(limit) || 50, 1), 200);
         const offset = (pageNum - 1) * limitNum;
 
-        const [countRows] = await pool.query(
-            `SELECT COUNT(*) AS total FROM locations${whereSql}`,
+        const { rows: countRows } = await pool.query(
+            `SELECT COUNT(*)::int AS total FROM locations${whereSql}`,
             values
         );
         const total = countRows[0].total;
 
-        const [locations] = await pool.query(
+        const { rows: locations } = await pool.query(
             `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude, created_at
              FROM locations${whereSql}
              ORDER BY state ASC, district ASC, mandal ASC, village ASC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
             [...values, limitNum, offset]
         );
 
@@ -134,8 +135,8 @@ export const getLocationById = async (req, res) => {
             });
         }
 
-        const [rows] = await pool.query(
-            "SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude, created_at FROM locations WHERE id = ?",
+        const { rows } = await pool.query(
+            "SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude, created_at FROM locations WHERE id = $1",
             [locationId]
         );
 
@@ -196,11 +197,11 @@ export const createLocation = async (req, res) => {
         const cleanPanchayat = panchayat.trim();
         const cleanVillage = village.trim();
 
-        const [existing] = await pool.query(
+        const { rows: existing } = await pool.query(
             `SELECT id FROM locations
-             WHERE LOWER(state) = LOWER(?) AND LOWER(district) = LOWER(?)
-               AND LOWER(mandal) = LOWER(?) AND LOWER(panchayat) = LOWER(?)
-               AND LOWER(village) = LOWER(?)`,
+             WHERE LOWER(state) = LOWER($1) AND LOWER(district) = LOWER($2)
+               AND LOWER(mandal) = LOWER($3) AND LOWER(panchayat) = LOWER($4)
+               AND LOWER(village) = LOWER($5)`,
             [cleanState, cleanDistrict, cleanMandal, cleanPanchayat, cleanVillage]
         );
 
@@ -211,9 +212,10 @@ export const createLocation = async (req, res) => {
             });
         }
 
-        const [result] = await pool.query(
+        const result = await pool.query(
             `INSERT INTO locations (state, district, mandal, panchayat, village, pin_code, latitude, longitude)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id`,
             [cleanState, cleanDistrict, cleanMandal, cleanPanchayat, cleanVillage, geo.cleanPin ?? null, geo.cleanLat ?? null, geo.cleanLng ?? null]
         );
 
@@ -221,7 +223,7 @@ export const createLocation = async (req, res) => {
             success: true,
             message: "Location created successfully",
             data: {
-                id: result.insertId,
+                id: result.rows[0].id,
                 state: cleanState,
                 district: cleanDistrict,
                 mandal: cleanMandal,
@@ -256,8 +258,8 @@ export const updateLocation = async (req, res) => {
             });
         }
 
-        const [existingRows] = await pool.query(
-            "SELECT * FROM locations WHERE id = ?",
+        const { rows: existingRows } = await pool.query(
+            "SELECT * FROM locations WHERE id = $1",
             [locationId]
         );
         if (existingRows.length === 0) {
@@ -321,11 +323,11 @@ export const updateLocation = async (req, res) => {
             }
         }
 
-        const [duplicate] = await pool.query(
+        const { rows: duplicate } = await pool.query(
             `SELECT id FROM locations
-             WHERE LOWER(state) = LOWER(?) AND LOWER(district) = LOWER(?)
-               AND LOWER(mandal) = LOWER(?) AND LOWER(panchayat) = LOWER(?)
-               AND LOWER(village) = LOWER(?) AND id != ?`,
+             WHERE LOWER(state) = LOWER($1) AND LOWER(district) = LOWER($2)
+               AND LOWER(mandal) = LOWER($3) AND LOWER(panchayat) = LOWER($4)
+               AND LOWER(village) = LOWER($5) AND id != $6`,
             [next.state, next.district, next.mandal, next.panchayat, next.village, locationId]
         );
 
@@ -338,8 +340,8 @@ export const updateLocation = async (req, res) => {
 
         await pool.query(
             `UPDATE locations
-             SET state = ?, district = ?, mandal = ?, panchayat = ?, village = ?, pin_code = ?, latitude = ?, longitude = ?
-             WHERE id = ?`,
+             SET state = $1, district = $2, mandal = $3, panchayat = $4, village = $5, pin_code = $6, latitude = $7, longitude = $8
+             WHERE id = $9`,
             [next.state, next.district, next.mandal, next.panchayat, next.village, next.pin_code, next.latitude, next.longitude, locationId]
         );
 
@@ -375,7 +377,7 @@ export const deleteLocation = async (req, res) => {
             });
         }
 
-        const [rows] = await pool.query("SELECT id FROM locations WHERE id = ?", [locationId]);
+        const { rows } = await pool.query("SELECT id FROM locations WHERE id = $1", [locationId]);
         if (rows.length === 0) {
             return res.status(404).json({
                 success: false,
@@ -383,13 +385,13 @@ export const deleteLocation = async (req, res) => {
             });
         }
 
-        const [refs] = await pool.query(
+        const { rows: refs } = await pool.query(
             `SELECT
-                (SELECT COUNT(*) FROM area_admins WHERE location_id = ?) AS admin_refs,
-                (SELECT COUNT(*) FROM owners WHERE location_id = ?) AS owner_refs,
-                (SELECT COUNT(*) FROM farmers WHERE location_id = ?) AS farmer_refs,
-                (SELECT COUNT(*) FROM equipment WHERE location_id = ?) AS equipment_refs`,
-            [locationId, locationId, locationId, locationId]
+                (SELECT COUNT(*)::int FROM area_admins WHERE location_id = $1) AS admin_refs,
+                (SELECT COUNT(*)::int FROM owners WHERE location_id = $1) AS owner_refs,
+                (SELECT COUNT(*)::int FROM farmers WHERE location_id = $1) AS farmer_refs,
+                (SELECT COUNT(*)::int FROM equipment WHERE location_id = $1) AS equipment_refs`,
+            [locationId]
         );
 
         const totalRefs =
@@ -405,7 +407,7 @@ export const deleteLocation = async (req, res) => {
             });
         }
 
-        await pool.query("DELETE FROM locations WHERE id = ?", [locationId]);
+        await pool.query("DELETE FROM locations WHERE id = $1", [locationId]);
 
         return res.status(200).json({
             success: true,

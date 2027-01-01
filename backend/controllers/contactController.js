@@ -57,9 +57,10 @@ export const submitContactInquiry = async (req, res) => {
 
         const clientIp = req.ip ? String(req.ip).slice(0, 64) : null;
 
-        const [insertResult] = await pool.query(
+        const insertResult = await pool.query(
             `INSERT INTO contact_inquiries (name, email, phone, role_type, subject, message, ip_address, email_sent)
-             VALUES (?, ?, ?, ?, ?, ?, ?, 0)`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, FALSE)
+             RETURNING id`,
             [
                 trimmedName,
                 trimmedEmail,
@@ -71,7 +72,7 @@ export const submitContactInquiry = async (req, res) => {
             ]
         );
 
-        const inquiryId = insertResult.insertId;
+        const inquiryId = insertResult.rows[0].id;
         const supportRecipient = process.env.BREVO_SENDER_EMAIL;
         let emailDispatched = false;
 
@@ -98,7 +99,7 @@ export const submitContactInquiry = async (req, res) => {
 
             if (mailRes?.success && !mailRes?.mock) {
                 emailDispatched = true;
-                await pool.query("UPDATE contact_inquiries SET email_sent = 1 WHERE id = ?", [inquiryId]);
+                await pool.query("UPDATE contact_inquiries SET email_sent = TRUE WHERE id = $1", [inquiryId]);
             }
         }
 

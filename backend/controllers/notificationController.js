@@ -14,35 +14,35 @@ export const getMyNotifications = async (req, res) => {
         const limitNum = Math.min(Math.max(Number(limit) || 40, 1), 100);
         const offset = (pageNum - 1) * limitNum;
 
-        let whereSql = "WHERE user_id = ?";
+        let whereSql = "WHERE user_id = $1";
         const params = [userId];
 
         if (category && category !== "ALL") {
-            whereSql += " AND category = ?";
             params.push(String(category).toUpperCase());
+            whereSql += ` AND category = $${params.length}`;
         }
 
         if (unread_only === "true" || unread_only === "1") {
             whereSql += " AND is_read = FALSE";
         }
 
-        const [countRows] = await pool.query(
+        const { rows: countRows } = await pool.query(
             `SELECT
-                COUNT(*) AS total,
-                SUM(CASE WHEN is_read = FALSE THEN 1 ELSE 0 END) AS filtered_unread
+                COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN is_read = FALSE THEN 1 ELSE 0 END), 0)::int AS filtered_unread
              FROM notifications
              ${whereSql}`,
             params
         );
 
-        const [globalUnreadRows] = await pool.query(
-            `SELECT COUNT(*) AS unread_count
+        const { rows: globalUnreadRows } = await pool.query(
+            `SELECT COUNT(*)::int AS unread_count
              FROM notifications
-             WHERE user_id = ? AND is_read = FALSE`,
+             WHERE user_id = $1 AND is_read = FALSE`,
             [userId]
         );
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT
                 id,
                 user_id,
@@ -62,7 +62,7 @@ export const getMyNotifications = async (req, res) => {
              FROM notifications
              ${whereSql}
              ORDER BY is_read ASC, created_at DESC, id DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
             [...params, limitNum, offset]
         );
 
@@ -98,10 +98,10 @@ export const getMyNotifications = async (req, res) => {
  */
 export const getUnreadNotificationCount = async (req, res) => {
     try {
-        const [rows] = await pool.query(
-            `SELECT COUNT(*) AS unread_count
+        const { rows } = await pool.query(
+            `SELECT COUNT(*)::int AS unread_count
              FROM notifications
-             WHERE user_id = ? AND is_read = FALSE`,
+             WHERE user_id = $1 AND is_read = FALSE`,
             [req.user.id]
         );
         return res.status(200).json({
@@ -133,8 +133,8 @@ export const markNotificationRead = async (req, res) => {
             });
         }
 
-        const [rows] = await pool.query(
-            "SELECT id, user_id, is_read FROM notifications WHERE id = ? LIMIT 1",
+        const { rows } = await pool.query(
+            "SELECT id, user_id, is_read FROM notifications WHERE id = $1 LIMIT 1",
             [notificationId]
         );
 
@@ -156,7 +156,7 @@ export const markNotificationRead = async (req, res) => {
             await pool.query(
                 `UPDATE notifications
                  SET is_read = TRUE, read_at = NOW()
-                 WHERE id = ? AND user_id = ?`,
+                 WHERE id = $1 AND user_id = $2`,
                 [notificationId, req.user.id]
             );
         }
@@ -184,10 +184,10 @@ export const markNotificationRead = async (req, res) => {
  */
 export const markAllNotificationsRead = async (req, res) => {
     try {
-        const [result] = await pool.query(
+        const result = await pool.query(
             `UPDATE notifications
              SET is_read = TRUE, read_at = NOW()
-             WHERE user_id = ? AND is_read = FALSE`,
+             WHERE user_id = $1 AND is_read = FALSE`,
             [req.user.id]
         );
 
@@ -195,7 +195,7 @@ export const markAllNotificationsRead = async (req, res) => {
             success: true,
             message: "All notifications marked as read",
             data: {
-                updatedCount: Number(result.affectedRows || 0)
+                updatedCount: Number(result.rowCount || 0)
             }
         });
     } catch (error) {

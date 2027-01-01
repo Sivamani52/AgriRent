@@ -36,21 +36,19 @@ function validateRatingPayload(body = {}) {
  * Access: FARMER only (must be the farmer on that booking)
  */
 export const submitBookingRating = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const bookingId = parsePositiveInt(req.params.bookingId);
         if (!bookingId) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Invalid booking ID" });
         }
 
         const parsed = validateRatingPayload(req.body);
         if (parsed.error) {
-            connection.release();
             return res.status(400).json({ success: false, message: parsed.error });
         }
 
-        const [bkRows] = await connection.query(
+        const { rows: bkRows } = await connection.query(
             `SELECT
                 b.id,
                 b.equipment_id,
@@ -69,19 +67,17 @@ export const submitBookingRating = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE b.id = ?
+             WHERE b.id = $1
              LIMIT 1`,
             [bookingId]
         );
 
         if (bkRows.length === 0) {
-            connection.release();
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
         const bk = bkRows[0];
         if (Number(bk.farmer_user_id) !== Number(req.user.id)) {
-            connection.release();
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to rate another farmer's booking"
@@ -89,7 +85,6 @@ export const submitBookingRating = async (req, res) => {
         }
 
         if (bk.status !== "COMPLETED") {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "You can submit a rating only after the booking is completed and equipment is returned"
@@ -99,44 +94,43 @@ export const submitBookingRating = async (req, res) => {
         // Verify equipment return completion (either timestamp recorded or FINAL inspection confirmed)
         let isReturned = Boolean(bk.return_completed_at);
         if (!isReturned) {
-            const [finalRows] = await connection.query(
+            const { rows: finalRows } = await connection.query(
                 `SELECT id FROM equipment_inspections
-                 WHERE booking_id = ? AND inspection_stage = 'FINAL'
+                 WHERE booking_id = $1 AND inspection_stage = 'FINAL'
                  LIMIT 1`,
                 [bookingId]
             );
             isReturned = finalRows.length > 0;
         }
         if (!isReturned) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Equipment return condition check must be completed before rating"
             });
         }
 
-        const [existing] = await connection.query(
-            "SELECT id FROM equipment_ratings WHERE booking_id = ? LIMIT 1",
+        const { rows: existing } = await connection.query(
+            "SELECT id FROM equipment_ratings WHERE booking_id = $1 LIMIT 1",
             [bookingId]
         );
         if (existing.length > 0) {
-            connection.release();
             return res.status(409).json({
                 success: false,
                 message: "You have already rated this booking. You can update your existing review instead."
             });
         }
 
-        const [insRes] = await connection.query(
+        const insRes = await connection.query(
             `INSERT INTO equipment_ratings (booking_id, equipment_id, farmer_id, rating, review_text)
-             VALUES (?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, $5)
+             RETURNING id`,
             [bookingId, bk.equipment_id, bk.farmer_id, parsed.rating, parsed.reviewText]
         );
 
-        const [savedRows] = await connection.query(
+        const { rows: savedRows } = await connection.query(
             `SELECT id, booking_id, equipment_id, farmer_id, rating, review_text, created_at, updated_at
-             FROM equipment_ratings WHERE id = ?`,
-            [insRes.insertId]
+             FROM equipment_ratings WHERE id = $1`,
+            [insRes.rows[0].id]
         );
 
         const label = RATING_LABELS[parsed.rating] || `${parsed.rating} Stars`;
@@ -171,7 +165,7 @@ export const submitBookingRating = async (req, res) => {
             data: savedRows[0]
         });
     } catch (error) {
-        if (error?.code === "ER_DUP_ENTRY") {
+        if (error?.code === "23505" || error?.code === "ER_DUP_ENTRY") {
             return res.status(409).json({
                 success: false,
                 message: "A review already exists for this booking"
@@ -204,11 +198,11 @@ export const updateBookingRating = async (req, res) => {
             return res.status(400).json({ success: false, message: parsed.error });
         }
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT er.id, f.user_id AS farmer_user_id
              FROM equipment_ratings er
              JOIN farmers f ON er.farmer_id = f.id
-             WHERE er.booking_id = ?
+             WHERE er.booking_id = $1
              LIMIT 1`,
             [bookingId]
         );
@@ -228,13 +222,13 @@ export const updateBookingRating = async (req, res) => {
         }
 
         await pool.query(
-            "UPDATE equipment_ratings SET rating = ?, review_text = ? WHERE id = ?",
+            "UPDATE equipment_ratings SET rating = $1, review_text = $2 WHERE id = $3",
             [parsed.rating, parsed.reviewText, rows[0].id]
         );
 
-        const [updated] = await pool.query(
+        const { rows: updated } = await pool.query(
             `SELECT id, booking_id, equipment_id, farmer_id, rating, review_text, created_at, updated_at
-             FROM equipment_ratings WHERE id = ?`,
+             FROM equipment_ratings WHERE id = $1`,
             [rows[0].id]
         );
 
@@ -264,21 +258,22 @@ export const getEquipmentRatings = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid equipment ID" });
         }
 
-        const [[statsRow]] = await pool.query(
+        const { rows: statsRows } = await pool.query(
             `SELECT
-                COUNT(*) AS total_reviews,
-                COALESCE(ROUND(AVG(rating), 1), 0) AS average_rating,
-                SUM(CASE WHEN rating = 5 THEN 1 ELSE 0 END) AS star_5,
-                SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END) AS star_4,
-                SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END) AS star_3,
-                SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END) AS star_2,
-                SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END) AS star_1
+                COUNT(*)::int AS total_reviews,
+                COALESCE(ROUND(AVG(rating)::numeric, 1), 0) AS average_rating,
+                COALESCE(SUM(CASE WHEN rating = 5 THEN 1 ELSE 0 END), 0)::int AS star_5,
+                COALESCE(SUM(CASE WHEN rating = 4 THEN 1 ELSE 0 END), 0)::int AS star_4,
+                COALESCE(SUM(CASE WHEN rating = 3 THEN 1 ELSE 0 END), 0)::int AS star_3,
+                COALESCE(SUM(CASE WHEN rating = 2 THEN 1 ELSE 0 END), 0)::int AS star_2,
+                COALESCE(SUM(CASE WHEN rating = 1 THEN 1 ELSE 0 END), 0)::int AS star_1
              FROM equipment_ratings
-             WHERE equipment_id = ?`,
+             WHERE equipment_id = $1`,
             [equipmentId]
         );
+        const statsRow = statsRows[0];
 
-        const [reviews] = await pool.query(
+        const { rows: reviews } = await pool.query(
             `SELECT
                 er.id,
                 er.booking_id,
@@ -291,7 +286,7 @@ export const getEquipmentRatings = async (req, res) => {
              FROM equipment_ratings er
              JOIN farmers f ON er.farmer_id = f.id
              JOIN users u ON f.user_id = u.id
-             WHERE er.equipment_id = ?
+             WHERE er.equipment_id = $1
              ORDER BY er.created_at DESC, er.id DESC
              LIMIT 50`,
             [equipmentId]
@@ -329,23 +324,24 @@ export const getEquipmentRatings = async (req, res) => {
  */
 export const getOwnerRatings = async (req, res) => {
     try {
-        const [ownerRows] = await pool.query("SELECT id FROM owners WHERE user_id = ? LIMIT 1", [req.user.id]);
+        const { rows: ownerRows } = await pool.query("SELECT id FROM owners WHERE user_id = $1 LIMIT 1", [req.user.id]);
         if (ownerRows.length === 0) {
             return res.status(404).json({ success: false, message: "Owner profile not found" });
         }
         const ownerId = ownerRows[0].id;
 
-        const [[summary]] = await pool.query(
+        const { rows: summaryRows } = await pool.query(
             `SELECT
-                COUNT(er.id) AS total_reviews,
-                COALESCE(ROUND(AVG(er.rating), 1), 0) AS average_rating
+                COUNT(er.id)::int AS total_reviews,
+                COALESCE(ROUND(AVG(er.rating)::numeric, 1), 0) AS average_rating
              FROM equipment_ratings er
              JOIN equipment e ON er.equipment_id = e.id
-             WHERE e.owner_id = ?`,
+             WHERE e.owner_id = $1`,
             [ownerId]
         );
+        const summary = summaryRows[0];
 
-        const [reviews] = await pool.query(
+        const { rows: reviews } = await pool.query(
             `SELECT
                 er.id,
                 er.booking_id,
@@ -359,7 +355,7 @@ export const getOwnerRatings = async (req, res) => {
              JOIN equipment e ON er.equipment_id = e.id
              JOIN farmers f ON er.farmer_id = f.id
              JOIN users u ON f.user_id = u.id
-             WHERE e.owner_id = ?
+             WHERE e.owner_id = $1
              ORDER BY er.created_at DESC, er.id DESC
              LIMIT 30`,
             [ownerId]

@@ -30,10 +30,11 @@ export async function logSecurityEvent({
         : "INFO";
 
     try {
-        const [result] = await pool.query(
+        const result = await pool.query(
             `INSERT INTO security_audit_logs (
                 user_id, actor_role, event_type, severity, entity_type, entity_id, ip_address, details
-             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+             ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             RETURNING id`,
             [
                 userId ? Number(userId) : null,
                 actorRole ? String(actorRole).slice(0, 30) : null,
@@ -45,7 +46,7 @@ export async function logSecurityEvent({
                 details ? String(details).slice(0, 500) : null
             ]
         );
-        return result.insertId || null;
+        return result.rows[0]?.id || null;
     } catch (err) {
         console.warn("[SecurityAudit] Non-blocking log warning:", err.message || err);
         return null;
@@ -67,12 +68,12 @@ export async function monitorFailedLogin({ userId = null, identifier = "", ipAdd
     });
 
     try {
-        const [rows] = await pool.query(
-            `SELECT COUNT(*) AS cnt
+        const { rows } = await pool.query(
+            `SELECT COUNT(*)::int AS cnt
              FROM security_audit_logs
              WHERE event_type = 'LOGIN_FAILED'
-               AND created_at > DATE_SUB(NOW(), INTERVAL 15 MINUTE)
-               AND (user_id = ? OR ip_address = ?)`,
+               AND created_at > NOW() - INTERVAL '15 minutes'
+               AND (user_id = $1 OR ip_address = $2)`,
             [userId || -1, ipAddress || ""]
         );
         const count = Number(rows[0]?.cnt || 0);
@@ -121,10 +122,10 @@ export async function monitorBookingBurst({ farmerId, farmerUserId, equipmentId,
     });
 
     try {
-        const [rows] = await pool.query(
-            `SELECT COUNT(*) AS cnt
+        const { rows } = await pool.query(
+            `SELECT COUNT(*)::int AS cnt
              FROM bookings
-             WHERE farmer_id = ? AND created_at > DATE_SUB(NOW(), INTERVAL 10 MINUTE)`,
+             WHERE farmer_id = $1 AND created_at > NOW() - INTERVAL '10 minutes'`,
             [farmerId]
         );
         const burstCount = Number(rows[0]?.cnt || 0);

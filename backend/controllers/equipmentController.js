@@ -41,7 +41,7 @@ function validateAndNormalizeDriverInput(body = {}, existingEq = null) {
         return {
             provided: true,
             data: {
-                driver_service_available: 0,
+                driver_service_available: false,
                 driver_charge: 0,
                 driver_charge_type: "PER_DAY",
                 driver_details: null,
@@ -83,7 +83,7 @@ function validateAndNormalizeDriverInput(body = {}, existingEq = null) {
     return {
         provided: true,
         data: {
-            driver_service_available: 1,
+            driver_service_available: true,
             driver_charge: Number(charge.toFixed(2)),
             driver_charge_type: rawType,
             driver_details: details,
@@ -140,7 +140,7 @@ async function resolveCallerLocationCoordinates(req) {
     if (["AREA_ADMIN", "SUPER_ADMIN"].includes(role) && req.query?.farmer_id) {
         const assistedFarmerId = parsePositiveInt(req.query.farmer_id);
         if (assistedFarmerId) {
-            const [fRows] = await pool.query(
+            const { rows: fRows } = await pool.query(
                 `SELECT f.location_id, COALESCE(f.latitude, u.geo_latitude) AS lat, COALESCE(f.longitude, u.geo_longitude) AS lng,
                         COALESCE(u.geo_village, l.village) AS village, COALESCE(u.geo_mandal, l.mandal) AS mandal,
                         COALESCE(u.geo_district, l.district) AS district, COALESCE(u.geo_pin_code, l.pin_code) AS pin_code,
@@ -148,7 +148,7 @@ async function resolveCallerLocationCoordinates(req) {
                  FROM farmers f
                  JOIN users u ON u.id = f.user_id
                  LEFT JOIN locations l ON l.id = f.location_id
-                 WHERE f.id = ? LIMIT 1`,
+                 WHERE f.id = $1 LIMIT 1`,
                 [assistedFarmerId]
             );
             if (fRows.length > 0) {
@@ -173,25 +173,25 @@ async function resolveCallerLocationCoordinates(req) {
     }
 
     if (role === "FARMER") {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT f.location_id, COALESCE(f.latitude, u.geo_latitude) AS lat, COALESCE(f.longitude, u.geo_longitude) AS lng
-             FROM farmers f JOIN users u ON u.id = f.user_id WHERE f.user_id = ? LIMIT 1`,
+             FROM farmers f JOIN users u ON u.id = f.user_id WHERE f.user_id = $1 LIMIT 1`,
             [userId]
         );
         locationId = rows[0]?.location_id || null;
         directLat = rows[0]?.lat ?? null;
         directLng = rows[0]?.lng ?? null;
     } else if (role === "OWNER") {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT o.location_id, COALESCE(o.latitude, u.geo_latitude) AS lat, COALESCE(o.longitude, u.geo_longitude) AS lng
-             FROM owners o JOIN users u ON u.id = o.user_id WHERE o.user_id = ? LIMIT 1`,
+             FROM owners o JOIN users u ON u.id = o.user_id WHERE o.user_id = $1 LIMIT 1`,
             [userId]
         );
         locationId = rows[0]?.location_id || null;
         directLat = rows[0]?.lat ?? null;
         directLng = rows[0]?.lng ?? null;
     } else if (role === "AREA_ADMIN") {
-        const [rows] = await pool.query("SELECT location_id FROM area_admins WHERE user_id = ? LIMIT 1", [userId]);
+        const { rows } = await pool.query("SELECT location_id FROM area_admins WHERE user_id = $1 LIMIT 1", [userId]);
         locationId = rows[0]?.location_id || null;
     }
 
@@ -199,12 +199,12 @@ async function resolveCallerLocationCoordinates(req) {
         return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "No registered location assigned to your profile" };
     }
 
-    const [locRows] = locationId
-        ? await pool.query(
-            "SELECT id, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1",
+    const locRows = locationId
+        ? (await pool.query(
+            "SELECT id, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = $1 LIMIT 1",
             [locationId]
-        )
-        : [[]];
+        )).rows
+        : [];
 
     const loc = locRows[0] || {};
     const lat = directLat !== null && directLat !== undefined
@@ -243,10 +243,10 @@ function buildDistanceQueryParts(coords, sortBy) {
     if (coords.hasCoordinates) {
         selectDistanceSql = `CASE
             WHEN COALESCE(e.pickup_latitude, l.latitude) IS NOT NULL AND COALESCE(e.pickup_longitude, l.longitude) IS NOT NULL THEN
-                ROUND(6371 * ACOS(LEAST(1.0, GREATEST(-1.0,
-                    COS(RADIANS(?)) * COS(RADIANS(COALESCE(e.pickup_latitude, l.latitude))) * COS(RADIANS(COALESCE(e.pickup_longitude, l.longitude)) - RADIANS(?)) +
-                    SIN(RADIANS(?)) * SIN(RADIANS(COALESCE(e.pickup_latitude, l.latitude)))
-                ))), 1)
+                ROUND((6371 * ACOS(LEAST(1.0, GREATEST(-1.0,
+                    COS(RADIANS($1::double precision)) * COS(RADIANS(COALESCE(e.pickup_latitude, l.latitude)::double precision)) * COS(RADIANS(COALESCE(e.pickup_longitude, l.longitude)::double precision) - RADIANS($2::double precision)) +
+                    SIN(RADIANS($3::double precision)) * SIN(RADIANS(COALESCE(e.pickup_latitude, l.latitude)::double precision))
+                ))))::numeric, 1)
             ELSE NULL
         END AS distance_km`;
         selectParams.push(coords.latitude, coords.longitude, coords.latitude);
@@ -294,11 +294,16 @@ export const updateEquipmentStatus = async (req, res) => {
             });
         }
 
-        const [equipment] = await pool.query(
+        const eqIdNum = parsePositiveInt(equipmentId);
+        if (!eqIdNum) {
+            return res.status(400).json({ success: false, message: "Invalid equipment ID" });
+        }
+
+        const { rows: equipment } = await pool.query(
             `SELECT id, owner_id, location_id, status, verification_status
              FROM equipment
-             WHERE id = ?`,
-            [equipmentId]
+             WHERE id = $1`,
+            [eqIdNum]
         );
 
         if (equipment.length === 0) {
@@ -353,10 +358,10 @@ export const updateEquipmentStatus = async (req, res) => {
 
         // 3. Prevent manually changing status to BOOKED or IN_USE outside booking/inspection workflows
         if (status === "BOOKED" || status === "IN_USE") {
-            const [activeBookings] = await pool.query(
+            const { rows: activeBookings } = await pool.query(
                 `SELECT id FROM bookings
-                 WHERE equipment_id = ? AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')`,
-                [equipmentId]
+                 WHERE equipment_id = $1 AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')`,
+                [eqIdNum]
             );
             if (activeBookings.length === 0) {
                 return res.status(400).json({
@@ -368,10 +373,10 @@ export const updateEquipmentStatus = async (req, res) => {
 
         // 4. Prevent changing status to AVAILABLE if there is an active rental in progress
         if (status === "AVAILABLE") {
-            const [inProgressBookings] = await pool.query(
+            const { rows: inProgressBookings } = await pool.query(
                 `SELECT id FROM bookings
-                 WHERE equipment_id = ? AND status = 'IN_PROGRESS'`,
-                [equipmentId]
+                 WHERE equipment_id = $1 AND status = 'IN_PROGRESS'`,
+                [eqIdNum]
             );
             if (inProgressBookings.length > 0) {
                 return res.status(400).json({
@@ -383,9 +388,9 @@ export const updateEquipmentStatus = async (req, res) => {
 
         await pool.query(
             `UPDATE equipment
-             SET status = ?
-             WHERE id = ?`,
-            [status, equipmentId]
+             SET status = $1
+             WHERE id = $2`,
+            [status, eqIdNum]
         );
 
         return res.status(200).json({
@@ -418,7 +423,7 @@ export const getEquipmentById = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid equipment ID" });
         }
 
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT
                 e.id,
                 e.name,
@@ -456,27 +461,20 @@ export const getEquipmentById = async (req, res) => {
                 e.pickup_latitude,
                 e.pickup_longitude,
                 e.pickup_location_source,
-                e.driver_service_available,
-                e.driver_charge,
-                e.driver_charge_type,
-                e.driver_details,
-                e.driver_count,
-                e.driver_available_schedule,
-                e.driver_unavailable_dates,
                 o.user_id AS owner_user_id,
                 e.verified_by,
                 e.verified_at,
                 e.verification_remarks,
                 e.created_at,
                 e.updated_at,
-                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
-                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews
+                COALESCE((SELECT ROUND(AVG(er.rating)::numeric, 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*)::int FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
              LEFT JOIN owners o ON e.owner_id = o.id
              LEFT JOIN users ou ON o.user_id = ou.id
-             WHERE e.id = ?`,
+             WHERE e.id = $1`,
             [eqId]
         );
 
@@ -488,10 +486,10 @@ export const getEquipmentById = async (req, res) => {
         }
 
         // Fetch associated media
-        const [media] = await pool.query(
+        const { rows: media } = await pool.query(
             `SELECT id, media_type, file_url, public_id, created_at
              FROM equipment_media
-             WHERE equipment_id = ?
+             WHERE equipment_id = $1
              ORDER BY created_at DESC`,
             [eqId]
         );
@@ -558,7 +556,7 @@ export const getAvailableEquipment = async (req, res) => {
         const { sort_by } = req.query || {};
         const { selectDistanceSql, selectParams, orderBySql, sortMode } = buildDistanceQueryParts(coords, sort_by);
 
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT
                 e.id,
                 e.name,
@@ -587,8 +585,8 @@ export const getAvailableEquipment = async (req, res) => {
                 l.latitude,
                 l.longitude,
                 ${selectDistanceSql},
-                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
-                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
+                COALESCE((SELECT ROUND(AVG(er.rating)::numeric, 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*)::int FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
@@ -672,13 +670,13 @@ export const updateEquipmentVerification = async (req, res) => {
             ? trimmedRemarks
             : (trimmedRemarks || null);
 
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT e.id, e.name, e.status, e.location_id, ou.id AS owner_user_id, ou.email AS owner_email, ou.full_name AS owner_name
              FROM equipment e
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE e.id = ?`,
-            [equipmentId]
+             WHERE e.id = $1`,
+            [Number(equipmentId)]
         );
 
         if (equipment.length === 0) {
@@ -709,9 +707,9 @@ export const updateEquipmentVerification = async (req, res) => {
         const verifiedBy = user.id;
 
         if (verification_status === "VERIFIED") {
-            const [mediaCountRows] = await pool.query(
-                "SELECT COUNT(*) AS cnt FROM equipment_media WHERE equipment_id = ?",
-                [equipmentId]
+            const { rows: mediaCountRows } = await pool.query(
+                "SELECT COUNT(*)::int AS cnt FROM equipment_media WHERE equipment_id = $1",
+                [Number(equipmentId)]
             );
             if (Number(mediaCountRows[0]?.cnt || 0) === 0) {
                 return res.status(400).json({
@@ -733,18 +731,18 @@ export const updateEquipmentVerification = async (req, res) => {
         await pool.query(
             `UPDATE equipment
              SET
-                verification_status = ?,
-                status = ?,
-                verified_by = ?,
+                verification_status = $1,
+                status = $2,
+                verified_by = $3,
                 verified_at = CURRENT_TIMESTAMP,
-                verification_remarks = ?
-             WHERE id = ?`,
+                verification_remarks = $4
+             WHERE id = $5`,
             [
                 verification_status,
                 newStatus,
                 verifiedBy,
                 persistedRemarks,
-                equipmentId
+                Number(equipmentId)
             ]
         );
 
@@ -812,7 +810,7 @@ export const updateEquipmentVerification = async (req, res) => {
  */
 export const createEquipment = async (req, res) => {
     const uploadedCloudinaryAssets = [];
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const {
             location_id,
@@ -827,8 +825,8 @@ export const createEquipment = async (req, res) => {
         // Strictly resolve owner_id from authenticated session
         let effectiveOwnerId = req.user.owner_id;
         if (!effectiveOwnerId) {
-            const [ownerRows] = await connection.query(
-                "SELECT id, location_id FROM owners WHERE user_id = ?",
+            const { rows: ownerRows } = await connection.query(
+                "SELECT id, location_id FROM owners WHERE user_id = $1",
                 [req.user.id]
             );
             if (ownerRows.length === 0) {
@@ -885,8 +883,8 @@ export const createEquipment = async (req, res) => {
             });
         }
 
-        const [location] = await connection.query(
-            "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = ?",
+        const { rows: location } = await connection.query(
+            "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = $1",
             [effectiveLocationId]
         );
 
@@ -914,7 +912,7 @@ export const createEquipment = async (req, res) => {
             });
         }
         const driverData = driverCheck.data || {
-            driver_service_available: 0,
+            driver_service_available: false,
             driver_charge: 0,
             driver_charge_type: "PER_DAY",
             driver_details: null,
@@ -923,8 +921,8 @@ export const createEquipment = async (req, res) => {
             driver_unavailable_dates: JSON.stringify([])
         };
 
-        const [category] = await connection.query(
-            "SELECT id, name FROM equipment_categories WHERE id = ? AND status = 'ACTIVE'",
+        const { rows: category } = await connection.query(
+            "SELECT id, name FROM equipment_categories WHERE id = $1 AND status = 'ACTIVE'",
             [category_id]
         );
 
@@ -954,9 +952,9 @@ export const createEquipment = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [result] = await connection.query(
+        const result = await connection.query(
             `INSERT INTO equipment (
                     owner_id,
                     location_id,
@@ -984,7 +982,8 @@ export const createEquipment = async (req, res) => {
                     status,
                     verification_status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNDER_INSPECTION', 'PENDING')`,
+                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, 'UNDER_INSPECTION', 'PENDING')
+                RETURNING id`,
             [
                 effectiveOwnerId,
                 effectiveLocationId,
@@ -1002,7 +1001,7 @@ export const createEquipment = async (req, res) => {
                 description ? String(description).trim() : null,
                 numPricePerHour,
                 numPricePerDay,
-                driverData.driver_service_available,
+                Boolean(driverData.driver_service_available),
                 driverData.driver_charge,
                 driverData.driver_charge_type,
                 driverData.driver_details,
@@ -1011,22 +1010,24 @@ export const createEquipment = async (req, res) => {
                 driverData.driver_unavailable_dates
             ]
         );
+        const createdEqId = result.rows[0].id;
 
         const createdMediaRows = [];
         for (const asset of uploadedCloudinaryAssets) {
-            const [mediaIns] = await connection.query(
+            const mediaIns = await connection.query(
                 `INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by)
-                 VALUES (?, ?, ?, ?, ?)`,
-                [result.insertId, asset.mediaType, asset.secureUrl, asset.publicId, req.user.id]
+                 VALUES ($1, $2, $3, $4, $5)
+                 RETURNING id`,
+                [createdEqId, asset.mediaType, asset.secureUrl, asset.publicId, req.user.id]
             );
             createdMediaRows.push({
-                id: mediaIns.insertId,
+                id: mediaIns.rows[0].id,
                 mediaType: asset.mediaType,
                 fileUrl: asset.secureUrl
             });
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         await Promise.allSettled([
             createNotification({
@@ -1039,9 +1040,9 @@ export const createEquipment = async (req, res) => {
                 category: "EQUIPMENT",
                 priority: "INFO",
                 relatedEntityType: "EQUIPMENT",
-                relatedEntityId: result.insertId,
+                relatedEntityId: createdEqId,
                 actionUrl: "/owner/equipment",
-                dedupKey: `eq-sub-${result.insertId}`
+                dedupKey: `eq-sub-${createdEqId}`
             }),
             notifyLocationAreaAdmins(effectiveLocationId, {
                 title: `New Equipment Waiting for Approval: ${trimmedName}`,
@@ -1052,9 +1053,9 @@ export const createEquipment = async (req, res) => {
                 category: "EQUIPMENT",
                 priority: "ACTION",
                 relatedEntityType: "EQUIPMENT",
-                relatedEntityId: result.insertId,
+                relatedEntityId: createdEqId,
                 actionUrl: "/area-admin/equipment-verification",
-                dedupKey: `eq-aa-pending-${result.insertId}`
+                dedupKey: `eq-aa-pending-${createdEqId}`
             })
         ]);
 
@@ -1062,7 +1063,7 @@ export const createEquipment = async (req, res) => {
             success: true,
             message: "Equipment submitted successfully for Area Admin approval",
             data: {
-                equipmentId: result.insertId,
+                equipmentId: createdEqId,
                 ownerId: Number(effectiveOwnerId),
                 locationId: Number(effectiveLocationId),
                 name: trimmedName,
@@ -1082,7 +1083,7 @@ export const createEquipment = async (req, res) => {
 
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
@@ -1138,14 +1139,19 @@ export const updateEquipment = async (req, res) => {
             pickup_location_source
         ].some((v) => v !== undefined);
 
-        const [equipment] = await pool.query(
+        const eqIdNum = parsePositiveInt(equipmentId);
+        if (!eqIdNum) {
+            return res.status(400).json({ success: false, message: "Invalid equipment ID" });
+        }
+
+        const { rows: equipment } = await pool.query(
             `SELECT id, owner_id, location_id, name, category_id, equipment_type,
                     pickup_address, pickup_village, pickup_mandal, pickup_district,
                     pickup_pin_code, pickup_latitude, pickup_longitude, pickup_location_source,
                     driver_service_available, driver_charge, driver_charge_type,
                     driver_details, driver_count, driver_available_schedule, driver_unavailable_dates
-             FROM equipment WHERE id = ?`,
-            [equipmentId]
+             FROM equipment WHERE id = $1`,
+            [eqIdNum]
         );
 
         if (equipment.length === 0) {
@@ -1193,6 +1199,10 @@ export const updateEquipment = async (req, res) => {
 
         const fields = [];
         const values = [];
+        const setField = (col, val) => {
+            values.push(val);
+            fields.push(`${col} = $${values.length}`);
+        };
         let effectiveLocRow = null;
 
         if (location_id !== undefined) {
@@ -1200,16 +1210,15 @@ export const updateEquipment = async (req, res) => {
             if (!locId) {
                 return res.status(400).json({ success: false, message: "Invalid location_id" });
             }
-            const [location] = await pool.query(
-                "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = ?",
+            const { rows: location } = await pool.query(
+                "SELECT id, village, mandal, district, pin_code, latitude, longitude FROM locations WHERE id = $1",
                 [locId]
             );
             if (location.length === 0) {
                 return res.status(404).json({ success: false, message: "Location not found" });
             }
             effectiveLocRow = location[0];
-            fields.push("location_id = ?");
-            values.push(locId);
+            setField("location_id", locId);
         }
 
         let pickupDataForPropagation = null;
@@ -1230,26 +1239,14 @@ export const updateEquipment = async (req, res) => {
             }
             const pd = pickupCheck.data;
             pickupDataForPropagation = pd;
-            fields.push(
-                "pickup_address = ?",
-                "pickup_village = ?",
-                "pickup_mandal = ?",
-                "pickup_district = ?",
-                "pickup_pin_code = ?",
-                "pickup_latitude = ?",
-                "pickup_longitude = ?",
-                "pickup_location_source = ?"
-            );
-            values.push(
-                pd.pickup_address,
-                pd.pickup_village,
-                pd.pickup_mandal,
-                pd.pickup_district,
-                pd.pickup_pin_code,
-                pd.pickup_latitude,
-                pd.pickup_longitude,
-                pd.pickup_location_source
-            );
+            setField("pickup_address", pd.pickup_address);
+            setField("pickup_village", pd.pickup_village);
+            setField("pickup_mandal", pd.pickup_mandal);
+            setField("pickup_district", pd.pickup_district);
+            setField("pickup_pin_code", pd.pickup_pin_code);
+            setField("pickup_latitude", pd.pickup_latitude);
+            setField("pickup_longitude", pd.pickup_longitude);
+            setField("pickup_location_source", pd.pickup_location_source);
         }
 
         if (category_id !== undefined) {
@@ -1257,15 +1254,13 @@ export const updateEquipment = async (req, res) => {
             if (!catId) {
                 return res.status(400).json({ success: false, message: "Invalid category_id" });
             }
-            const [catRows] = await pool.query("SELECT id, name FROM equipment_categories WHERE id = ? AND status = 'ACTIVE'", [catId]);
+            const { rows: catRows } = await pool.query("SELECT id, name FROM equipment_categories WHERE id = $1 AND status = 'ACTIVE'", [catId]);
             if (catRows.length === 0) {
                 return res.status(404).json({ success: false, message: "Equipment category not found or inactive" });
             }
-            fields.push("category_id = ?");
-            values.push(catId);
+            setField("category_id", catId);
             if (equipment_type === undefined) {
-                fields.push("equipment_type = ?");
-                values.push(catRows[0].name);
+                setField("equipment_type", catRows[0].name);
             }
         }
 
@@ -1274,8 +1269,7 @@ export const updateEquipment = async (req, res) => {
             if (trimmedName.length < 2 || trimmedName.length > 150) {
                 return res.status(400).json({ success: false, message: "Equipment name must be between 2 and 150 characters" });
             }
-            fields.push("name = ?");
-            values.push(trimmedName);
+            setField("name", trimmedName);
         }
 
         if (equipment_type !== undefined) {
@@ -1283,13 +1277,11 @@ export const updateEquipment = async (req, res) => {
             if (!trimmedType || trimmedType.length > 100) {
                 return res.status(400).json({ success: false, message: "equipment_type must be between 1 and 100 characters" });
             }
-            fields.push("equipment_type = ?");
-            values.push(trimmedType);
+            setField("equipment_type", trimmedType);
         }
 
         if (description !== undefined) {
-            fields.push("description = ?");
-            values.push(description ? String(description).trim() : null);
+            setField("description", description ? String(description).trim() : null);
         }
 
         if (price_per_day !== undefined) {
@@ -1297,64 +1289,50 @@ export const updateEquipment = async (req, res) => {
             if (isNaN(numDay) || numDay <= 0) {
                 return res.status(400).json({ success: false, message: "price_per_day must be a positive number greater than 0" });
             }
-            fields.push("price_per_day = ?");
-            values.push(numDay);
+            setField("price_per_day", numDay);
         }
 
         if (price_per_hour !== undefined) {
             if (price_per_hour === null || price_per_hour === "") {
-                fields.push("price_per_hour = ?");
-                values.push(null);
+                setField("price_per_hour", null);
             } else {
                 const numHour = Number(price_per_hour);
                 if (isNaN(numHour) || numHour <= 0) {
                     return res.status(400).json({ success: false, message: "price_per_hour must be a positive number greater than 0" });
                 }
-                fields.push("price_per_hour = ?");
-                values.push(numHour);
+                setField("price_per_hour", numHour);
             }
         }
 
         if (driverCheck.provided && driverCheck.data) {
             const dd = driverCheck.data;
-            fields.push(
-                "driver_service_available = ?",
-                "driver_charge = ?",
-                "driver_charge_type = ?",
-                "driver_details = ?",
-                "driver_count = ?",
-                "driver_available_schedule = ?",
-                "driver_unavailable_dates = ?"
-            );
-            values.push(
-                dd.driver_service_available,
-                dd.driver_charge,
-                dd.driver_charge_type,
-                dd.driver_details,
-                dd.driver_count,
-                dd.driver_available_schedule,
-                dd.driver_unavailable_dates
-            );
+            setField("driver_service_available", Boolean(dd.driver_service_available));
+            setField("driver_charge", dd.driver_charge);
+            setField("driver_charge_type", dd.driver_charge_type);
+            setField("driver_details", dd.driver_details);
+            setField("driver_count", dd.driver_count);
+            setField("driver_available_schedule", dd.driver_available_schedule);
+            setField("driver_unavailable_dates", dd.driver_unavailable_dates);
         }
 
-        values.push(equipmentId);
+        values.push(eqIdNum);
 
         await pool.query(
             `UPDATE equipment
              SET ${fields.join(", ")}
-             WHERE id = ?`,
+             WHERE id = $${values.length}`,
             values
         );
 
         let affectedBookingsCount = 0;
         if (pickupDataForPropagation && hasPickupLocationChanged(eq, pickupDataForPropagation)) {
-            const [activeBookings] = await pool.query(
+            const { rows: activeBookings } = await pool.query(
                 `SELECT b.id, f.user_id AS farmer_user_id, fu.email AS farmer_email, fu.full_name AS farmer_name
                  FROM bookings b
                  JOIN farmers f ON b.farmer_id = f.id
                  JOIN users fu ON f.user_id = fu.id
-                 WHERE b.equipment_id = ? AND b.status IN ('ACCEPTED', 'CONFIRMED')`,
-                [equipmentId]
+                 WHERE b.equipment_id = $1 AND b.status IN ('ACCEPTED', 'CONFIRMED')`,
+                [eqIdNum]
             );
             affectedBookingsCount = activeBookings.length;
 
@@ -1368,9 +1346,9 @@ export const updateEquipment = async (req, res) => {
                     new_latitude, new_longitude,
                     location_source, affected_bookings_count
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
                 [
-                    Number(equipmentId),
+                    eqIdNum,
                     req.user.id,
                     eq.pickup_address || null,
                     eq.pickup_village || null,
@@ -1393,15 +1371,15 @@ export const updateEquipment = async (req, res) => {
             if (activeBookings.length > 0) {
                 await pool.query(
                     `UPDATE bookings
-                     SET pickup_change_pending = 1,
-                         pending_pickup_address = ?,
-                         pending_pickup_village = ?,
-                         pending_pickup_mandal = ?,
-                         pending_pickup_district = ?,
-                         pending_pickup_pin_code = ?,
-                         pending_pickup_latitude = ?,
-                         pending_pickup_longitude = ?
-                     WHERE equipment_id = ? AND status IN ('ACCEPTED', 'CONFIRMED')`,
+                     SET pickup_change_pending = TRUE,
+                         pending_pickup_address = $1,
+                         pending_pickup_village = $2,
+                         pending_pickup_mandal = $3,
+                         pending_pickup_district = $4,
+                         pending_pickup_pin_code = $5,
+                         pending_pickup_latitude = $6,
+                         pending_pickup_longitude = $7
+                     WHERE equipment_id = $8 AND status IN ('ACCEPTED', 'CONFIRMED')`,
                     [
                         pickupDataForPropagation.pickup_address,
                         pickupDataForPropagation.pickup_village,
@@ -1410,7 +1388,7 @@ export const updateEquipment = async (req, res) => {
                         pickupDataForPropagation.pickup_pin_code,
                         pickupDataForPropagation.pickup_latitude,
                         pickupDataForPropagation.pickup_longitude,
-                        equipmentId
+                        eqIdNum
                     ]
                 );
 
@@ -1449,7 +1427,7 @@ export const updateEquipment = async (req, res) => {
             }
         }
 
-        const [updatedEquipment] = await pool.query(
+        const { rows: updatedEquipment } = await pool.query(
             `SELECT
                 id,
                 owner_id,
@@ -1475,8 +1453,8 @@ export const updateEquipment = async (req, res) => {
                 created_at,
                 updated_at
              FROM equipment
-             WHERE id = ?`,
-            [equipmentId]
+             WHERE id = $1`,
+            [eqIdNum]
         );
 
         return res.status(200).json({
@@ -1512,10 +1490,10 @@ export const deleteEquipment = async (req, res) => {
             });
         }
 
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT id, owner_id
              FROM equipment
-             WHERE id = ?`,
+             WHERE id = $1`,
             [eqId]
         );
 
@@ -1538,11 +1516,11 @@ export const deleteEquipment = async (req, res) => {
         }
 
         // Prevent deletion if there are active bookings
-        const [activeBookings] = await pool.query(
+        const { rows: activeBookings } = await pool.query(
             `SELECT id FROM bookings
-             WHERE equipment_id = ?
+             WHERE equipment_id = $1
              AND status IN ('PENDING', 'ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')`,
-            [equipmentId]
+            [eqId]
         );
 
         if (activeBookings.length > 0) {
@@ -1553,12 +1531,12 @@ export const deleteEquipment = async (req, res) => {
         }
 
         // Prevent deletion if there are active disputes
-        const [activeDisputes] = await pool.query(
+        const { rows: activeDisputes } = await pool.query(
             `SELECT rd.id FROM refund_disputes rd
              JOIN bookings b ON rd.booking_id = b.id
-             WHERE b.equipment_id = ?
+             WHERE b.equipment_id = $1
                AND rd.status IN ('OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED', 'ESCALATED_TO_SUPER_ADMIN')`,
-            [equipmentId]
+            [eqId]
         );
 
         if (activeDisputes.length > 0) {
@@ -1569,9 +1547,9 @@ export const deleteEquipment = async (req, res) => {
         }
 
         // Prevent deletion if historical bookings exist (FK integrity)
-        const [historicalBookings] = await pool.query(
-            `SELECT id FROM bookings WHERE equipment_id = ? LIMIT 1`,
-            [equipmentId]
+        const { rows: historicalBookings } = await pool.query(
+            `SELECT id FROM bookings WHERE equipment_id = $1 LIMIT 1`,
+            [eqId]
         );
 
         if (historicalBookings.length > 0) {
@@ -1582,11 +1560,11 @@ export const deleteEquipment = async (req, res) => {
         }
 
         // 1. Fetch and destroy all associated media in Cloudinary
-        const [mediaItems] = await pool.query(
+        const { rows: mediaItems } = await pool.query(
             `SELECT id, public_id, media_type
              FROM equipment_media
-             WHERE equipment_id = ?`,
-            [equipmentId]
+             WHERE equipment_id = $1`,
+            [eqId]
         );
 
         for (const item of mediaItems) {
@@ -1599,10 +1577,10 @@ export const deleteEquipment = async (req, res) => {
         }
 
         // 2. Delete equipment media rows
-        await pool.query("DELETE FROM equipment_media WHERE equipment_id = ?", [equipmentId]);
+        await pool.query("DELETE FROM equipment_media WHERE equipment_id = $1", [eqId]);
 
         // 3. Delete equipment row
-        await pool.query("DELETE FROM equipment WHERE id = ?", [equipmentId]);
+        await pool.query("DELETE FROM equipment WHERE id = $1", [eqId]);
 
         return res.status(200).json({
             success: true,
@@ -1647,91 +1625,74 @@ export const searchEquipment = async (req, res) => {
         const coords = await resolveCallerLocationCoordinates(req);
         const { selectDistanceSql, selectParams, orderBySql, sortMode } = buildDistanceQueryParts(coords, sort_by);
 
-        let whereSql = `
+        const buildWhere = (startIdx = 1) => {
+            let idx = startIdx;
+            let sql = `
             WHERE e.status = 'AVAILABLE'
               AND e.verification_status = 'VERIFIED'
         `;
+            const vals = [];
+            const pushCond = (condBuilder, val) => {
+                vals.push(val);
+                sql += condBuilder(`$${idx++}`);
+            };
 
-        const values = [];
-
-        if (category_id) {
-            const catId = parsePositiveInt(category_id);
-            if (catId) {
-                whereSql += ` AND e.category_id = ?`;
-                values.push(catId);
+            if (category_id) {
+                const catId = parsePositiveInt(category_id);
+                if (catId) pushCond((p) => ` AND e.category_id = ${p}`, catId);
             }
-        }
-
-        if (equipment_type && equipment_type.trim()) {
-            whereSql += ` AND LOWER(e.equipment_type) = LOWER(?)`;
-            values.push(equipment_type.trim());
-        }
-
-        if (location_id) {
-            const locId = parsePositiveInt(location_id);
-            if (locId) {
-                whereSql += ` AND e.location_id = ?`;
-                values.push(locId);
+            if (equipment_type && equipment_type.trim()) {
+                pushCond((p) => ` AND LOWER(e.equipment_type) = LOWER(${p})`, equipment_type.trim());
             }
-        }
-
-        if (state && state.trim()) {
-            whereSql += ` AND LOWER(l.state) = LOWER(?)`;
-            values.push(state.trim());
-        }
-
-        if (district && district.trim()) {
-            whereSql += ` AND LOWER(l.district) = LOWER(?)`;
-            values.push(district.trim());
-        }
-
-        if (mandal && mandal.trim()) {
-            whereSql += ` AND LOWER(l.mandal) = LOWER(?)`;
-            values.push(mandal.trim());
-        }
-
-        if (village && village.trim()) {
-            whereSql += ` AND LOWER(l.village) = LOWER(?)`;
-            values.push(village.trim());
-        }
-
-        if (min_price_per_day !== undefined && min_price_per_day !== "") {
-            const minP = Number(min_price_per_day);
-            if (!isNaN(minP)) {
-                whereSql += ` AND e.price_per_day >= ?`;
-                values.push(minP);
+            if (location_id) {
+                const locId = parsePositiveInt(location_id);
+                if (locId) pushCond((p) => ` AND e.location_id = ${p}`, locId);
             }
-        }
-
-        if (max_price_per_day !== undefined && max_price_per_day !== "") {
-            const maxP = Number(max_price_per_day);
-            if (!isNaN(maxP)) {
-                whereSql += ` AND e.price_per_day <= ?`;
-                values.push(maxP);
+            if (state && state.trim()) {
+                pushCond((p) => ` AND LOWER(l.state) = LOWER(${p})`, state.trim());
             }
-        }
+            if (district && district.trim()) {
+                pushCond((p) => ` AND LOWER(l.district) = LOWER(${p})`, district.trim());
+            }
+            if (mandal && mandal.trim()) {
+                pushCond((p) => ` AND LOWER(l.mandal) = LOWER(${p})`, mandal.trim());
+            }
+            if (village && village.trim()) {
+                pushCond((p) => ` AND LOWER(l.village) = LOWER(${p})`, village.trim());
+            }
+            if (min_price_per_day !== undefined && min_price_per_day !== "") {
+                const minP = Number(min_price_per_day);
+                if (!isNaN(minP)) pushCond((p) => ` AND e.price_per_day >= ${p}`, minP);
+            }
+            if (max_price_per_day !== undefined && max_price_per_day !== "") {
+                const maxP = Number(max_price_per_day);
+                if (!isNaN(maxP)) pushCond((p) => ` AND e.price_per_day <= ${p}`, maxP);
+            }
+            if (name && name.trim()) {
+                pushCond((p) => ` AND e.name ILIKE ${p}`, `%${name.trim()}%`);
+            }
+            return { sql, vals, nextIdx: idx };
+        };
 
-        if (name && name.trim()) {
-            whereSql += ` AND e.name LIKE ?`;
-            values.push(`%${name.trim()}%`);
-        }
+        const countWhere = buildWhere(1);
+        const dataWhere = buildWhere(1 + selectParams.length);
 
         const pageNum = Math.max(Number(page) || 1, 1);
         const limitNum = Math.min(Math.max(Number(limit) || 20, 1), 100);
         const offset = (pageNum - 1) * limitNum;
 
         // Total count query
-        const [countRows] = await pool.query(
-            `SELECT COUNT(*) AS total
+        const { rows: countRows } = await pool.query(
+            `SELECT COUNT(*)::int AS total
              FROM equipment e
              LEFT JOIN locations l ON e.location_id = l.id
-             ${whereSql}`,
-            values
+             ${countWhere.sql}`,
+            countWhere.vals
         );
         const total = countRows[0].total;
 
         // Data query with distance calculation, thumbnail subquery, and location coordinates
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT
                 e.id,
                 e.owner_id,
@@ -1769,18 +1730,18 @@ export const searchEquipment = async (req, res) => {
                 l.latitude,
                 l.longitude,
                 ${selectDistanceSql},
-                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
-                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
+                COALESCE((SELECT ROUND(AVG(er.rating)::numeric, 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*)::int FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN locations l ON e.location_id = l.id
              LEFT JOIN owners o ON e.owner_id = o.id
              LEFT JOIN users ou ON o.user_id = ou.id
-             ${whereSql}
+             ${dataWhere.sql}
              ORDER BY ${orderBySql}
-             LIMIT ? OFFSET ?`,
-            [...selectParams, ...values, limitNum, offset]
+             LIMIT $${dataWhere.nextIdx} OFFSET $${dataWhere.nextIdx + 1}`,
+            [...selectParams, ...dataWhere.vals, limitNum, offset]
         );
 
         const normalized = equipment.map((row) => ({
@@ -1824,11 +1785,16 @@ export const getEquipmentByOwner = async (req, res) => {
     try {
         const { ownerId } = req.params;
 
-        const [ownerRows] = await pool.query(
+        const ownerIdNum = parsePositiveInt(ownerId);
+        if (!ownerIdNum) {
+            return res.status(400).json({ success: false, message: "Invalid owner ID" });
+        }
+
+        const { rows: ownerRows } = await pool.query(
             `SELECT id, user_id, location_id
              FROM owners
-             WHERE id = ?`,
-            [ownerId]
+             WHERE id = $1`,
+            [ownerIdNum]
         );
 
         if (ownerRows.length === 0) {
@@ -1863,7 +1829,7 @@ export const getEquipmentByOwner = async (req, res) => {
             });
         }
 
-        const [equipment] = await pool.query(
+        const { rows: equipment } = await pool.query(
             `SELECT
                 e.id,
                 e.owner_id,
@@ -1898,16 +1864,16 @@ export const getEquipmentByOwner = async (req, res) => {
                 e.verification_remarks,
                 e.created_at,
                 e.updated_at,
-                COALESCE((SELECT ROUND(AVG(er.rating), 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
-                (SELECT COUNT(*) FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
+                COALESCE((SELECT ROUND(AVG(er.rating)::numeric, 1) FROM equipment_ratings er WHERE er.equipment_id = e.id), 0) AS average_rating,
+                (SELECT COUNT(*)::int FROM equipment_ratings er WHERE er.equipment_id = e.id) AS total_reviews,
                 (SELECT file_url FROM equipment_media em WHERE em.equipment_id = e.id AND em.media_type = 'IMAGE' ORDER BY em.id ASC LIMIT 1) AS thumbnail_url
              FROM equipment e
              LEFT JOIN equipment_categories c ON e.category_id = c.id
              LEFT JOIN owners o ON e.owner_id = o.id
              LEFT JOIN users ou ON o.user_id = ou.id
-             WHERE e.owner_id = ?
+             WHERE e.owner_id = $1
              ORDER BY e.created_at DESC`,
-            [ownerId]
+            [ownerIdNum]
         );
 
         return res.status(200).json({
@@ -1975,13 +1941,13 @@ export const getPendingVerificationEquipment = async (req, res) => {
                     message: "Area Admin has no assigned location"
                 });
             }
-            query += " AND e.location_id = ?";
+            query += " AND e.location_id = $1";
             values.push(location_id);
         }
 
         query += " ORDER BY e.created_at ASC";
 
-        const [rows] = await pool.query(query, values);
+        const { rows } = await pool.query(query, values);
 
         return res.status(200).json({
             success: true,
@@ -2020,8 +1986,8 @@ export const getEquipmentLocationHistory = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid equipmentId" });
         }
 
-        const [eqRows] = await pool.query(
-            "SELECT id, owner_id, location_id FROM equipment WHERE id = ? LIMIT 1",
+        const { rows: eqRows } = await pool.query(
+            "SELECT id, owner_id, location_id FROM equipment WHERE id = $1 LIMIT 1",
             [equipmentId]
         );
         if (eqRows.length === 0) {
@@ -2036,11 +2002,11 @@ export const getEquipmentLocationHistory = async (req, res) => {
             return res.status(403).json({ success: false, message: "Access denied outside jurisdiction" });
         }
 
-        const [history] = await pool.query(
+        const { rows: history } = await pool.query(
             `SELECT h.*, u.full_name AS changed_by_name
              FROM equipment_location_history h
              JOIN users u ON u.id = h.changed_by_user_id
-             WHERE h.equipment_id = ?
+             WHERE h.equipment_id = $1
              ORDER BY h.created_at DESC, h.id DESC
              LIMIT 30`,
             [equipmentId]
@@ -2084,12 +2050,12 @@ export const checkEquipmentAvailability = async (req, res) => {
             });
         }
 
-        const [eqRows] = await pool.query(
+        const { rows: eqRows } = await pool.query(
             `SELECT id, owner_id, name, price_per_day, status, verification_status,
                     driver_service_available, driver_charge, driver_charge_type,
                     driver_details, driver_count, driver_available_schedule, driver_unavailable_dates
              FROM equipment
-             WHERE id = ? LIMIT 1`,
+             WHERE id = $1 LIMIT 1`,
             [eqId]
         );
         if (eqRows.length === 0) {
@@ -2101,16 +2067,16 @@ export const checkEquipmentAvailability = async (req, res) => {
         const overlapParams = [eqId, end_date, start_date];
         let excludeSql = "";
         if (excludeId) {
-            excludeSql = " AND id != ?";
+            excludeSql = " AND id != $4";
             overlapParams.push(excludeId);
         }
 
-        const [eqOverlaps] = await pool.query(
+        const { rows: eqOverlaps } = await pool.query(
             `SELECT id FROM bookings
-             WHERE equipment_id = ?
+             WHERE equipment_id = $1
                AND status IN ('PENDING', 'ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
-               AND start_date < ?
-               AND end_date > ?${excludeSql}`,
+               AND start_date < $2
+               AND end_date > $3${excludeSql}`,
             overlapParams
         );
 
@@ -2197,11 +2163,11 @@ export const getOwnerDrivers = async (req, res) => {
         if (!ownerId) {
             return res.status(403).json({ success: false, message: "Owner profile required" });
         }
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT id, owner_id, driver_label, experience_summary, driver_phone_masked,
                     is_active, unavailable_dates, created_at, updated_at
              FROM owner_drivers
-             WHERE owner_id = ?
+             WHERE owner_id = $1
              ORDER BY is_active DESC, id ASC`,
             [ownerId]
         );
@@ -2241,9 +2207,10 @@ export const createOwnerDriver = async (req, res) => {
         const cleanPhone = driver_phone_masked ? String(driver_phone_masked).trim().slice(0, 20) : null;
         const cleanDates = JSON.stringify(normalizeUnavailableDates(unavailable_dates));
 
-        const [ins] = await pool.query(
+        const ins = await pool.query(
             `INSERT INTO owner_drivers (owner_id, driver_label, experience_summary, driver_phone_masked, is_active, unavailable_dates)
-             VALUES (?, ?, ?, ?, 1, ?)`,
+             VALUES ($1, $2, $3, $4, TRUE, $5)
+             RETURNING id`,
             [ownerId, cleanLabel, cleanExp, cleanPhone, cleanDates]
         );
 
@@ -2251,12 +2218,12 @@ export const createOwnerDriver = async (req, res) => {
             success: true,
             message: "Driver added to your equipment service pool",
             data: {
-                id: ins.insertId,
+                id: ins.rows[0].id,
                 owner_id: ownerId,
                 driver_label: cleanLabel,
                 experience_summary: cleanExp,
                 driver_phone_masked: cleanPhone,
-                is_active: 1,
+                is_active: true,
                 unavailable_dates: normalizeUnavailableDates(cleanDates)
             }
         });
@@ -2277,7 +2244,7 @@ export const updateOwnerDriver = async (req, res) => {
         if (!ownerId || !driverId) {
             return res.status(400).json({ success: false, message: "Invalid driver request" });
         }
-        const [rows] = await pool.query("SELECT * FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+        const { rows } = await pool.query("SELECT * FROM owner_drivers WHERE id = $1 LIMIT 1", [driverId]);
         if (rows.length === 0) {
             return res.status(404).json({ success: false, message: "Driver not found" });
         }
@@ -2294,24 +2261,24 @@ export const updateOwnerDriver = async (req, res) => {
             if (lbl.length < 2 || lbl.length > 100) {
                 return res.status(400).json({ success: false, message: "Driver label must be 2–100 characters" });
             }
-            fields.push("driver_label = ?");
             vals.push(lbl);
+            fields.push(`driver_label = $${vals.length}`);
         }
         if (experience_summary !== undefined) {
-            fields.push("experience_summary = ?");
             vals.push(experience_summary ? String(experience_summary).trim().slice(0, 200) : null);
+            fields.push(`experience_summary = $${vals.length}`);
         }
         if (driver_phone_masked !== undefined) {
-            fields.push("driver_phone_masked = ?");
             vals.push(driver_phone_masked ? String(driver_phone_masked).trim().slice(0, 20) : null);
+            fields.push(`driver_phone_masked = $${vals.length}`);
         }
         if (is_active !== undefined) {
-            fields.push("is_active = ?");
-            vals.push(parseDriverBoolean(is_active) ? 1 : 0);
+            vals.push(parseDriverBoolean(is_active));
+            fields.push(`is_active = $${vals.length}`);
         }
         if (unavailable_dates !== undefined) {
-            fields.push("unavailable_dates = ?");
             vals.push(JSON.stringify(normalizeUnavailableDates(unavailable_dates)));
+            fields.push(`unavailable_dates = $${vals.length}`);
         }
 
         if (fields.length === 0) {
@@ -2319,8 +2286,8 @@ export const updateOwnerDriver = async (req, res) => {
         }
 
         vals.push(driverId);
-        await pool.query(`UPDATE owner_drivers SET ${fields.join(", ")} WHERE id = ?`, vals);
-        const [updated] = await pool.query("SELECT * FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+        await pool.query(`UPDATE owner_drivers SET ${fields.join(", ")} WHERE id = $${vals.length}`, vals);
+        const { rows: updated } = await pool.query("SELECT * FROM owner_drivers WHERE id = $1 LIMIT 1", [driverId]);
 
         return res.status(200).json({
             success: true,
@@ -2347,14 +2314,14 @@ export const deleteOwnerDriver = async (req, res) => {
         if (!ownerId || !driverId) {
             return res.status(400).json({ success: false, message: "Invalid driverId" });
         }
-        const [rows] = await pool.query("SELECT owner_id FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+        const { rows } = await pool.query("SELECT owner_id FROM owner_drivers WHERE id = $1 LIMIT 1", [driverId]);
         if (rows.length === 0) {
             return res.status(404).json({ success: false, message: "Driver not found" });
         }
         if (Number(rows[0].owner_id) !== Number(ownerId)) {
             return res.status(403).json({ success: false, message: "Access denied" });
         }
-        await pool.query("DELETE FROM owner_drivers WHERE id = ?", [driverId]);
+        await pool.query("DELETE FROM owner_drivers WHERE id = $1", [driverId]);
         return res.status(200).json({ success: true, message: "Driver removed" });
     } catch (error) {
         console.error("deleteOwnerDriver error:", error.message || error);

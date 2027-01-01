@@ -9,18 +9,18 @@ import {
 } from "../services/notificationService.js";
 import { createNotification, notifyLocationAreaAdmins, notifySuperAdmins } from "../services/inAppNotificationService.js";
 import { extractClientIp, logSecurityEvent } from "../services/securityAuditService.js";
+import { parsePositiveInt } from "../utils/responseHelper.js";
 
 /**
  * Farmer submits advance payment for an accepted booking.
  * Access: Authenticated FARMER associated with the booking.
  */
 export const submitPayment = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { booking_id, transaction_id, payment_method } = req.body;
 
         if (!booking_id || !transaction_id || String(transaction_id).trim() === "" || !payment_method) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "booking_id, transaction_id and payment_method are required"
@@ -28,16 +28,15 @@ export const submitPayment = async (req, res) => {
         }
 
         if (!["UPI", "BANK_TRANSFER"].includes(payment_method)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Invalid payment method"
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT 
                 b.id,
                 b.farmer_id,
@@ -56,13 +55,13 @@ export const submitPayment = async (req, res) => {
             JOIN equipment e ON b.equipment_id = e.id
             JOIN owners o ON e.owner_id = o.id
             JOIN users ou ON o.user_id = ou.id
-            WHERE b.id = ?
-            FOR UPDATE`,
+            WHERE b.id = $1
+            FOR UPDATE OF b`,
             [booking_id]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Booking not found"
@@ -73,7 +72,7 @@ export const submitPayment = async (req, res) => {
 
         // IDOR Prevention: Only the farmer associated with this booking can pay
         if (booking.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to submit payment for this booking"
@@ -81,7 +80,7 @@ export const submitPayment = async (req, res) => {
         }
 
         if (booking.status !== "ACCEPTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Payment can only be submitted for an accepted booking"
@@ -93,10 +92,10 @@ export const submitPayment = async (req, res) => {
                 `UPDATE bookings
                  SET status = 'CANCELLED',
                      cancellation_reason = 'Payment deadline expired'
-                 WHERE id = ?`,
+                 WHERE id = $1`,
                 [booking_id]
             );
-            await connection.commit();
+            await connection.query("COMMIT");
 
             return res.status(400).json({
                 success: false,
@@ -104,30 +103,30 @@ export const submitPayment = async (req, res) => {
             });
         }
 
-        const [existingPayment] = await connection.query(
+        const { rows: existingPayment } = await connection.query(
             `SELECT id
              FROM booking_payments
-             WHERE booking_id = ?
+             WHERE booking_id = $1
              AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')
              FOR UPDATE`,
             [booking_id]
         );
 
         if (existingPayment.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Payment has already been submitted for this booking"
             });
         }
 
-        const [existingTxn] = await connection.query(
-            `SELECT id FROM booking_payments WHERE transaction_id = ?`,
+        const { rows: existingTxn } = await connection.query(
+            `SELECT id FROM booking_payments WHERE transaction_id = $1`,
             [transaction_id.trim()]
         );
 
         if (existingTxn.length > 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             await Promise.allSettled([
                 logSecurityEvent({
                     userId: req.user.id,
@@ -159,7 +158,7 @@ export const submitPayment = async (req, res) => {
             });
         }
 
-        const [result] = await connection.query(
+        const result = await connection.query(
             `INSERT INTO booking_payments (
                 booking_id,
                 amount,
@@ -168,7 +167,8 @@ export const submitPayment = async (req, res) => {
                 status,
                 verification_deadline
             )
-            VALUES (?, ?, ?, ?, 'PAYMENT_PENDING', DATE_ADD(NOW(), INTERVAL 2 HOUR))`,
+            VALUES ($1, $2, $3, $4, 'PAYMENT_PENDING', NOW() + INTERVAL '2 hours')
+            RETURNING id`,
             [
                 booking_id,
                 booking.advance_amount,
@@ -176,8 +176,9 @@ export const submitPayment = async (req, res) => {
                 payment_method
             ]
         );
+        const insertedPaymentId = result.rows[0].id;
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Send Email notification to owner (Event 6)
         sendPaymentSubmittedEmail({
@@ -194,33 +195,33 @@ export const submitPayment = async (req, res) => {
         if (booking.farmer_user_id) {
             paySubNotifs.push(createNotification({
                 userId: booking.farmer_user_id,
-                title: `Advance Payment Sent (#${result.insertId})`,
-                titleTe: `అడ్వాన్స్ చెల్లింపు వివరాలు పంపబడ్డాయి (#${result.insertId})`,
+                title: `Advance Payment Sent (#${insertedPaymentId})`,
+                titleTe: `అడ్వాన్స్ చెల్లింపు వివరాలు పంపబడ్డాయి (#${insertedPaymentId})`,
                 message: `Your advance payment of ₹${advText} for ${booking.equipment_name} was sent and is waiting for owner check.`,
                 messageTe: `${booking.equipment_name} కోసం ₹${advText} అడ్వాన్స్ చెల్లింపు వివరాలు పంపబడ్డాయి. యజమాని నిర్ధారణ కోసం వేచి ఉంది.`,
                 notificationType: "PAYMENT_SUBMITTED",
                 category: "PAYMENT",
                 priority: "INFO",
                 relatedEntityType: "PAYMENT",
-                relatedEntityId: result.insertId,
+                relatedEntityId: insertedPaymentId,
                 actionUrl: "/farmer/payments",
-                dedupKey: `pay-sub-frm-${result.insertId}`
+                dedupKey: `pay-sub-frm-${insertedPaymentId}`
             }));
         }
         if (booking.owner_user_id) {
             paySubNotifs.push(createNotification({
                 userId: booking.owner_user_id,
-                title: `Payment Needs Verification (#${result.insertId})`,
-                titleTe: `చెల్లింపు నిర్ధారణ అవసరం (#${result.insertId})`,
+                title: `Payment Needs Verification (#${insertedPaymentId})`,
+                titleTe: `చెల్లింపు నిర్ధారణ అవసరం (#${insertedPaymentId})`,
                 message: `Farmer sent ₹${advText} advance payment details for ${booking.equipment_name}. Please check and verify.`,
                 messageTe: `రైతు ${booking.equipment_name} కోసం ₹${advText} అడ్వాన్స్ చెల్లింపు వివరాలు పంపారు. దయచేసి సరిచూసి ఆమోదించండి.`,
                 notificationType: "PAYMENT_VERIFICATION_NEEDED",
                 category: "PAYMENT",
                 priority: "ACTION",
                 relatedEntityType: "PAYMENT",
-                relatedEntityId: result.insertId,
+                relatedEntityId: insertedPaymentId,
                 actionUrl: "/owner/payments",
-                dedupKey: `pay-sub-own-${result.insertId}`
+                dedupKey: `pay-sub-own-${insertedPaymentId}`
             }));
         }
         if (paySubNotifs.length > 0) await Promise.allSettled(paySubNotifs);
@@ -230,16 +231,16 @@ export const submitPayment = async (req, res) => {
             eventType: "PAYMENT_STATUS_CHANGED",
             severity: "INFO",
             entityType: "PAYMENT",
-            entityId: result.insertId,
+            entityId: insertedPaymentId,
             ipAddress: extractClientIp(req),
-            details: `Advance payment #${result.insertId} (${payment_method}) submitted for booking #${booking_id}`
+            details: `Advance payment #${insertedPaymentId} (${payment_method}) submitted for booking #${booking_id}`
         });
 
         return res.status(201).json({
             success: true,
             message: "Payment details submitted successfully. Waiting for owner verification.",
             data: {
-                paymentId: result.insertId,
+                paymentId: insertedPaymentId,
                 bookingId: Number(booking_id),
                 amount: Number(booking.advance_amount),
                 transactionId: transaction_id.trim(),
@@ -249,8 +250,11 @@ export const submitPayment = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
-        console.error("Submit payment error:", error.message || error);
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
 
         return res.status(500).json({
             success: false,
@@ -267,14 +271,14 @@ export const submitPayment = async (req, res) => {
  * Access: Authenticated equipment OWNER of this booking only.
  */
 export const verifyPayment = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { paymentId } = req.params;
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // Row-locking payment and booking records
-        const [payments] = await connection.query(
+        const { rows: payments } = await connection.query(
             `SELECT
                 bp.id,
                 bp.booking_id,
@@ -295,13 +299,13 @@ export const verifyPayment = async (req, res) => {
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE bp.id = ?
-             FOR UPDATE`,
+             WHERE bp.id = $1
+             FOR UPDATE OF bp`,
             [paymentId]
         );
 
         if (payments.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Payment not found"
@@ -312,7 +316,7 @@ export const verifyPayment = async (req, res) => {
 
         // Authorization check: Only authorized owner of this booking can verify
         if (payment.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to verify payment for this booking"
@@ -320,7 +324,7 @@ export const verifyPayment = async (req, res) => {
         }
 
         if (payment.status === "PAYMENT_VERIFIED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Payment has already been verified"
@@ -328,7 +332,7 @@ export const verifyPayment = async (req, res) => {
         }
 
         if (payment.status !== "PAYMENT_PENDING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Only pending payments can be verified"
@@ -336,7 +340,7 @@ export const verifyPayment = async (req, res) => {
         }
 
         if (payment.booking_status !== "ACCEPTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Booking is not in accepted status"
@@ -345,7 +349,7 @@ export const verifyPayment = async (req, res) => {
 
         // Lock booking row as well
         await connection.query(
-            "SELECT id FROM bookings WHERE id = ? FOR UPDATE",
+            "SELECT id FROM bookings WHERE id = $1 FOR UPDATE",
             [payment.booking_id]
         );
 
@@ -354,7 +358,7 @@ export const verifyPayment = async (req, res) => {
             `UPDATE booking_payments
              SET status = 'PAYMENT_VERIFIED',
                  verified_at = CURRENT_TIMESTAMP
-             WHERE id = ?`,
+             WHERE id = $1`,
             [paymentId]
         );
 
@@ -362,7 +366,7 @@ export const verifyPayment = async (req, res) => {
         await connection.query(
             `UPDATE bookings
              SET status = 'CONFIRMED'
-             WHERE id = ?`,
+             WHERE id = $1`,
             [payment.booking_id]
         );
 
@@ -370,11 +374,11 @@ export const verifyPayment = async (req, res) => {
         await connection.query(
             `UPDATE equipment
              SET status = 'BOOKED'
-             WHERE id = ? AND status = 'AVAILABLE'`,
+             WHERE id = $1 AND status = 'AVAILABLE'`,
             [payment.equipment_id]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Send Email to Farmer (Event 7, non-blocking)
         sendPaymentVerifiedEmail({
@@ -444,7 +448,11 @@ export const verifyPayment = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Verify payment error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -457,11 +465,11 @@ export const verifyPayment = async (req, res) => {
 
 /**
  * Owner rejects advance payment.
- * Protected with MySQL transactions and SELECT ... FOR UPDATE row locking.
+ * Protected with PostgreSQL transactions and SELECT ... FOR UPDATE row locking.
  * Access: Authenticated equipment OWNER of this booking only.
  */
 export const rejectPayment = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { paymentId } = req.params;
         const { reason } = req.body;
@@ -473,9 +481,9 @@ export const rejectPayment = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [payments] = await connection.query(
+        const { rows: payments } = await connection.query(
             `SELECT
                 bp.id,
                 bp.booking_id,
@@ -494,13 +502,13 @@ export const rejectPayment = async (req, res) => {
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE bp.id = ?
-             FOR UPDATE`,
+             WHERE bp.id = $1
+             FOR UPDATE OF bp`,
             [paymentId]
         );
 
         if (payments.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Payment not found"
@@ -511,7 +519,7 @@ export const rejectPayment = async (req, res) => {
 
         // Authorization check: Only authorized owner of this booking can reject
         if (payment.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to reject payment for this booking"
@@ -519,7 +527,7 @@ export const rejectPayment = async (req, res) => {
         }
 
         if (payment.status !== "PAYMENT_PENDING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Only pending payments can be rejected"
@@ -527,7 +535,7 @@ export const rejectPayment = async (req, res) => {
         }
 
         if (payment.booking_status !== "ACCEPTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Booking is not in accepted status"
@@ -535,7 +543,7 @@ export const rejectPayment = async (req, res) => {
         }
 
         await connection.query(
-            "SELECT id FROM bookings WHERE id = ? FOR UPDATE",
+            "SELECT id FROM bookings WHERE id = $1 FOR UPDATE",
             [payment.booking_id]
         );
 
@@ -543,11 +551,11 @@ export const rejectPayment = async (req, res) => {
         await connection.query(
             `UPDATE booking_payments
              SET status = 'PAYMENT_REJECTED',
-                 rejection_reason = ?,
+                 rejection_reason = $1,
                  refund_status = 'REFUND_REQUIRED',
                  refund_required_at = NOW(),
-                 refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR)
-             WHERE id = ?`,
+                 refund_deadline = NOW() + INTERVAL '24 hours'
+             WHERE id = $2`,
             [reason.trim(), paymentId]
         );
 
@@ -555,17 +563,17 @@ export const rejectPayment = async (req, res) => {
         await connection.query(
             `UPDATE bookings
              SET status = 'CANCELLED',
-                 cancellation_reason = ?
-             WHERE id = ?`,
+                 cancellation_reason = $1
+             WHERE id = $2`,
             [`Payment rejected: ${reason.trim()}`, payment.booking_id]
         );
 
         // Release equipment if no other confirmed or in-progress booking
-        const [activeBookings] = await connection.query(
+        const { rows: activeBookings } = await connection.query(
             `SELECT id FROM bookings
-             WHERE equipment_id = ?
+             WHERE equipment_id = $1
              AND status IN ('CONFIRMED', 'IN_PROGRESS')
-             AND id != ?`,
+             AND id != $2`,
             [payment.equipment_id, payment.booking_id]
         );
 
@@ -573,12 +581,12 @@ export const rejectPayment = async (req, res) => {
             await connection.query(
                 `UPDATE equipment
                  SET status = 'AVAILABLE'
-                 WHERE id = ? AND status = 'BOOKED'`,
+                 WHERE id = $1 AND status = 'BOOKED'`,
                 [payment.equipment_id]
             );
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Send Email to Farmer (Event 8, non-blocking)
         sendPaymentRejectedEmail({
@@ -635,7 +643,11 @@ export const rejectPayment = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Reject payment error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -648,11 +660,11 @@ export const rejectPayment = async (req, res) => {
 
 /**
  * Initiates/submits refund details for a rejected payment.
- * Protected with MySQL transactions and SELECT ... FOR UPDATE row locking.
+ * Protected with PostgreSQL transactions and SELECT ... FOR UPDATE row locking.
  * Access: Authorized OWNER, AREA_ADMIN (in area), SUPER_ADMIN.
  */
 export const submitRefund = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { paymentId } = req.params;
         const { refund_transaction_id } = req.body;
@@ -664,9 +676,9 @@ export const submitRefund = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [payments] = await connection.query(
+        const { rows: payments } = await connection.query(
             `SELECT
                 bp.id,
                 bp.booking_id,
@@ -687,13 +699,13 @@ export const submitRefund = async (req, res) => {
              JOIN owners o ON e.owner_id = o.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE bp.id = ?
-             FOR UPDATE`,
+             WHERE bp.id = $1
+             FOR UPDATE OF bp`,
             [paymentId]
         );
 
         if (payments.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Payment not found"
@@ -706,14 +718,14 @@ export const submitRefund = async (req, res) => {
         // Role-based Access Control
         if (user.role === "OWNER") {
             if (payment.owner_user_id !== user.id) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(403).json({
                     success: false,
                     message: "You are not authorized to submit refund for this payment"
                 });
             }
             if (!payment.refund_window_open) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(400).json({
                     success: false,
                     message: "Refund deadline has expired. Area Admin will handle the refund."
@@ -721,14 +733,14 @@ export const submitRefund = async (req, res) => {
             }
         } else if (user.role === "AREA_ADMIN") {
             if (!user.location_id || payment.location_id !== user.location_id) {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
                 return res.status(403).json({
                     success: false,
                     message: "Area Admin can only manage refunds within their assigned area"
                 });
             }
         } else if (user.role !== "SUPER_ADMIN") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to perform this action"
@@ -736,7 +748,7 @@ export const submitRefund = async (req, res) => {
         }
 
         if (payment.status !== "PAYMENT_REJECTED" && payment.refund_status !== "REFUND_REQUIRED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund can only be submitted for a rejected payment requiring refund"
@@ -744,7 +756,7 @@ export const submitRefund = async (req, res) => {
         }
 
         if (payment.refund_status === "REFUND_SUBMITTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund has already been submitted and is awaiting farmer confirmation"
@@ -752,7 +764,7 @@ export const submitRefund = async (req, res) => {
         }
 
         if (payment.refund_status === "REFUNDED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund has already been completed"
@@ -760,7 +772,7 @@ export const submitRefund = async (req, res) => {
         }
 
         if (payment.refund_status !== "REFUND_REQUIRED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund is not currently required"
@@ -770,17 +782,17 @@ export const submitRefund = async (req, res) => {
         await connection.query(
             `UPDATE booking_payments
              SET refund_status = 'REFUND_SUBMITTED',
-                 refund_transaction_id = ?,
+                 refund_transaction_id = $1,
                  refund_submitted_at = NOW(),
-                 farmer_refund_response_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR)
-             WHERE id = ?`,
+                 farmer_refund_response_deadline = NOW() + INTERVAL '24 hours'
+             WHERE id = $2`,
             [
                 refund_transaction_id.trim(),
                 paymentId
             ]
         );
 
-        const [updatedRows] = await connection.query(
+        const { rows: updatedRows } = await connection.query(
             `SELECT
                 id,
                 booking_id,
@@ -790,11 +802,11 @@ export const submitRefund = async (req, res) => {
                 refund_submitted_at,
                 farmer_refund_response_deadline
              FROM booking_payments
-             WHERE id = ?`,
+             WHERE id = $1`,
             [paymentId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Send Email to Farmer (Event 9, non-blocking)
         sendRefundInitiatedEmail({
@@ -839,7 +851,11 @@ export const submitRefund = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Submit refund error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -852,17 +868,17 @@ export const submitRefund = async (req, res) => {
 
 /**
  * Farmer confirms receipt of refund.
- * Protected with MySQL transactions and row locking.
+ * Protected with PostgreSQL transactions and row locking.
  * Access: Authenticated FARMER associated with the booking.
  */
 export const confirmRefund = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { paymentId } = req.params;
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [payments] = await connection.query(
+        const { rows: payments } = await connection.query(
             `SELECT
                 bp.id,
                 bp.booking_id,
@@ -883,13 +899,13 @@ export const confirmRefund = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE bp.id = ?
-             FOR UPDATE`,
+             WHERE bp.id = $1
+             FOR UPDATE OF bp`,
             [paymentId]
         );
 
         if (payments.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Payment not found"
@@ -900,7 +916,7 @@ export const confirmRefund = async (req, res) => {
 
         // Authorization check: Only associated farmer can confirm refund
         if (payment.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to confirm refund for this booking"
@@ -909,7 +925,7 @@ export const confirmRefund = async (req, res) => {
 
         // Prevent confirming a refund before it has been initiated
         if (payment.refund_status === "NOT_REQUIRED" || payment.refund_status === "REFUND_REQUIRED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund has not been initiated by the owner"
@@ -918,7 +934,7 @@ export const confirmRefund = async (req, res) => {
 
         // Prevent confirming the same refund multiple times
         if (payment.refund_status === "REFUNDED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund has already been confirmed"
@@ -926,7 +942,7 @@ export const confirmRefund = async (req, res) => {
         }
 
         if (payment.refund_status === "REFUND_DISPUTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund is currently under dispute and cannot be directly confirmed"
@@ -934,7 +950,7 @@ export const confirmRefund = async (req, res) => {
         }
 
         if (payment.refund_status !== "REFUND_SUBMITTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund is not awaiting farmer confirmation"
@@ -947,7 +963,7 @@ export const confirmRefund = async (req, res) => {
             payment.farmer_refund_response_deadline &&
             new Date() > new Date(payment.farmer_refund_response_deadline)
         ) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund confirmation deadline has expired. This case has been escalated to Area Admin."
@@ -958,15 +974,15 @@ export const confirmRefund = async (req, res) => {
             `UPDATE booking_payments
              SET refund_status = 'REFUNDED',
                  refund_verified_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $1`,
             [paymentId]
         );
 
         // Synchronize and close any associated dispute in refund_disputes
-        const [linkedDisputes] = await connection.query(
+        const { rows: linkedDisputes } = await connection.query(
             `SELECT id, status, resolution_outcome 
              FROM refund_disputes 
-             WHERE payment_id = ? OR booking_id = ?`,
+             WHERE payment_id = $1 OR booking_id = $2`,
             [paymentId, payment.booking_id]
         );
 
@@ -978,13 +994,13 @@ export const confirmRefund = async (req, res) => {
                          resolution_outcome = COALESCE(resolution_outcome, 'REFUND_CONFIRMED'),
                          resolved_at = COALESCE(resolved_at, NOW()),
                          admin_notes = CONCAT(COALESCE(admin_notes, ''), '\n[', NOW(), ' Farmer Refund Confirmed]: Farmer confirmed receipt of refund. Case formally closed.')
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [ld.id]
                 );
             }
         }
 
-        const [updatedRows] = await connection.query(
+        const { rows: updatedRows } = await connection.query(
             `SELECT
                 id,
                 booking_id,
@@ -993,11 +1009,11 @@ export const confirmRefund = async (req, res) => {
                 refund_submitted_at,
                 refund_verified_at
              FROM booking_payments
-             WHERE id = ?`,
+             WHERE id = $1`,
             [paymentId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         if (payment.farmer_user_id) {
             createNotification({
@@ -1048,7 +1064,11 @@ export const confirmRefund = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Confirm refund error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -1061,11 +1081,11 @@ export const confirmRefund = async (req, res) => {
 
 /**
  * Farmer disputes a submitted refund (money not received).
- * Protected with MySQL transactions and row locking.
+ * Protected with PostgreSQL transactions and row locking.
  * Access: Authenticated FARMER associated with the booking.
  */
 export const disputeRefund = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { paymentId } = req.params;
         const { reason } = req.body;
@@ -1077,9 +1097,9 @@ export const disputeRefund = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [payments] = await connection.query(
+        const { rows: payments } = await connection.query(
             `SELECT
                 bp.id,
                 bp.booking_id,
@@ -1102,13 +1122,13 @@ export const disputeRefund = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE bp.id = ?
-             FOR UPDATE`,
+             WHERE bp.id = $1
+             FOR UPDATE OF bp`,
             [paymentId]
         );
 
         if (payments.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "Payment not found"
@@ -1119,7 +1139,7 @@ export const disputeRefund = async (req, res) => {
 
         // Authorization check: Only associated farmer can raise dispute
         if (payment.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "You are not authorized to dispute refund for this booking"
@@ -1127,7 +1147,7 @@ export const disputeRefund = async (req, res) => {
         }
 
         if (payment.refund_status === "REFUNDED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Cannot dispute an already confirmed refund"
@@ -1135,7 +1155,7 @@ export const disputeRefund = async (req, res) => {
         }
 
         if (payment.refund_status === "REFUND_DISPUTED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund dispute has already been submitted for this payment"
@@ -1143,7 +1163,7 @@ export const disputeRefund = async (req, res) => {
         }
 
         if (payment.refund_status !== "REFUND_SUBMITTED" && payment.refund_status !== "REFUND_OUTSTANDING") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Refund is not available for dispute"
@@ -1154,17 +1174,17 @@ export const disputeRefund = async (req, res) => {
         await connection.query(
             `UPDATE booking_payments
              SET refund_status = 'REFUND_DISPUTED',
-                 refund_dispute_reason = ?
-             WHERE id = ?`,
+                 refund_dispute_reason = $1
+             WHERE id = $2`,
             [reason.trim(), paymentId]
         );
 
         // Find assigned Area Admin for the booking/equipment location
-        const [adminRows] = await connection.query(
+        const { rows: adminRows } = await connection.query(
             `SELECT aa.id, aa.user_id, u.email AS admin_email, u.phone AS admin_phone, u.full_name AS admin_name
              FROM area_admins aa
              JOIN users u ON aa.user_id = u.id
-             WHERE aa.location_id = ?
+             WHERE aa.location_id = $1
              LIMIT 1`,
             [payment.location_id]
         );
@@ -1173,17 +1193,18 @@ export const disputeRefund = async (req, res) => {
         const adminData = adminRows.length > 0 ? adminRows[0] : null;
 
         // Prevent duplicate dispute records
-        const [existingDisputes] = await connection.query(
-            `SELECT id FROM refund_disputes WHERE payment_id = ? FOR UPDATE`,
+        const { rows: existingDisputes } = await connection.query(
+            `SELECT id FROM refund_disputes WHERE payment_id = $1 FOR UPDATE`,
             [paymentId]
         );
 
         let disputeId;
         if (existingDisputes.length === 0) {
-            const [disputeResult] = await connection.query(
+            const disputeResult = await connection.query(
                 `INSERT INTO refund_disputes
                     (payment_id, booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id)
-                 VALUES (?, ?, ?, 'REFUND_NOT_RECEIVED', ?, 'FARMER', 'OPEN', ?)`,
+                 VALUES ($1, $2, $3, 'REFUND_NOT_RECEIVED', $4, 'FARMER', 'OPEN', $5)
+                 RETURNING id`,
                 [
                     paymentId,
                     payment.booking_id,
@@ -1192,12 +1213,12 @@ export const disputeRefund = async (req, res) => {
                     assignedAreaAdminId
                 ]
             );
-            disputeId = disputeResult.insertId;
+            disputeId = disputeResult.rows[0].id;
         } else {
             disputeId = existingDisputes[0].id;
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Send notifications (Event 11 & 12, non-blocking via Brevo Email)
         sendRefundDisputeEmail({
@@ -1287,7 +1308,11 @@ export const disputeRefund = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Dispute refund error:", error.message || error);
         return res.status(500).json({
             success: false,
@@ -1300,8 +1325,14 @@ export const disputeRefund = async (req, res) => {
 
 export const getPaymentById = async (req, res) => {
     try {
-        const { paymentId } = req.params;
-        const [rows] = await pool.query(
+        const paymentId = parsePositiveInt(req.params.paymentId);
+        if (!paymentId) {
+            return res.status(400).json({
+                success: false,
+                message: "Valid payment ID is required"
+            });
+        }
+        const { rows } = await pool.query(
             `SELECT 
                 bp.id AS payment_id,
                 bp.booking_id,
@@ -1351,7 +1382,7 @@ export const getPaymentById = async (req, res) => {
              JOIN users fu ON f.user_id = fu.id
              JOIN owners o ON e.owner_id = o.id
              JOIN users ou ON o.user_id = ou.id
-             WHERE bp.id = ?`,
+             WHERE bp.id = $1`,
             [paymentId]
         );
 
@@ -1402,7 +1433,7 @@ export const getPaymentById = async (req, res) => {
 export const getBookingPayments = async (req, res) => {
     try {
         const { bookingId } = req.params;
-        const [bookingRows] = await pool.query(
+        const { rows: bookingRows } = await pool.query(
             `SELECT 
                 b.id,
                 f.user_id AS farmer_user_id,
@@ -1414,7 +1445,7 @@ export const getBookingPayments = async (req, res) => {
              JOIN equipment e ON b.equipment_id = e.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN owners o ON e.owner_id = o.id
-             WHERE b.id = ?`,
+             WHERE b.id = $1`,
             [bookingId]
         );
 
@@ -1445,7 +1476,7 @@ export const getBookingPayments = async (req, res) => {
             return res.status(403).json({ success: false, message: "Unauthorized" });
         }
 
-        const [payments] = await pool.query(
+        const { rows: payments } = await pool.query(
             `SELECT 
                 bp.id AS payment_id,
                 bp.booking_id,
@@ -1464,7 +1495,7 @@ export const getBookingPayments = async (req, res) => {
                 bp.refund_verified_at,
                 bp.submitted_at
              FROM booking_payments bp
-             WHERE bp.booking_id = ?
+             WHERE bp.booking_id = $1
              ORDER BY bp.submitted_at DESC`,
             [bookingId]
         );
@@ -1478,7 +1509,7 @@ export const getBookingPayments = async (req, res) => {
 
 export const getFarmerPayments = async (req, res) => {
     try {
-        const [farmerRows] = await pool.query("SELECT id FROM farmers WHERE user_id = ?", [req.user.id]);
+        const { rows: farmerRows } = await pool.query("SELECT id FROM farmers WHERE user_id = $1", [req.user.id]);
         if (farmerRows.length === 0) {
             return res.status(404).json({ success: false, message: "Farmer profile not found" });
         }
@@ -1489,22 +1520,22 @@ export const getFarmerPayments = async (req, res) => {
         const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
         const offset = (pageNum - 1) * limitNum;
 
-        const conditions = ["b.farmer_id = ?"];
         const params = [farmerId];
+        const conditions = [`b.farmer_id = $${params.length}`];
 
         if (status) {
-            conditions.push("bp.status = ?");
             params.push(status);
+            conditions.push(`bp.status = $${params.length}`);
         }
         if (booking_id) {
-            conditions.push("bp.booking_id = ?");
             params.push(booking_id);
+            conditions.push(`bp.booking_id = $${params.length}`);
         }
 
         const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
-        const [countResult] = await pool.query(
-            `SELECT COUNT(bp.id) AS total
+        const { rows: countResult } = await pool.query(
+            `SELECT COUNT(bp.id)::int AS total
              FROM booking_payments bp
              JOIN bookings b ON bp.booking_id = b.id
              ${whereClause}`,
@@ -1512,7 +1543,7 @@ export const getFarmerPayments = async (req, res) => {
         );
         const total = countResult[0].total;
 
-        const [payments] = await pool.query(
+        const { rows: payments } = await pool.query(
             `SELECT 
                 bp.id AS payment_id,
                 bp.booking_id,
@@ -1539,7 +1570,7 @@ export const getFarmerPayments = async (req, res) => {
              JOIN users ou ON o.user_id = ou.id
              ${whereClause}
              ORDER BY bp.submitted_at DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
             [...params, limitNum, offset]
         );
 
@@ -1557,7 +1588,7 @@ export const getFarmerPayments = async (req, res) => {
 
 export const getOwnerPayments = async (req, res) => {
     try {
-        const [ownerRows] = await pool.query("SELECT id FROM owners WHERE user_id = ?", [req.user.id]);
+        const { rows: ownerRows } = await pool.query("SELECT id FROM owners WHERE user_id = $1", [req.user.id]);
         if (ownerRows.length === 0) {
             return res.status(404).json({ success: false, message: "Owner profile not found" });
         }
@@ -1568,22 +1599,22 @@ export const getOwnerPayments = async (req, res) => {
         const limitNum = Math.min(100, Math.max(1, parseInt(limit, 10) || 20));
         const offset = (pageNum - 1) * limitNum;
 
-        const conditions = ["e.owner_id = ?"];
         const params = [ownerId];
+        const conditions = [`e.owner_id = $${params.length}`];
 
         if (status) {
-            conditions.push("bp.status = ?");
             params.push(status);
+            conditions.push(`bp.status = $${params.length}`);
         }
         if (booking_id) {
-            conditions.push("bp.booking_id = ?");
             params.push(booking_id);
+            conditions.push(`bp.booking_id = $${params.length}`);
         }
 
         const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
-        const [countResult] = await pool.query(
-            `SELECT COUNT(bp.id) AS total
+        const { rows: countResult } = await pool.query(
+            `SELECT COUNT(bp.id)::int AS total
              FROM booking_payments bp
              JOIN bookings b ON bp.booking_id = b.id
              JOIN equipment e ON b.equipment_id = e.id
@@ -1592,7 +1623,7 @@ export const getOwnerPayments = async (req, res) => {
         );
         const total = countResult[0].total;
 
-        const [payments] = await pool.query(
+        const { rows: payments } = await pool.query(
             `SELECT 
                 bp.id AS payment_id,
                 bp.booking_id,
@@ -1620,7 +1651,7 @@ export const getOwnerPayments = async (req, res) => {
              JOIN users fu ON f.user_id = fu.id
              ${whereClause}
              ORDER BY bp.submitted_at DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
             [...params, limitNum, offset]
         );
 
@@ -1649,37 +1680,37 @@ export const getRefunds = async (req, res) => {
         const params = [];
 
         if (role === "OWNER") {
-            const [ownerRows] = await pool.query("SELECT id FROM owners WHERE user_id = ?", [userId]);
+            const { rows: ownerRows } = await pool.query("SELECT id FROM owners WHERE user_id = $1", [userId]);
             if (ownerRows.length === 0) {
                 return res.status(404).json({ success: false, message: "Owner profile not found" });
             }
-            conditions.push("e.owner_id = ?");
             params.push(ownerRows[0].id);
+            conditions.push(`e.owner_id = $${params.length}`);
         } else if (role === "FARMER") {
-            const [farmerRows] = await pool.query("SELECT id FROM farmers WHERE user_id = ?", [userId]);
+            const { rows: farmerRows } = await pool.query("SELECT id FROM farmers WHERE user_id = $1", [userId]);
             if (farmerRows.length === 0) {
                 return res.status(404).json({ success: false, message: "Farmer profile not found" });
             }
-            conditions.push("b.farmer_id = ?");
             params.push(farmerRows[0].id);
+            conditions.push(`b.farmer_id = $${params.length}`);
         } else if (role === "AREA_ADMIN") {
             if (adminLocationId) {
-                conditions.push("(e.location_id = ? OR f.location_id = ?)");
                 params.push(adminLocationId, adminLocationId);
+                conditions.push(`(e.location_id = $${params.length - 1} OR f.location_id = $${params.length})`);
             }
         } else if (role !== "SUPER_ADMIN") {
             return res.status(403).json({ success: false, message: "Unauthorized" });
         }
 
         if (refund_status) {
-            conditions.push("bp.refund_status = ?");
             params.push(refund_status);
+            conditions.push(`bp.refund_status = $${params.length}`);
         }
 
         const whereClause = `WHERE ${conditions.join(" AND ")}`;
 
-        const [countResult] = await pool.query(
-            `SELECT COUNT(bp.id) AS total
+        const { rows: countResult } = await pool.query(
+            `SELECT COUNT(bp.id)::int AS total
              FROM booking_payments bp
              JOIN bookings b ON bp.booking_id = b.id
              JOIN equipment e ON b.equipment_id = e.id
@@ -1689,7 +1720,7 @@ export const getRefunds = async (req, res) => {
         );
         const total = countResult[0].total;
 
-        const [refunds] = await pool.query(
+        const { rows: refunds } = await pool.query(
             `SELECT 
                 bp.id AS payment_id,
                 bp.booking_id,
@@ -1719,7 +1750,7 @@ export const getRefunds = async (req, res) => {
              JOIN users ou ON o.user_id = ou.id
              ${whereClause}
              ORDER BY bp.refund_required_at DESC, bp.submitted_at DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
             [...params, limitNum, offset]
         );
 

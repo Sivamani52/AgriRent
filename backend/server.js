@@ -132,7 +132,10 @@ app.get("/api/health", async (req, res) => {
 // Database check route
 app.get("/api/db-check", async (req, res) => {
     try {
-        const [rows] = await db.query("SELECT 1 + 1 AS solution");
+    const [rows] = await (async () => {
+        const result = await db.query("SELECT 1 + 1 AS solution");
+        return [result.rows];
+    })();
         res.status(200).json({
             success: true,
             status: "success",

@@ -36,10 +36,10 @@ export const createEquipmentCategory = async (req, res) => {
             });
         }
 
-        const [existingCategory] = await pool.query(
+        const { rows: existingCategory } = await pool.query(
             `SELECT id
              FROM equipment_categories
-             WHERE LOWER(name) = LOWER(?)`,
+             WHERE LOWER(name) = LOWER($1)`,
             [trimmedName]
         );
 
@@ -50,17 +50,19 @@ export const createEquipmentCategory = async (req, res) => {
             });
         }
 
-        const [result] = await pool.query(
+        const result = await pool.query(
             `INSERT INTO equipment_categories
             (name, description, status)
-            VALUES (?, ?, 'ACTIVE')`,
+            VALUES ($1, $2, 'ACTIVE')
+            RETURNING id`,
             [
                 trimmedName,
                 trimmedDescription || null
             ]
         );
+        const createdId = result.rows[0].id;
 
-        const [newCategory] = await pool.query(
+        const { rows: newCategory } = await pool.query(
             `SELECT
                 id,
                 name,
@@ -69,8 +71,8 @@ export const createEquipmentCategory = async (req, res) => {
                 created_at,
                 updated_at
              FROM equipment_categories
-             WHERE id = ?`,
-            [result.insertId]
+             WHERE id = $1`,
+            [createdId]
         );
 
         return res.status(201).json({
@@ -78,7 +80,7 @@ export const createEquipmentCategory = async (req, res) => {
             message: "Equipment category created successfully",
             data: {
                 ...newCategory[0],
-                categoryId: result.insertId
+                categoryId: createdId
             }
         });
 
@@ -121,22 +123,25 @@ export const getEquipmentCategories = async (req, res) => {
             const allowedStatuses = ["ACTIVE", "INACTIVE"];
             const upperStatus = status.toUpperCase();
             if (allowedStatuses.includes(upperStatus)) {
-                query += ` AND status = ?`;
                 values.push(upperStatus);
+                query += ` AND status = $${values.length}`;
             }
         } else if (!status) {
             query += ` AND status = 'ACTIVE'`;
         }
 
         if (search && search.trim()) {
-            query += ` AND (name LIKE ? OR description LIKE ?)`;
             const searchPattern = `%${search.trim()}%`;
-            values.push(searchPattern, searchPattern);
+            values.push(searchPattern);
+            const p1 = values.length;
+            values.push(searchPattern);
+            const p2 = values.length;
+            query += ` AND (name ILIKE $${p1} OR description ILIKE $${p2})`;
         }
 
         query += ` ORDER BY name ASC`;
 
-        const [categories] = await pool.query(query, values);
+        const { rows: categories } = await pool.query(query, values);
 
         return res.status(200).json({
             success: true,
@@ -174,7 +179,7 @@ export const getEquipmentCategoryById = async (req, res) => {
             });
         }
 
-        const [categories] = await pool.query(
+        const { rows: categories } = await pool.query(
             `SELECT
                 id,
                 name,
@@ -183,7 +188,7 @@ export const getEquipmentCategoryById = async (req, res) => {
                 created_at,
                 updated_at
              FROM equipment_categories
-             WHERE id = ?`,
+             WHERE id = $1`,
             [categoryIdNumber]
         );
 
@@ -236,10 +241,10 @@ export const updateEquipmentCategory = async (req, res) => {
             status
         } = req.body;
 
-        const [category] = await pool.query(
+        const { rows: category } = await pool.query(
             `SELECT id
              FROM equipment_categories
-             WHERE id = ?`,
+             WHERE id = $1`,
             [categoryIdNumber]
         );
 
@@ -277,11 +282,11 @@ export const updateEquipmentCategory = async (req, res) => {
                 });
             }
 
-            const [existingCategory] = await pool.query(
+            const { rows: existingCategory } = await pool.query(
                 `SELECT id
                  FROM equipment_categories
-                 WHERE LOWER(name) = LOWER(?)
-                 AND id != ?`,
+                 WHERE LOWER(name) = LOWER($1)
+                 AND id != $2`,
                 [trimmedName, categoryIdNumber]
             );
 
@@ -319,18 +324,18 @@ export const updateEquipmentCategory = async (req, res) => {
         const values = [];
 
         if (trimmedName !== undefined) {
-            fields.push("name = ?");
             values.push(trimmedName);
+            fields.push(`name = $${values.length}`);
         }
 
         if (description !== undefined) {
-            fields.push("description = ?");
             values.push(trimmedDescription || null);
+            fields.push(`description = $${values.length}`);
         }
 
         if (status !== undefined) {
-            fields.push("status = ?");
             values.push(status);
+            fields.push(`status = $${values.length}`);
         }
 
         if (fields.length === 0) {
@@ -345,11 +350,11 @@ export const updateEquipmentCategory = async (req, res) => {
         await pool.query(
             `UPDATE equipment_categories
              SET ${fields.join(", ")}
-             WHERE id = ?`,
+             WHERE id = $${values.length}`,
             values
         );
 
-        const [updatedCategory] = await pool.query(
+        const { rows: updatedCategory } = await pool.query(
             `SELECT
                 id,
                 name,
@@ -358,7 +363,7 @@ export const updateEquipmentCategory = async (req, res) => {
                 created_at,
                 updated_at
              FROM equipment_categories
-             WHERE id = ?`,
+             WHERE id = $1`,
             [categoryIdNumber]
         );
 
@@ -397,10 +402,10 @@ export const deleteEquipmentCategory = async (req, res) => {
             });
         }
 
-        const [category] = await pool.query(
+        const { rows: category } = await pool.query(
             `SELECT id, name
              FROM equipment_categories
-             WHERE id = ?`,
+             WHERE id = $1`,
             [categoryIdNumber]
         );
 
@@ -412,10 +417,10 @@ export const deleteEquipmentCategory = async (req, res) => {
         }
 
         // Check if any equipment is currently using this category
-        const [associatedEquipment] = await pool.query(
+        const { rows: associatedEquipment } = await pool.query(
             `SELECT id
              FROM equipment
-             WHERE category_id = ?
+             WHERE category_id = $1
              LIMIT 1`,
             [categoryIdNumber]
         );
@@ -429,7 +434,7 @@ export const deleteEquipmentCategory = async (req, res) => {
 
         await pool.query(
             `DELETE FROM equipment_categories
-             WHERE id = ?`,
+             WHERE id = $1`,
             [categoryIdNumber]
         );
 

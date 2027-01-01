@@ -37,7 +37,7 @@ const uploadBufferToCloudinary = (fileBuffer, resourceType, folder = "agrirent/i
  * Returns booking details or throws structured HTTP error.
  */
 const getAuthorizedBooking = async (bookingId, user) => {
-    const [bookings] = await pool.query(
+    const { rows: bookings } = await pool.query(
         `SELECT
             b.id AS booking_id,
             b.equipment_id,
@@ -65,7 +65,7 @@ const getAuthorizedBooking = async (bookingId, user) => {
          JOIN users ou ON o.user_id = ou.id
          JOIN farmers f ON b.farmer_id = f.id
          JOIN users fu ON f.user_id = fu.id
-         WHERE b.id = ?`,
+         WHERE b.id = $1`,
         [bookingId]
     );
 
@@ -135,10 +135,10 @@ export const submitInitialInspection = async (req, res) => {
         }
 
         // Check if an inspection was already confirmed by this party
-        const [existing] = await pool.query(
+        const { rows: existing } = await pool.query(
             `SELECT id, is_confirmed
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'INITIAL' AND inspector_role = ?`,
+             WHERE booking_id = $1 AND inspection_stage = 'INITIAL' AND inspector_role = $2`,
             [bookingId, role]
         );
 
@@ -179,15 +179,15 @@ export const submitInitialInspection = async (req, res) => {
             inspectionId = existing[0].id;
             await pool.query(
                 `UPDATE equipment_inspections
-                 SET engine_condition = ?,
-                     tyres_condition = ?,
-                     body_condition = ?,
-                     fuel_level = ?,
-                     odometer_hours = ?,
-                     checklist_notes = ?,
-                     is_damage_reported = ?,
-                     damage_description = ?
-                 WHERE id = ?`,
+                 SET engine_condition = $1,
+                     tyres_condition = $2,
+                     body_condition = $3,
+                     fuel_level = $4,
+                     odometer_hours = $5,
+                     checklist_notes = $6,
+                     is_damage_reported = $7,
+                     damage_description = $8
+                 WHERE id = $9`,
                 [
                     engine_condition,
                     tyres_condition,
@@ -201,7 +201,7 @@ export const submitInitialInspection = async (req, res) => {
                 ]
             );
         } else {
-            const [insertResult] = await pool.query(
+            const insertResult = await pool.query(
                 `INSERT INTO equipment_inspections (
                     booking_id,
                     equipment_id,
@@ -217,7 +217,8 @@ export const submitInitialInspection = async (req, res) => {
                     is_damage_reported,
                     damage_description,
                     is_confirmed
-                ) VALUES (?, ?, 'INITIAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
+                ) VALUES ($1, $2, 'INITIAL', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, FALSE)
+                RETURNING id`,
                 [
                     bookingId,
                     booking.equipment_id,
@@ -233,7 +234,7 @@ export const submitInitialInspection = async (req, res) => {
                     damage_description || null
                 ]
             );
-            inspectionId = insertResult.insertId;
+            inspectionId = insertResult.rows[0].id;
         }
 
         // Process media uploads if provided
@@ -246,7 +247,7 @@ export const submitInitialInspection = async (req, res) => {
 
                 const uploadRes = await uploadBufferToCloudinary(file.buffer, resourceType, "agrirent/inspections/initial");
 
-                const [mediaInsert] = await pool.query(
+                const mediaInsert = await pool.query(
                     `INSERT INTO inspection_media (
                         inspection_id,
                         booking_id,
@@ -254,7 +255,8 @@ export const submitInitialInspection = async (req, res) => {
                         file_url,
                         public_id,
                         uploaded_by_user_id
-                    ) VALUES (?, ?, ?, ?, ?, ?)`,
+                    ) VALUES ($1, $2, $3, $4, $5, $6)
+                    RETURNING id`,
                     [
                         inspectionId,
                         bookingId,
@@ -266,7 +268,7 @@ export const submitInitialInspection = async (req, res) => {
                 );
 
                 uploadedMedia.push({
-                    id: mediaInsert.insertId,
+                    id: mediaInsert.rows[0].id,
                     mediaType,
                     fileUrl: uploadRes.secure_url
                 });
@@ -345,7 +347,7 @@ export const submitInitialInspection = async (req, res) => {
  * and the equipment transitions to 'IN_USE'.
  */
 export const confirmInitialInspection = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const role = req.user.role;
@@ -357,10 +359,10 @@ export const confirmInitialInspection = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // 1. Lock and verify booking
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT
                 b.id AS booking_id,
                 b.equipment_id,
@@ -380,13 +382,13 @@ export const confirmInitialInspection = async (req, res) => {
              JOIN users ou ON o.user_id = ou.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
@@ -394,16 +396,16 @@ export const confirmInitialInspection = async (req, res) => {
 
         // Authorization check
         if (role === "OWNER" && booking.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Unauthorized: You do not own this equipment" });
         }
         if (role === "FARMER" && booking.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Unauthorized: You are not the booking farmer" });
         }
 
         if (booking.booking_status !== "CONFIRMED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: `Initial inspection can only be confirmed on confirmed bookings awaiting handover. Current status: ${booking.booking_status}`
@@ -411,16 +413,16 @@ export const confirmInitialInspection = async (req, res) => {
         }
 
         // 2. Lock current party's inspection record
-        const [myInspection] = await connection.query(
+        const { rows: myInspection } = await connection.query(
             `SELECT id, is_confirmed
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'INITIAL' AND inspector_role = ?
+             WHERE booking_id = $1 AND inspection_stage = 'INITIAL' AND inspector_role = $2
              FOR UPDATE`,
             [bookingId, role]
         );
 
         if (myInspection.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "You must record the initial inspection details before confirming"
@@ -428,7 +430,7 @@ export const confirmInitialInspection = async (req, res) => {
         }
 
         if (myInspection[0].is_confirmed) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "You have already confirmed this initial inspection"
@@ -440,15 +442,15 @@ export const confirmInitialInspection = async (req, res) => {
             `UPDATE equipment_inspections
              SET is_confirmed = TRUE,
                  confirmed_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $1`,
             [myInspection[0].id]
         );
 
         // 3. Check if both parties have confirmed Stage 1
-        const [confirmedInspections] = await connection.query(
+        const { rows: confirmedInspections } = await connection.query(
             `SELECT inspector_role, is_confirmed
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'INITIAL' AND is_confirmed = TRUE
+             WHERE booking_id = $1 AND inspection_stage = 'INITIAL' AND is_confirmed = TRUE
              FOR UPDATE`,
             [bookingId]
         );
@@ -462,7 +464,7 @@ export const confirmInitialInspection = async (req, res) => {
                 `UPDATE bookings
                  SET status = 'IN_PROGRESS',
                      handover_completed_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $1`,
                 [bookingId]
             );
 
@@ -470,14 +472,14 @@ export const confirmInitialInspection = async (req, res) => {
             await connection.query(
                 `UPDATE equipment
                  SET status = 'IN_USE'
-                 WHERE id = ?`,
+                 WHERE id = $1`,
                 [booking.equipment_id]
             );
 
             handoverFinalized = true;
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // 4. Send Handover notifications if finalized (via Brevo Email)
         if (handoverFinalized) {
@@ -545,7 +547,11 @@ export const confirmInitialInspection = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Confirm initial inspection error:", error);
         return res.status(500).json({
             success: false,
@@ -564,24 +570,24 @@ export const getInitialInspection = async (req, res) => {
         const { bookingId } = req.params;
         const booking = await getAuthorizedBooking(bookingId, req.user);
 
-        const [inspections] = await pool.query(
+        const { rows: inspections } = await pool.query(
             `SELECT
                 ei.*,
                 u.full_name AS inspector_name,
                 u.phone AS inspector_phone
              FROM equipment_inspections ei
              JOIN users u ON ei.inspector_user_id = u.id
-             WHERE ei.booking_id = ? AND ei.inspection_stage = 'INITIAL'
+             WHERE ei.booking_id = $1 AND ei.inspection_stage = 'INITIAL'
              ORDER BY ei.created_at ASC`,
             [bookingId]
         );
 
         // Fetch media for each inspection
         for (const insp of inspections) {
-            const [media] = await pool.query(
+            const { rows: media } = await pool.query(
                 `SELECT id, media_type, file_url, public_id, is_deleted, deleted_at, created_at
                  FROM inspection_media
-                 WHERE inspection_id = ?`,
+                 WHERE inspection_id = $1`,
                 [insp.id]
             );
             insp.media = media.map(m => ({
@@ -653,10 +659,10 @@ export const submitFinalInspection = async (req, res) => {
         }
 
         // Check if inspection was already confirmed
-        const [existing] = await pool.query(
+        const { rows: existing } = await pool.query(
             `SELECT id, is_confirmed
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'FINAL' AND inspector_role = ?`,
+             WHERE booking_id = $1 AND inspection_stage = 'FINAL' AND inspector_role = $2`,
             [bookingId, role]
         );
 
@@ -698,16 +704,16 @@ export const submitFinalInspection = async (req, res) => {
             inspectionId = existing[0].id;
             await pool.query(
                 `UPDATE equipment_inspections
-                 SET engine_condition = ?,
-                     tyres_condition = ?,
-                     body_condition = ?,
-                     fuel_level = ?,
-                     odometer_hours = ?,
-                     checklist_notes = ?,
-                     is_damage_reported = ?,
-                     damage_description = ?,
-                     estimated_damage_cost = ?
-                 WHERE id = ?`,
+                 SET engine_condition = $1,
+                     tyres_condition = $2,
+                     body_condition = $3,
+                     fuel_level = $4,
+                     odometer_hours = $5,
+                     checklist_notes = $6,
+                     is_damage_reported = $7,
+                     damage_description = $8,
+                     estimated_damage_cost = $9
+                 WHERE id = $10`,
                 [
                     engine_condition,
                     tyres_condition,
@@ -722,7 +728,7 @@ export const submitFinalInspection = async (req, res) => {
                 ]
             );
         } else {
-            const [insertResult] = await pool.query(
+            const insertResult = await pool.query(
                 `INSERT INTO equipment_inspections (
                     booking_id,
                     equipment_id,
@@ -739,7 +745,8 @@ export const submitFinalInspection = async (req, res) => {
                     damage_description,
                     estimated_damage_cost,
                     is_confirmed
-                ) VALUES (?, ?, 'FINAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)`,
+                ) VALUES ($1, $2, 'FINAL', $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, FALSE)
+                RETURNING id`,
                 [
                     bookingId,
                     booking.equipment_id,
@@ -756,7 +763,7 @@ export const submitFinalInspection = async (req, res) => {
                     Number(estimated_damage_cost) || 0.00
                 ]
             );
-            inspectionId = insertResult.insertId;
+            inspectionId = insertResult.rows[0].id;
         }
 
         // Process media uploads if provided
@@ -769,7 +776,7 @@ export const submitFinalInspection = async (req, res) => {
 
                 const uploadRes = await uploadBufferToCloudinary(file.buffer, resourceType, "agrirent/inspections/final");
 
-                const [mediaInsert] = await pool.query(
+                const mediaInsert = await pool.query(
                     `INSERT INTO inspection_media (
                         inspection_id,
                         booking_id,
@@ -777,7 +784,8 @@ export const submitFinalInspection = async (req, res) => {
                         file_url,
                         public_id,
                         uploaded_by_user_id
-                    ) VALUES (?, ?, ?, ?, ?, ?)`,
+                    ) VALUES ($1, $2, $3, $4, $5, $6)
+                    RETURNING id`,
                     [
                         inspectionId,
                         bookingId,
@@ -789,7 +797,7 @@ export const submitFinalInspection = async (req, res) => {
                 );
 
                 uploadedMedia.push({
-                    id: mediaInsert.insertId,
+                    id: mediaInsert.rows[0].id,
                     mediaType,
                     fileUrl: uploadRes.secure_url
                 });
@@ -871,7 +879,7 @@ export const submitFinalInspection = async (req, res) => {
  * - If damage IS reported: booking -> DISPUTED / under penalty, equipment -> DAMAGED.
  */
 export const confirmFinalInspection = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { bookingId } = req.params;
         const role = req.user.role;
@@ -883,10 +891,10 @@ export const confirmFinalInspection = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // 1. Lock and verify booking
-        const [bookings] = await connection.query(
+        const { rows: bookings } = await connection.query(
             `SELECT
                 b.id AS booking_id,
                 b.equipment_id,
@@ -907,13 +915,13 @@ export const confirmFinalInspection = async (req, res) => {
              JOIN users ou ON o.user_id = ou.id
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
-             WHERE b.id = ?
-             FOR UPDATE`,
+             WHERE b.id = $1
+             FOR UPDATE OF b`,
             [bookingId]
         );
 
         if (bookings.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Booking not found" });
         }
 
@@ -921,16 +929,16 @@ export const confirmFinalInspection = async (req, res) => {
 
         // Authorization check
         if (role === "OWNER" && booking.owner_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Unauthorized: You do not own this equipment" });
         }
         if (role === "FARMER" && booking.farmer_user_id !== req.user.id) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({ success: false, message: "Unauthorized: You are not the booking farmer" });
         }
 
         if (booking.booking_status !== "IN_PROGRESS") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: `Final return inspection can only be confirmed for active rentals. Current status: ${booking.booking_status}`
@@ -938,16 +946,16 @@ export const confirmFinalInspection = async (req, res) => {
         }
 
         // 2. Lock current party's inspection record
-        const [myInspection] = await connection.query(
+        const { rows: myInspection } = await connection.query(
             `SELECT id, is_confirmed
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'FINAL' AND inspector_role = ?
+             WHERE booking_id = $1 AND inspection_stage = 'FINAL' AND inspector_role = $2
              FOR UPDATE`,
             [bookingId, role]
         );
 
         if (myInspection.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "You must record the final return inspection details before confirming"
@@ -955,7 +963,7 @@ export const confirmFinalInspection = async (req, res) => {
         }
 
         if (myInspection[0].is_confirmed) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "You have already confirmed this return inspection"
@@ -967,19 +975,19 @@ export const confirmFinalInspection = async (req, res) => {
             `UPDATE equipment_inspections
              SET is_confirmed = TRUE,
                  confirmed_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $1`,
             [myInspection[0].id]
         );
 
         // 3. Check if both parties have confirmed Stage 2
-        const [confirmedInspections] = await connection.query(
+        const { rows: confirmedInspections } = await connection.query(
             `SELECT
                 inspector_role,
                 is_damage_reported,
                 damage_description,
                 estimated_damage_cost
              FROM equipment_inspections
-             WHERE booking_id = ? AND inspection_stage = 'FINAL' AND is_confirmed = TRUE
+             WHERE booking_id = $1 AND inspection_stage = 'FINAL' AND is_confirmed = TRUE
              FOR UPDATE`,
             [bookingId]
         );
@@ -1002,7 +1010,7 @@ export const confirmFinalInspection = async (req, res) => {
                 await connection.query(
                     `UPDATE equipment
                      SET status = 'DAMAGED'
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [booking.equipment_id]
                 );
 
@@ -1011,28 +1019,28 @@ export const confirmFinalInspection = async (req, res) => {
                     `UPDATE bookings
                      SET status = 'DISPUTED',
                          return_completed_at = NOW(),
-                         cancellation_reason = ?
-                     WHERE id = ?`,
+                         cancellation_reason = $1
+                     WHERE id = $2`,
                     [`Damage flagged during return: ${damageNotes}`, bookingId]
                 );
 
                 // Auto-create dispute in refund_disputes if not already present
-                const [existingDisp] = await connection.query(
-                    `SELECT id FROM refund_disputes WHERE booking_id = ? FOR UPDATE`,
+                const { rows: existingDisp } = await connection.query(
+                    `SELECT id FROM refund_disputes WHERE booking_id = $1 FOR UPDATE`,
                     [bookingId]
                 );
 
                 if (existingDisp.length === 0) {
                     // Find area admin for the equipment location
-                    const [aaRows] = await connection.query(
+                    const { rows: aaRows } = await connection.query(
                         `SELECT aa.id, u.email, u.full_name
                          FROM area_admins aa
                          JOIN users u ON aa.user_id = u.id
-                         WHERE aa.location_id = ? LIMIT 1`,
+                         WHERE aa.location_id = $1 LIMIT 1`,
                         [booking.location_id]
                     );
 
-                    const [dispInsert] = await connection.query(
+                    const dispInsert = await connection.query(
                         `INSERT INTO refund_disputes (
                             booking_id,
                             dispute_reason,
@@ -1041,7 +1049,8 @@ export const confirmFinalInspection = async (req, res) => {
                             raised_by_role,
                             status,
                             assigned_area_admin_id
-                        ) VALUES (?, ?, 'EQUIPMENT_DAMAGE_DISPUTE', ?, ?, 'UNDER_ADMIN_REVIEW', ?)`,
+                        ) VALUES ($1, $2, 'EQUIPMENT_DAMAGE_DISPUTE', $3, $4, 'UNDER_ADMIN_REVIEW', $5)
+                        RETURNING id`,
                         [
                             bookingId,
                             `Return inspection damage flagged: ${damageNotes}`,
@@ -1056,7 +1065,7 @@ export const confirmFinalInspection = async (req, res) => {
                             adminEmail: aaRows[0].email,
                             adminName: aaRows[0].full_name,
                             bookingId,
-                            disputeId: dispInsert.insertId,
+                            disputeId: dispInsert.rows[0].id,
                             disputeReason: `Return damage flagged: ${damageNotes}`
                         }).catch(err => console.error("Admin dispute email error:", err));
                     }
@@ -1064,36 +1073,36 @@ export const confirmFinalInspection = async (req, res) => {
 
             } else {
                 // Return clean: restore equipment to AVAILABLE if no other active booking
-                const [otherInProgress] = await connection.query(
+                const { rows: otherInProgress } = await connection.query(
                     `SELECT id FROM bookings
-                     WHERE equipment_id = ?
+                     WHERE equipment_id = $1
                      AND status = 'IN_PROGRESS'
-                     AND id != ?`,
+                     AND id != $2`,
                     [booking.equipment_id, bookingId]
                 );
 
                 if (otherInProgress.length > 0) {
                     await connection.query(
-                        `UPDATE equipment SET status = 'IN_USE' WHERE id = ?`,
+                        `UPDATE equipment SET status = 'IN_USE' WHERE id = $1`,
                         [booking.equipment_id]
                     );
                 } else {
-                    const [otherBooked] = await connection.query(
+                    const { rows: otherBooked } = await connection.query(
                         `SELECT id FROM bookings
-                         WHERE equipment_id = ?
+                         WHERE equipment_id = $1
                          AND status = 'CONFIRMED'
-                         AND id != ?`,
+                         AND id != $2`,
                         [booking.equipment_id, bookingId]
                     );
 
                     if (otherBooked.length > 0) {
                         await connection.query(
-                            `UPDATE equipment SET status = 'BOOKED' WHERE id = ?`,
+                            `UPDATE equipment SET status = 'BOOKED' WHERE id = $1`,
                             [booking.equipment_id]
                         );
                     } else {
                         await connection.query(
-                            `UPDATE equipment SET status = 'AVAILABLE' WHERE id = ?`,
+                            `UPDATE equipment SET status = 'AVAILABLE' WHERE id = $1`,
                             [booking.equipment_id]
                         );
                     }
@@ -1104,13 +1113,13 @@ export const confirmFinalInspection = async (req, res) => {
                     `UPDATE bookings
                      SET status = 'COMPLETED',
                          return_completed_at = NOW()
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [bookingId]
                 );
             }
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // 4. Send Return completion / Damage Email alerts (via Brevo Email)
         if (returnFinalized) {
@@ -1247,7 +1256,11 @@ export const confirmFinalInspection = async (req, res) => {
         });
 
     } catch (error) {
-        await connection.rollback();
+        try {
+            await connection.query("ROLLBACK");
+        } catch {
+            // ignore
+        }
         console.error("Confirm final inspection error:", error);
         return res.status(500).json({
             success: false,
@@ -1266,23 +1279,23 @@ export const getFinalInspection = async (req, res) => {
         const { bookingId } = req.params;
         const booking = await getAuthorizedBooking(bookingId, req.user);
 
-        const [inspections] = await pool.query(
+        const { rows: inspections } = await pool.query(
             `SELECT
                 ei.*,
                 u.full_name AS inspector_name,
                 u.phone AS inspector_phone
              FROM equipment_inspections ei
              JOIN users u ON ei.inspector_user_id = u.id
-             WHERE ei.booking_id = ? AND ei.inspection_stage = 'FINAL'
+             WHERE ei.booking_id = $1 AND ei.inspection_stage = 'FINAL'
              ORDER BY ei.created_at ASC`,
             [bookingId]
         );
 
         for (const insp of inspections) {
-            const [media] = await pool.query(
+            const { rows: media } = await pool.query(
                 `SELECT id, media_type, file_url, public_id, is_deleted, deleted_at, created_at
                  FROM inspection_media
-                 WHERE inspection_id = ?`,
+                 WHERE inspection_id = $1`,
                 [insp.id]
             );
             insp.media = media.map(m => ({
@@ -1334,23 +1347,23 @@ export const getFullInspectionHistory = async (req, res) => {
         const { bookingId } = req.params;
         const booking = await getAuthorizedBooking(bookingId, req.user);
 
-        const [allInspections] = await pool.query(
+        const { rows: allInspections } = await pool.query(
             `SELECT
                 ei.*,
                 u.full_name AS inspector_name,
                 u.phone AS inspector_phone
              FROM equipment_inspections ei
              JOIN users u ON ei.inspector_user_id = u.id
-             WHERE ei.booking_id = ?
+             WHERE ei.booking_id = $1
              ORDER BY ei.inspection_stage ASC, ei.created_at ASC`,
             [bookingId]
         );
 
         for (const insp of allInspections) {
-            const [media] = await pool.query(
+            const { rows: media } = await pool.query(
                 `SELECT id, media_type, file_url, public_id, is_deleted, deleted_at, created_at
                  FROM inspection_media
-                 WHERE inspection_id = ?`,
+                 WHERE inspection_id = $1`,
                 [insp.id]
             );
             insp.media = media.map(m => ({

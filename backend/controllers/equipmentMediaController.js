@@ -53,8 +53,8 @@ export const uploadEquipmentMedia = async (req, res) => {
         }
 
         // 2. Verify that equipment exists in the database
-        const [equipmentRows] = await pool.query(
-            "SELECT id, owner_id FROM equipment WHERE id = ?",
+        const { rows: equipmentRows } = await pool.query(
+            "SELECT id, owner_id FROM equipment WHERE id = $1",
             [equipmentIdNumber]
         );
 
@@ -97,11 +97,12 @@ export const uploadEquipmentMedia = async (req, res) => {
         const result = await uploadToCloudinary(req.file.buffer, resourceType);
 
         try {
-            // 7. Store Cloudinary secure_url in MySQL equipment_media table
-            const [insertResult] = await pool.query(
+            // 7. Store Cloudinary secure_url in PostgreSQL equipment_media table
+            const insertResult = await pool.query(
                 `INSERT INTO equipment_media
                 (equipment_id, media_type, file_url, public_id, uploaded_by)
-                VALUES (?, ?, ?, ?, ?)`,
+                VALUES ($1, $2, $3, $4, $5)
+                RETURNING id`,
                 [
                     equipmentIdNumber,
                     mediaType,
@@ -115,7 +116,7 @@ export const uploadEquipmentMedia = async (req, res) => {
                 success: true,
                 message: "Media uploaded successfully",
                 data: {
-                    id: insertResult.insertId,
+                    id: insertResult.rows[0].id,
                     equipmentId: Number(equipmentId),
                     mediaType,
                     fileUrl: result.secure_url
@@ -156,8 +157,8 @@ export const getEquipmentMedia = async (req, res) => {
             });
         }
 
-        const [equipment] = await pool.query(
-            "SELECT id FROM equipment WHERE id = ?",
+        const { rows: equipment } = await pool.query(
+            "SELECT id FROM equipment WHERE id = $1",
             [equipmentIdNumber]
         );
 
@@ -168,7 +169,7 @@ export const getEquipmentMedia = async (req, res) => {
             });
         }
 
-        const [media] = await pool.query(
+        const { rows: media } = await pool.query(
             `SELECT
                 id,
                 equipment_id,
@@ -178,9 +179,9 @@ export const getEquipmentMedia = async (req, res) => {
                 uploaded_by,
                 created_at
             FROM equipment_media
-            WHERE equipment_id = ?
+            WHERE equipment_id = $1
             ORDER BY created_at DESC`,
-            [equipmentId]
+            [equipmentIdNumber]
         );
 
         return res.status(200).json({
@@ -216,7 +217,7 @@ export const deleteEquipmentMedia = async (req, res) => {
             });
         }
 
-        const [mediaRows] = await pool.query(
+        const { rows: mediaRows } = await pool.query(
             `SELECT
                 em.id,
                 em.public_id,
@@ -226,7 +227,7 @@ export const deleteEquipmentMedia = async (req, res) => {
                 e.location_id
              FROM equipment_media em
              JOIN equipment e ON em.equipment_id = e.id
-             WHERE em.id = ? AND em.equipment_id = ?`,
+             WHERE em.id = $1 AND em.equipment_id = $2`,
             [mediaIdNum, equipmentIdNum]
         );
 
@@ -277,10 +278,10 @@ export const deleteEquipmentMedia = async (req, res) => {
             });
         }
 
-        // Delete from MySQL
+        // Delete from PostgreSQL
         await pool.query(
             `DELETE FROM equipment_media
-             WHERE id = ? AND equipment_id = ?`,
+             WHERE id = $1 AND equipment_id = $2`,
             [mediaIdNum, equipmentIdNum]
         );
 
@@ -311,11 +312,16 @@ export const getOwnerEquipmentMedia = async (req, res) => {
     try {
         const { ownerId } = req.params;
 
-        const [ownerRows] = await pool.query(
+        const ownerIdNum = Number(ownerId);
+        if (!Number.isInteger(ownerIdNum) || ownerIdNum <= 0) {
+            return res.status(400).json({ success: false, message: "Invalid owner ID" });
+        }
+
+        const { rows: ownerRows } = await pool.query(
             `SELECT id, user_id, location_id
              FROM owners
-             WHERE id = ?`,
-            [ownerId]
+             WHERE id = $1`,
+            [ownerIdNum]
         );
 
         if (ownerRows.length === 0) {
@@ -350,7 +356,7 @@ export const getOwnerEquipmentMedia = async (req, res) => {
             });
         }
 
-        const [media] = await pool.query(
+        const { rows: media } = await pool.query(
             `SELECT
                 em.id,
                 em.equipment_id,
@@ -366,9 +372,9 @@ export const getOwnerEquipmentMedia = async (req, res) => {
                  ON em.equipment_id = e.id
              JOIN equipment_categories c
                  ON e.category_id = c.id
-             WHERE e.owner_id = ?
+             WHERE e.owner_id = $1
              ORDER BY em.created_at DESC`,
-            [ownerId]
+            [ownerIdNum]
         );
 
         return res.status(200).json({

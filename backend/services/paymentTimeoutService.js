@@ -11,14 +11,14 @@ import {
 import { createNotification } from "./inAppNotificationService.js";
 
 /**
- * Distributed lock utility using MySQL GET_LOCK to prevent multi-instance race conditions
+ * Distributed lock utility using PostgreSQL pg_try_advisory_lock to prevent multi-instance race conditions
  */
-export const runWithLock = async (lockName, timeoutSeconds, fn) => {
-    const connection = await pool.getConnection();
+export const runWithLock = async (lockName, _timeoutSeconds, fn) => {
+    const connection = await pool.connect();
     let lockAcquired = false;
     try {
-        const [lockResult] = await connection.query("SELECT GET_LOCK(?, ?) AS acquired", [lockName, timeoutSeconds]);
-        lockAcquired = lockResult[0]?.acquired === 1;
+        const lockResult = await connection.query("SELECT pg_try_advisory_lock(hashtext($1)) AS acquired", [lockName]);
+        lockAcquired = lockResult.rows[0]?.acquired === true;
         if (!lockAcquired) {
             return;
         }
@@ -26,7 +26,7 @@ export const runWithLock = async (lockName, timeoutSeconds, fn) => {
     } finally {
         if (lockAcquired) {
             try {
-                await connection.query("SELECT RELEASE_LOCK(?)", [lockName]);
+                await connection.query("SELECT pg_advisory_unlock(hashtext($1))", [lockName]);
             } catch (relErr) {
                 console.error(`[Job Runner] Error releasing lock ${lockName}:`, relErr);
             }
@@ -45,7 +45,7 @@ export const runWithLock = async (lockName, timeoutSeconds, fn) => {
 export const checkBookingAcceptanceTimeouts = async () => {
     try {
         // --- 1. Owner 2-Hour Reminder ---
-        const [reminderBookings] = await pool.query(
+        const { rows: reminderBookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.created_at,
@@ -59,21 +59,21 @@ export const checkBookingAcceptanceTimeouts = async () => {
              JOIN owners o ON e.owner_id = o.id
              JOIN users u ON o.user_id = u.id
              WHERE b.status = 'PENDING'
-               AND b.created_at <= DATE_SUB(NOW(), INTERVAL 2 HOUR)
-               AND b.created_at > DATE_SUB(NOW(), INTERVAL 4 HOUR)
+               AND b.created_at <= NOW() - INTERVAL '2 hours'
+               AND b.created_at > NOW() - INTERVAL '4 hours'
                AND b.acceptance_reminder_sent_at IS NULL`
         );
 
         for (const booking of reminderBookings) {
             // Update timestamp first to guarantee idempotency and prevent duplicate reminders
-            const [updateResult] = await pool.query(
+            const updateResult = await pool.query(
                 `UPDATE bookings
                  SET acceptance_reminder_sent_at = NOW()
-                 WHERE id = ? AND acceptance_reminder_sent_at IS NULL AND status = 'PENDING'`,
+                 WHERE id = $1 AND acceptance_reminder_sent_at IS NULL AND status = 'PENDING'`,
                 [booking.booking_id]
             );
 
-            if (updateResult.affectedRows > 0) {
+            if (updateResult.rowCount > 0) {
                 sendBookingReminderEmail({
                     ownerEmail: booking.owner_email,
                     ownerName: booking.owner_name,
@@ -101,7 +101,7 @@ export const checkBookingAcceptanceTimeouts = async () => {
         }
 
         // --- 2. Owner 4-Hour Automatic Cancellation ---
-        const [expiredBookings] = await pool.query(
+        const { rows: expiredBookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.equipment_id,
@@ -122,33 +122,33 @@ export const checkBookingAcceptanceTimeouts = async () => {
              JOIN farmers f ON b.farmer_id = f.id
              JOIN users fu ON f.user_id = fu.id
              WHERE b.status = 'PENDING'
-               AND b.created_at <= DATE_SUB(NOW(), INTERVAL 4 HOUR)`
+               AND b.created_at <= NOW() - INTERVAL '4 hours'`
         );
 
         for (const booking of expiredBookings) {
-            const connection = await pool.getConnection();
+            const connection = await pool.connect();
             try {
-                await connection.beginTransaction();
+                await connection.query("BEGIN");
 
                 // 1. Lock booking row and re-verify status
-                const [lockedRows] = await connection.query(
+                const { rows: lockedRows } = await connection.query(
                     `SELECT id, status, equipment_id
                      FROM bookings
-                     WHERE id = ? AND status = 'PENDING'
+                     WHERE id = $1 AND status = 'PENDING'
                      FOR UPDATE`,
                     [booking.booking_id]
                 );
 
                 if (lockedRows.length === 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
                 // 2. Check whether any payment has already been submitted or verified
-                const [payments] = await connection.query(
+                const { rows: payments } = await connection.query(
                     `SELECT id, status, refund_status, amount
                      FROM booking_payments
-                     WHERE booking_id = ?
+                     WHERE booking_id = $1
                      FOR UPDATE`,
                     [booking.booking_id]
                 );
@@ -161,9 +161,9 @@ export const checkBookingAcceptanceTimeouts = async () => {
                                  SET status = 'PAYMENT_REJECTED',
                                      refund_status = 'REFUND_REQUIRED',
                                      refund_required_at = NOW(),
-                                     refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR),
+                                     refund_deadline = NOW() + INTERVAL '24 hours',
                                      rejection_reason = 'Booking auto-cancelled after owner acceptance timeout'
-                                 WHERE id = ?`,
+                                 WHERE id = $1`,
                                 [p.id]
                             );
                         }
@@ -171,21 +171,21 @@ export const checkBookingAcceptanceTimeouts = async () => {
                 }
 
                 // 3. Update booking status to CANCELLED
-                const [cancelResult] = await connection.query(
+                const cancelResult = await connection.query(
                     `UPDATE bookings
                      SET status = 'CANCELLED',
                          cancellation_reason = 'Owner did not respond within the 4-hour deadline',
                          cancelled_at = NOW()
-                     WHERE id = ? AND status = 'PENDING'`,
+                     WHERE id = $1 AND status = 'PENDING'`,
                     [booking.booking_id]
                 );
 
                 // 4. Check whether equipment should be restored to AVAILABLE
-                const [otherActive] = await connection.query(
+                const { rows: otherActive } = await connection.query(
                     `SELECT id FROM bookings
-                     WHERE equipment_id = ?
+                     WHERE equipment_id = $1
                      AND status IN ('CONFIRMED', 'IN_PROGRESS')
-                     AND id != ?`,
+                     AND id != $2`,
                     [booking.equipment_id, booking.booking_id]
                 );
 
@@ -193,15 +193,15 @@ export const checkBookingAcceptanceTimeouts = async () => {
                     await connection.query(
                         `UPDATE equipment
                          SET status = 'AVAILABLE'
-                         WHERE id = ? AND status = 'BOOKED'`,
+                         WHERE id = $1 AND status = 'BOOKED'`,
                         [booking.equipment_id]
                     );
                 }
 
-                await connection.commit();
+                await connection.query("COMMIT");
 
                 // 5. Send cancellation notifications only if the row was indeed updated (via Brevo Email)
-                if (cancelResult.affectedRows > 0) {
+                if (cancelResult.rowCount > 0) {
                     sendBookingAutoCancelledEmail({
                         recipientEmail: booking.farmer_email,
                         recipientName: booking.farmer_name,
@@ -253,7 +253,7 @@ export const checkBookingAcceptanceTimeouts = async () => {
                 }
 
             } catch (err) {
-                await connection.rollback();
+                await connection.query("ROLLBACK").catch(() => {});
                 console.error(`Error auto-cancelling booking ${booking.booking_id}:`, err);
             } finally {
                 connection.release();
@@ -276,7 +276,7 @@ export const checkPaymentVerificationTimeouts = async () => {
     try {
         // --- 0. Accepted Booking Payment Submission Deadline Timeout ---
         // Cancel ACCEPTED bookings whose payment_deadline expired without an active payment
-        const [expiredAcceptedBookings] = await pool.query(
+        const { rows: expiredAcceptedBookings } = await pool.query(
             `SELECT
                 b.id AS booking_id,
                 b.equipment_id,
@@ -302,31 +302,31 @@ export const checkPaymentVerificationTimeouts = async () => {
         );
 
         for (const booking of expiredAcceptedBookings) {
-            const connection = await pool.getConnection();
+            const connection = await pool.connect();
             try {
-                await connection.beginTransaction();
+                await connection.query("BEGIN");
 
-                const [locked] = await connection.query(
+                const { rows: locked } = await connection.query(
                     `SELECT id FROM bookings
-                     WHERE id = ? AND status = 'ACCEPTED' AND payment_deadline <= NOW()
+                     WHERE id = $1 AND status = 'ACCEPTED' AND payment_deadline <= NOW()
                      FOR UPDATE`,
                     [booking.booking_id]
                 );
 
                 if (locked.length === 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
-                const [activePay] = await connection.query(
+                const { rows: activePay } = await connection.query(
                     `SELECT id FROM booking_payments
-                     WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')
+                     WHERE booking_id = $1 AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')
                      FOR UPDATE`,
                     [booking.booking_id]
                 );
 
                 if (activePay.length > 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
@@ -335,13 +335,13 @@ export const checkPaymentVerificationTimeouts = async () => {
                      SET status = 'CANCELLED',
                          cancellation_reason = 'Payment deadline expired',
                          cancelled_at = NOW()
-                     WHERE id = ? AND status = 'ACCEPTED'`,
+                     WHERE id = $1 AND status = 'ACCEPTED'`,
                     [booking.booking_id]
                 );
 
-                await connection.commit();
+                await connection.query("COMMIT");
             } catch (err) {
-                await connection.rollback();
+                await connection.query("ROLLBACK").catch(() => {});
                 console.error(`Error auto-cancelling expired ACCEPTED booking ${booking.booking_id}:`, err);
             } finally {
                 connection.release();
@@ -349,7 +349,7 @@ export const checkPaymentVerificationTimeouts = async () => {
         }
 
         // --- 1. Owner Payment Verification Grace Warning (12-hour grace period) ---
-        const [warningPayments] = await pool.query(
+        const { rows: warningPayments } = await pool.query(
             `SELECT 
                 bp.id, 
                 bp.booking_id, 
@@ -371,17 +371,15 @@ export const checkPaymentVerificationTimeouts = async () => {
         );
 
         for (const payment of warningPayments) {
-            const graceDeadline = new Date(Date.now() + 12 * 60 * 60 * 1000);
-
-            const [updateResult] = await pool.query(
+            const updateResult = await pool.query(
                 `UPDATE booking_payments 
                  SET admin_warning_sent_at = NOW(), 
-                     admin_grace_deadline = ? 
-                 WHERE id = ? AND admin_warning_sent_at IS NULL AND status = 'PAYMENT_PENDING'`,
-                [graceDeadline, payment.id]
+                     admin_grace_deadline = NOW() + INTERVAL '12 hours'
+                 WHERE id = $1 AND admin_warning_sent_at IS NULL AND status = 'PAYMENT_PENDING'`,
+                [payment.id]
             );
 
-            if (updateResult.affectedRows > 0) {
+            if (updateResult.rowCount > 0) {
                 console.log(
                     `⚠️ Payment verification 12-hour grace period initiated for payment ${payment.id}. Booking #${payment.booking_id}.`
                 );
@@ -398,7 +396,7 @@ export const checkPaymentVerificationTimeouts = async () => {
         }
 
         // --- 2. Grace Period Expired: Auto-reject payment and cancel booking ---
-        const [expiredGracePayments] = await pool.query(
+        const { rows: expiredGracePayments } = await pool.query(
             `SELECT 
                 bp.id, 
                 bp.booking_id,
@@ -423,17 +421,17 @@ export const checkPaymentVerificationTimeouts = async () => {
         );
 
         for (const payment of expiredGracePayments) {
-            const connection = await pool.getConnection();
+            const connection = await pool.connect();
             try {
-                await connection.beginTransaction();
+                await connection.query("BEGIN");
 
-                const [lockedPayments] = await connection.query(
-                    `SELECT id, status FROM booking_payments WHERE id = ? AND status = 'PAYMENT_PENDING' FOR UPDATE`,
+                const { rows: lockedPayments } = await connection.query(
+                    `SELECT id, status FROM booking_payments WHERE id = $1 AND status = 'PAYMENT_PENDING' FOR UPDATE`,
                     [payment.id]
                 );
 
                 if (lockedPayments.length === 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
@@ -443,9 +441,9 @@ export const checkPaymentVerificationTimeouts = async () => {
                          auto_rejected_at = NOW(), 
                          refund_required_at = NOW(), 
                          refund_status = 'REFUND_REQUIRED',
-                         refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR), 
+                         refund_deadline = NOW() + INTERVAL '24 hours', 
                          rejection_reason = 'Owner did not verify payment within the allowed time' 
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [payment.id]
                 );
 
@@ -453,16 +451,16 @@ export const checkPaymentVerificationTimeouts = async () => {
                     `UPDATE bookings 
                      SET status = 'CANCELLED', 
                          cancellation_reason = 'Payment verification timeout' 
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [payment.booking_id]
                 );
 
                 // Release equipment if no other confirmed or in-progress booking
-                const [otherActive] = await connection.query(
+                const { rows: otherActive } = await connection.query(
                     `SELECT id FROM bookings
-                     WHERE equipment_id = ?
+                     WHERE equipment_id = $1
                      AND status IN ('CONFIRMED', 'IN_PROGRESS')
-                     AND id != ?`,
+                     AND id != $2`,
                     [payment.equipment_id, payment.booking_id]
                 );
 
@@ -470,12 +468,12 @@ export const checkPaymentVerificationTimeouts = async () => {
                     await connection.query(
                         `UPDATE equipment
                          SET status = 'AVAILABLE'
-                         WHERE id = ? AND status = 'BOOKED'`,
+                         WHERE id = $1 AND status = 'BOOKED'`,
                         [payment.equipment_id]
                     );
                 }
 
-                await connection.commit();
+                await connection.query("COMMIT");
 
                 sendPaymentRejectedEmail({
                     farmerEmail: payment.farmer_email,
@@ -486,7 +484,7 @@ export const checkPaymentVerificationTimeouts = async () => {
                 }).catch(err => console.error("Auto-reject farmer email error:", err));
 
             } catch (err) {
-                await connection.rollback();
+                await connection.query("ROLLBACK").catch(() => {});
                 console.error(`Error auto-rejecting payment ${payment.id}:`, err);
             } finally {
                 connection.release();
@@ -495,7 +493,7 @@ export const checkPaymentVerificationTimeouts = async () => {
 
         // --- 3. Farmer Refund 24-Hour Response Timeout Escalation ---
         // When owner submitted refund, but farmer has not responded within 24 hours
-        const [expiredFarmerRefunds] = await pool.query(
+        const { rows: expiredFarmerRefunds } = await pool.query(
             `SELECT 
                 bp.id, 
                 bp.booking_id,
@@ -517,17 +515,17 @@ export const checkPaymentVerificationTimeouts = async () => {
         );
 
         for (const payment of expiredFarmerRefunds) {
-            const connection = await pool.getConnection();
+            const connection = await pool.connect();
             try {
-                await connection.beginTransaction();
+                await connection.query("BEGIN");
 
-                const [lockedPayments] = await connection.query(
-                    `SELECT id, refund_status FROM booking_payments WHERE id = ? AND refund_status = 'REFUND_SUBMITTED' FOR UPDATE`,
+                const { rows: lockedPayments } = await connection.query(
+                    `SELECT id, refund_status FROM booking_payments WHERE id = $1 AND refund_status = 'REFUND_SUBMITTED' FOR UPDATE`,
                     [payment.id]
                 );
 
                 if (lockedPayments.length === 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
@@ -536,16 +534,16 @@ export const checkPaymentVerificationTimeouts = async () => {
                     `UPDATE booking_payments
                      SET farmer_refund_followup_required_at = NOW(),
                          refund_status = 'REFUND_OUTSTANDING'
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [payment.id]
                 );
 
                 // Find assigned Area Admin for the booking location
-                const [adminRows] = await connection.query(
+                const { rows: adminRows } = await connection.query(
                     `SELECT aa.id, aa.user_id, u.email AS admin_email, u.phone AS admin_phone, u.full_name AS admin_name
                      FROM area_admins aa
                      JOIN users u ON aa.user_id = u.id
-                     WHERE aa.location_id = ?
+                     WHERE aa.location_id = $1
                      LIMIT 1`,
                     [payment.location_id]
                 );
@@ -553,17 +551,18 @@ export const checkPaymentVerificationTimeouts = async () => {
                 const assignedAdmin = adminRows.length > 0 ? adminRows[0] : null;
 
                 // Check if dispute record exists
-                const [existingDisputes] = await connection.query(
-                    `SELECT id FROM refund_disputes WHERE payment_id = ? FOR UPDATE`,
+                const { rows: existingDisputes } = await connection.query(
+                    `SELECT id FROM refund_disputes WHERE payment_id = $1 FOR UPDATE`,
                     [payment.id]
                 );
 
                 let disputeId;
                 if (existingDisputes.length === 0) {
-                    const [disputeResult] = await connection.query(
+                    const disputeResult = await connection.query(
                         `INSERT INTO refund_disputes
                             (payment_id, booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id)
-                         VALUES (?, ?, 'Farmer did not confirm refund within 24-hour response deadline', 'REFUND_CONFIRMATION_TIMEOUT', ?, 'FARMER', 'UNDER_ADMIN_REVIEW', ?)`,
+                         VALUES ($1, $2, 'Farmer did not confirm refund within 24-hour response deadline', 'REFUND_CONFIRMATION_TIMEOUT', $3, 'FARMER', 'UNDER_ADMIN_REVIEW', $4)
+                         RETURNING id`,
                         [
                             payment.id,
                             payment.booking_id,
@@ -571,12 +570,12 @@ export const checkPaymentVerificationTimeouts = async () => {
                             assignedAdmin ? assignedAdmin.id : null
                         ]
                     );
-                    disputeId = disputeResult.insertId;
+                    disputeId = disputeResult.rows[0].id;
                 } else {
                     disputeId = existingDisputes[0].id;
                 }
 
-                await connection.commit();
+                await connection.query("COMMIT");
 
                 // Send Email notifications (non-blocking via Brevo Email)
                 sendRefundReminderEmail({
@@ -597,7 +596,7 @@ export const checkPaymentVerificationTimeouts = async () => {
                 }
 
             } catch (err) {
-                await connection.rollback();
+                await connection.query("ROLLBACK").catch(() => {});
                 console.error(`Error escalating refund response timeout for payment ${payment.id}:`, err);
             } finally {
                 connection.release();
@@ -606,7 +605,7 @@ export const checkPaymentVerificationTimeouts = async () => {
 
         // --- 4. 48-Hour Dispute Escalation to Super Admin ---
         // Disputes remaining in OPEN or UNDER_ADMIN_REVIEW past 48 hours escalate to Super Admin
-        const [escalationDisputes] = await pool.query(
+        const { rows: escalationDisputes } = await pool.query(
             `SELECT
                 rd.id AS dispute_id,
                 rd.payment_id,
@@ -622,22 +621,22 @@ export const checkPaymentVerificationTimeouts = async () => {
                  LIMIT 1
              ) su
              WHERE rd.status IN ('OPEN', 'UNDER_ADMIN_REVIEW')
-               AND rd.created_at <= DATE_SUB(NOW(), INTERVAL 48 HOUR)
+               AND rd.created_at <= NOW() - INTERVAL '48 hours'
                AND rd.escalated_at IS NULL`
         );
 
         for (const dispute of escalationDisputes) {
-            const connection = await pool.getConnection();
+            const connection = await pool.connect();
             try {
-                await connection.beginTransaction();
+                await connection.query("BEGIN");
 
-                const [lockedDisputes] = await connection.query(
-                    `SELECT id, status FROM refund_disputes WHERE id = ? AND status IN ('OPEN', 'UNDER_ADMIN_REVIEW') FOR UPDATE`,
+                const { rows: lockedDisputes } = await connection.query(
+                    `SELECT id, status FROM refund_disputes WHERE id = $1 AND status IN ('OPEN', 'UNDER_ADMIN_REVIEW') FOR UPDATE`,
                     [dispute.dispute_id]
                 );
 
                 if (lockedDisputes.length === 0) {
-                    await connection.rollback();
+                    await connection.query("ROLLBACK");
                     continue;
                 }
 
@@ -646,11 +645,11 @@ export const checkPaymentVerificationTimeouts = async () => {
                      SET status = 'ESCALATED_TO_SUPER_ADMIN',
                          escalation_reason = 'Dispute unresolved within 48-hour deadline. Escalated to Super Admin for final resolution.',
                          escalated_at = NOW()
-                     WHERE id = ?`,
+                     WHERE id = $1`,
                     [dispute.dispute_id]
                 );
 
-                await connection.commit();
+                await connection.query("COMMIT");
 
                 if (dispute.super_admin_email) {
                     sendSuperAdminEscalationEmail({
@@ -663,7 +662,7 @@ export const checkPaymentVerificationTimeouts = async () => {
                 }
 
             } catch (err) {
-                await connection.rollback();
+                await connection.query("ROLLBACK").catch(() => {});
                 console.error(`Error escalating dispute ${dispute.dispute_id}:`, err);
             } finally {
                 connection.release();
@@ -681,13 +680,13 @@ export const checkPaymentVerificationTimeouts = async () => {
  */
 export const cleanExpiredOTPs = async () => {
     try {
-        const [result] = await pool.query(
+        const result = await pool.query(
             `DELETE FROM user_otps 
-             WHERE expires_at <= DATE_SUB(NOW(), INTERVAL 24 HOUR) 
-                OR (is_used = TRUE AND created_at <= DATE_SUB(NOW(), INTERVAL 1 HOUR))`
+             WHERE expires_at <= NOW() - INTERVAL '24 hours' 
+                OR (is_used = TRUE AND created_at <= NOW() - INTERVAL '1 hour')`
         );
-        if (result.affectedRows > 0) {
-            console.log(`[OTP Cleaner] Pruned ${result.affectedRows} expired/used OTPs.`);
+        if (result.rowCount > 0) {
+            console.log(`[OTP Cleaner] Pruned ${result.rowCount} expired/used OTPs.`);
         }
     } catch (error) {
         console.error("OTP cleaner error:", error.message || error);

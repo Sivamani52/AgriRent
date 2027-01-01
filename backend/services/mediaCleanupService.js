@@ -33,11 +33,11 @@ export const isBookingSafeForMediaCleanup = async (connection, bookingId) => {
     const retentionHours = getRetentionHours();
 
     // 1. Verify booking lifecycle status and return completion timestamp
-    const [bookingRows] = await connection.query(
+    const { rows: bookingRows } = await connection.query(
         `SELECT id, status, return_completed_at,
-                TIMESTAMPDIFF(HOUR, return_completed_at, NOW()) AS hours_since_return
+                FLOOR(EXTRACT(EPOCH FROM (NOW() - return_completed_at)) / 3600.0)::int AS hours_since_return
          FROM bookings
-         WHERE id = ?`,
+         WHERE id = $1`,
         [bookingId]
     );
 
@@ -72,10 +72,10 @@ export const isBookingSafeForMediaCleanup = async (connection, bookingId) => {
     }
 
     // 2. Check for active or unresolved disputes in refund_disputes
-    const [activeDisputes] = await connection.query(
+    const { rows: activeDisputes } = await connection.query(
         `SELECT id, dispute_category, status, created_at
          FROM refund_disputes
-         WHERE booking_id = ?
+         WHERE booking_id = $1
            AND status IN ('OPEN', 'UNDER_ADMIN_REVIEW', 'EVIDENCE_REQUESTED', 'ESCALATED_TO_SUPER_ADMIN')`,
         [bookingId]
     );
@@ -89,11 +89,11 @@ export const isBookingSafeForMediaCleanup = async (connection, bookingId) => {
     }
 
     // 3. Check for resolved disputes: Must respect post-resolution grace period
-    const [resolvedDisputes] = await connection.query(
+    const { rows: resolvedDisputes } = await connection.query(
         `SELECT id, status, resolved_at,
-                TIMESTAMPDIFF(HOUR, resolved_at, NOW()) AS hours_since_resolution
+                FLOOR(EXTRACT(EPOCH FROM (NOW() - resolved_at)) / 3600.0)::int AS hours_since_resolution
          FROM refund_disputes
-         WHERE booking_id = ?
+         WHERE booking_id = $1
            AND status IN ('RESOLVED', 'CLOSED')
          ORDER BY resolved_at DESC`,
         [bookingId]
@@ -155,7 +155,7 @@ export const deleteInspectionMediaBatch = async (connection, mediaItems) => {
                 `UPDATE inspection_media
                  SET is_deleted = TRUE,
                      deleted_at = NOW()
-                 WHERE id = ?`,
+                 WHERE id = $1`,
                 [item.id]
             );
 
@@ -186,13 +186,13 @@ export const checkInspectionMediaCleanupTimeouts = async () => {
     let lockAcquired = false;
 
     try {
-        connection = await pool.getConnection();
+        connection = await pool.connect();
 
         // Distributed lock to prevent multi-instance race conditions
-        const [lockRows] = await connection.query(
-            "SELECT GET_LOCK('agrirent_media_cleanup_lock', 0) AS lock_acquired"
+        const lockRes = await connection.query(
+            "SELECT pg_try_advisory_lock(hashtext('agrirent_media_cleanup_lock')) AS lock_acquired"
         );
-        if (!lockRows || lockRows.length === 0 || lockRows[0].lock_acquired !== 1) {
+        if (!lockRes.rows || lockRes.rows.length === 0 || lockRes.rows[0].lock_acquired !== true) {
             // Another cluster worker/node is currently executing cleanup; skip this cycle safely
             return;
         }
@@ -201,19 +201,16 @@ export const checkInspectionMediaCleanupTimeouts = async () => {
         const retentionHours = getRetentionHours();
         const batchLimit = getBatchLimit();
 
-        // 1. Identify candidate bookings:
-        // - status = 'COMPLETED'
-        // - return_completed_at is at least retentionHours ago
-        // - contains at least one active (unpurged) inspection_media record
-        const [candidateBookings] = await connection.query(
+        // 1. Identify candidate bookings
+        const { rows: candidateBookings } = await connection.query(
             `SELECT DISTINCT b.id AS booking_id, b.status, b.return_completed_at
              FROM bookings b
              JOIN inspection_media im ON b.id = im.booking_id
              WHERE b.status = 'COMPLETED'
                AND b.return_completed_at IS NOT NULL
-               AND b.return_completed_at <= DATE_SUB(NOW(), INTERVAL ? HOUR)
+               AND b.return_completed_at <= NOW() - ($1 * INTERVAL '1 hour')
                AND (im.is_deleted = FALSE OR im.is_deleted IS NULL)
-             LIMIT ?`,
+             LIMIT $2`,
             [retentionHours, batchLimit]
         );
 
@@ -234,26 +231,26 @@ export const checkInspectionMediaCleanupTimeouts = async () => {
             }
 
             // 3. Fetch all active inspection media for this booking with FOR UPDATE to prevent race conditions
-            await connection.beginTransaction();
+            await connection.query("BEGIN");
 
-            const [mediaRows] = await connection.query(
+            const { rows: mediaRows } = await connection.query(
                 `SELECT id, booking_id, media_type, public_id, file_url
                  FROM inspection_media
-                 WHERE booking_id = ?
+                 WHERE booking_id = $1
                    AND (is_deleted = FALSE OR is_deleted IS NULL)
                  FOR UPDATE`,
                 [bookingId]
             );
 
             if (mediaRows.length === 0) {
-                await connection.commit();
+                await connection.query("COMMIT");
                 continue;
             }
 
             // 4. Execute deletion batch
             const { deletedCount, failedCount } = await deleteInspectionMediaBatch(connection, mediaRows);
 
-            await connection.commit();
+            await connection.query("COMMIT");
 
             console.log(
                 `[Media Cleanup] Booking #${bookingId} cleanup complete: ${deletedCount} purged, ${failedCount} failed.`
@@ -263,7 +260,7 @@ export const checkInspectionMediaCleanupTimeouts = async () => {
     } catch (error) {
         if (connection) {
             try {
-                await connection.rollback();
+                await connection.query("ROLLBACK");
             } catch (rbErr) {
                 console.error("[Media Cleanup] Rollback error:", rbErr.message);
             }
@@ -273,7 +270,7 @@ export const checkInspectionMediaCleanupTimeouts = async () => {
         if (connection) {
             if (lockAcquired) {
                 try {
-                    await connection.query("SELECT RELEASE_LOCK('agrirent_media_cleanup_lock')");
+                    await connection.query("SELECT pg_advisory_unlock(hashtext('agrirent_media_cleanup_lock'))");
                 } catch (relErr) {
                     console.error("[Media Cleanup] Release lock error:", relErr.message);
                 }

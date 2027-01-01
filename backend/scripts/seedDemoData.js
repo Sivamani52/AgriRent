@@ -26,9 +26,9 @@ async function ensureLocations(connection) {
     let inserted = 0;
 
     for (const loc of BASE_LOCATIONS) {
-        const [existing] = await connection.query(
+        const { rows: existing } = await connection.query(
             `SELECT id FROM locations
-             WHERE LOWER(state) = LOWER(?) AND LOWER(district) = LOWER(?) AND LOWER(mandal) = LOWER(?) AND LOWER(village) = LOWER(?)
+             WHERE LOWER(state) = LOWER($1) AND LOWER(district) = LOWER($2) AND LOWER(mandal) = LOWER($3) AND LOWER(village) = LOWER($4)
              LIMIT 1`,
             [loc.state, loc.district, loc.mandal, loc.village]
         );
@@ -41,16 +41,16 @@ async function ensureLocations(connection) {
             inserted += 1;
             continue;
         }
-        const [res] = await connection.query(
-            `INSERT INTO locations (state, district, mandal, panchayat, village) VALUES (?, ?, ?, ?, ?)`,
+        const res = await connection.query(
+            `INSERT INTO locations (state, district, mandal, panchayat, village) VALUES ($1, $2, $3, $4, $5) RETURNING id`,
             [loc.state, loc.district, loc.mandal, loc.panchayat, loc.village]
         );
-        if (!defaultLocationId) defaultLocationId = res.insertId;
+        if (!defaultLocationId) defaultLocationId = res.rows[0].id;
         inserted += 1;
     }
 
     if (!defaultLocationId) {
-        const [firstLoc] = await connection.query(`SELECT id FROM locations ORDER BY id ASC LIMIT 1`);
+        const { rows: firstLoc } = await connection.query(`SELECT id FROM locations ORDER BY id ASC LIMIT 1`);
         defaultLocationId = firstLoc[0]?.id || null;
     }
 
@@ -60,8 +60,8 @@ async function ensureLocations(connection) {
 async function ensureCategories(connection) {
     let inserted = 0;
     for (const cat of BASE_CATEGORIES) {
-        const [existing] = await connection.query(
-            `SELECT id FROM equipment_categories WHERE LOWER(name) = LOWER(?) LIMIT 1`,
+        const { rows: existing } = await connection.query(
+            `SELECT id FROM equipment_categories WHERE LOWER(name) = LOWER($1) LIMIT 1`,
             [cat.name]
         );
         if (existing.length > 0) continue;
@@ -71,7 +71,7 @@ async function ensureCategories(connection) {
             continue;
         }
         await connection.query(
-            `INSERT INTO equipment_categories (name, description, status) VALUES (?, ?, 'ACTIVE')`,
+            `INSERT INTO equipment_categories (name, description, status) VALUES ($1, $2, 'ACTIVE')`,
             [cat.name, cat.description]
         );
         inserted += 1;
@@ -119,8 +119,8 @@ async function ensureEnvDemoUsers(connection, defaultLocationId) {
             continue;
         }
 
-        const [existing] = await connection.query(
-            `SELECT id, role, status FROM users WHERE LOWER(email) = LOWER(?) OR phone = ? LIMIT 1`,
+        const { rows: existing } = await connection.query(
+            `SELECT id, role, status FROM users WHERE LOWER(email) = LOWER($1) OR phone = $2 LIMIT 1`,
             [acct.email.trim(), String(acct.phone).trim()]
         );
 
@@ -135,20 +135,21 @@ async function ensureEnvDemoUsers(connection, defaultLocationId) {
             continue;
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
         try {
             const passwordHash = await bcrypt.hash(acct.password, 10);
-            const [locRows] = await connection.query(
-                `SELECT state, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = ? LIMIT 1`,
+            const { rows: locRows } = await connection.query(
+                `SELECT state, district, mandal, village, pin_code, latitude, longitude FROM locations WHERE id = $1 LIMIT 1`,
                 [defaultLocationId]
             );
             const baseLoc = locRows[0] || {};
-            const [uRes] = await connection.query(
+            const uRes = await connection.query(
                 `INSERT INTO users (
                     full_name, phone, email, password_hash, role, status,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_latitude, geo_longitude
                  )
-                 VALUES (?, ?, ?, ?, ?, 'ACTIVE', ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, $5, 'ACTIVE', $6, $7, $8, $9, $10, $11, $12)
+                 RETURNING id`,
                 [
                     acct.name.trim(),
                     String(acct.phone).trim(),
@@ -164,30 +165,30 @@ async function ensureEnvDemoUsers(connection, defaultLocationId) {
                     baseLoc.longitude || null
                 ]
             );
-            const userId = uRes.insertId;
+            const userId = uRes.rows[0].id;
 
             if (acct.role === "FARMER") {
                 await connection.query(
-                    `INSERT INTO farmers (user_id, location_id, address) VALUES (?, ?, ?)`,
+                    `INSERT INTO farmers (user_id, location_id, address) VALUES ($1, $2, $3)`,
                     [userId, defaultLocationId, "Demo Farmer Address"]
                 );
             } else if (acct.role === "OWNER") {
                 await connection.query(
-                    `INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, ?, 'VERIFIED')`,
+                    `INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, $2, 'VERIFIED')`,
                     [userId, defaultLocationId]
                 );
             } else if (acct.role === "AREA_ADMIN") {
                 await connection.query(
-                    `INSERT INTO area_admins (user_id, location_id) VALUES (?, ?)`,
+                    `INSERT INTO area_admins (user_id, location_id) VALUES ($1, $2)`,
                     [userId, defaultLocationId]
                 );
             }
 
-            await connection.commit();
+            await connection.query("COMMIT");
             console.log(`[created] ${acct.role} (${acct.email}) -> user #${userId}`);
             inserted += 1;
         } catch (err) {
-            await connection.rollback();
+            await connection.query("ROLLBACK").catch(() => {});
             throw err;
         }
     }
@@ -197,7 +198,7 @@ async function ensureEnvDemoUsers(connection, defaultLocationId) {
 
 async function main() {
     console.log(`AgriRent Demo Seed Script (${DRY_RUN ? "DRY RUN - no DB writes" : "LIVE MODE - non-destructive insert-only"})`);
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const locResult = await ensureLocations(connection);
         const catInserted = await ensureCategories(connection);

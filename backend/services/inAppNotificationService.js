@@ -42,8 +42,8 @@ export async function createNotification({
         : "INFO";
 
     try {
-        const [result] = await pool.query(
-            `INSERT IGNORE INTO notifications (
+        const result = await pool.query(
+            `INSERT INTO notifications (
                 user_id,
                 title,
                 message,
@@ -56,7 +56,9 @@ export async function createNotification({
                 related_entity_id,
                 action_url,
                 dedup_key
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+            ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+            ON CONFLICT (user_id, dedup_key) DO NOTHING
+            RETURNING id`,
             [
                 Number(userId),
                 String(title).slice(0, 200),
@@ -72,7 +74,7 @@ export async function createNotification({
                 dedupKey ? String(dedupKey).slice(0, 150) : null
             ]
         );
-        return result.insertId || null;
+        return result.rows[0]?.id || null;
     } catch (err) {
         console.warn("[InAppNotification] Non-blocking insert warning:", err.message || err);
         return null;
@@ -85,11 +87,11 @@ export async function createNotification({
 export async function notifyLocationAreaAdmins(locationId, payloadBuilder) {
     if (!locationId) return [];
     try {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT u.id AS user_id, aa.id AS area_admin_id
              FROM area_admins aa
              JOIN users u ON aa.user_id = u.id
-             WHERE aa.location_id = ? AND u.status = 'ACTIVE'`,
+             WHERE aa.location_id = $1 AND u.status = 'ACTIVE'`,
             [locationId]
         );
         const ids = [];
@@ -110,7 +112,7 @@ export async function notifyLocationAreaAdmins(locationId, payloadBuilder) {
  */
 export async function notifySuperAdmins(payloadBuilder) {
     try {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT id AS user_id FROM users WHERE role = 'SUPER_ADMIN' AND status = 'ACTIVE'`
         );
         const ids = [];

@@ -25,13 +25,13 @@ const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+
 
 const generateSecureOTP = () => crypto.randomInt(100000, 1000000).toString();
 
-const signAuthToken = (user) => {
+const signAuthToken = (user, issuedAtMs = Date.now()) => {
     const secret = process.env.JWT_SECRET;
     if (!secret) {
         throw new Error("JWT_SECRET is not configured");
     }
     return jwt.sign(
-        { id: user.id, role: user.role, issuedAtMs: Date.now() },
+        { id: user.id, role: user.role, issuedAtMs },
         secret,
         { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
     );
@@ -54,7 +54,7 @@ const signApplicantStatusToken = (user) => {
  * Route: POST /api/auth/register
  */
 export const register = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const {
             full_name,
@@ -123,8 +123,8 @@ export const register = async (req, res) => {
         }
 
         // 2. Check duplicate phone or email before creating any location records
-        const [existingUsers] = await connection.query(
-            "SELECT id, phone, email FROM users WHERE phone = ? OR email = ?",
+        const { rows: existingUsers } = await connection.query(
+            "SELECT id, phone, email FROM users WHERE phone = $1 OR email = $2",
             [trimmedPhone, trimmedEmail]
         );
 
@@ -136,7 +136,7 @@ export const register = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // 2B. Mandatory location resolution & validation for EVERY registered user (FARMER & OWNER)
         const locResolved = await resolveOrCreateMandatoryLocation(
@@ -155,7 +155,7 @@ export const register = async (req, res) => {
         );
 
         if (locResolved.errorStatus) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(locResolved.errorStatus).json({
                 success: false,
                 message: locResolved.errorMessage
@@ -170,13 +170,14 @@ export const register = async (req, res) => {
         const passwordHash = await bcrypt.hash(password, 10);
 
         // 4. Insert into users table
-        const [userResult] = await connection.query(
+        const userResult = await connection.query(
             `INSERT INTO users (
                 full_name, phone, email, password_hash, role, status,
                 geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                 geo_latitude, geo_longitude, geo_location_source
              )
-             VALUES (?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, $5, 'PENDING', $6, $7, $8, $9, $10, $11, $12, $13)
+             RETURNING id`,
             [
                 trimmedName,
                 trimmedPhone,
@@ -193,19 +194,19 @@ export const register = async (req, res) => {
                 locResolved.geoSource
             ]
         );
-        const userId = userResult.insertId;
+        const userId = userResult.rows[0].id;
 
         // 5. Insert role-specific profile
         if (upperRole === "FARMER") {
             await connection.query(
                 `INSERT INTO farmers (user_id, location_id, latitude, longitude, address)
-                 VALUES (?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, $5)`,
                 [userId, validatedLocationId, normalizedLat, normalizedLon, address ? String(address).trim() : null]
             );
         } else if (upperRole === "OWNER") {
             await connection.query(
                 `INSERT INTO owners (user_id, location_id, latitude, longitude, verification_status)
-                 VALUES (?, ?, ?, ?, 'PENDING')`,
+                 VALUES ($1, $2, $3, $4, 'PENDING')`,
                 [userId, validatedLocationId, normalizedLat, normalizedLon]
             );
         }
@@ -217,17 +218,17 @@ export const register = async (req, res) => {
         await connection.query(
             `UPDATE user_otps
              SET is_used = TRUE
-             WHERE (phone = ? OR email = ?) AND purpose = 'REGISTRATION' AND is_verified = FALSE AND is_used = FALSE`,
+             WHERE (phone = $1 OR email = $2) AND purpose = 'REGISTRATION' AND is_verified = FALSE AND is_used = FALSE`,
             [trimmedPhone, trimmedEmail]
         );
 
         await connection.query(
             `INSERT INTO user_otps (phone, email, purpose, otp_hash, expires_at)
-             VALUES (?, ?, 'REGISTRATION', ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+             VALUES ($1, $2, 'REGISTRATION', $3, NOW() + INTERVAL '5 minutes')`,
             [trimmedPhone, trimmedEmail, otpHash]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // Automatically allocate nearest eligible Area Admin using GPS/location/jurisdiction rules
         const allocationResult = await allocateNearestAreaAdminForUser({
@@ -263,7 +264,7 @@ export const register = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore if transaction not started
         }
@@ -306,11 +307,11 @@ export const sendOTP = async (req, res) => {
         const normalizedTarget = isEmail ? target.toLowerCase() : target;
 
         // Rate limit: check if an OTP was sent within the last 60 seconds
-        const [recentOtps] = await pool.query(
+        const { rows: recentOtps } = await pool.query(
             `SELECT id FROM user_otps
-             WHERE (phone = ? OR email = ?)
+             WHERE (phone = $1 OR email = $2)
                AND purpose = 'REGISTRATION'
-               AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
+               AND created_at > NOW() - INTERVAL '60 seconds'
              LIMIT 1`,
             [normalizedTarget, normalizedTarget]
         );
@@ -323,8 +324,8 @@ export const sendOTP = async (req, res) => {
         }
 
         // Fetch user info if registered
-        const [users] = await pool.query(
-            "SELECT id, full_name, phone, email, status FROM users WHERE phone = ? OR email = ?",
+        const { rows: users } = await pool.query(
+            "SELECT id, full_name, phone, email, status FROM users WHERE phone = $1 OR email = $2",
             [normalizedTarget, normalizedTarget]
         );
 
@@ -359,13 +360,13 @@ export const sendOTP = async (req, res) => {
         await pool.query(
             `UPDATE user_otps
              SET is_used = TRUE
-             WHERE (phone = ? OR email = ?) AND purpose = 'REGISTRATION' AND is_verified = FALSE AND is_used = FALSE`,
+             WHERE (phone = $1 OR email = $2) AND purpose = 'REGISTRATION' AND is_verified = FALSE AND is_used = FALSE`,
             [targetPhone, targetEmail]
         );
 
         await pool.query(
             `INSERT INTO user_otps (phone, email, purpose, otp_hash, expires_at)
-             VALUES (?, ?, 'REGISTRATION', ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+             VALUES ($1, $2, 'REGISTRATION', $3, NOW() + INTERVAL '5 minutes')`,
             [targetPhone, targetEmail, otpHash]
         );
 
@@ -414,10 +415,10 @@ export const verifyOTP = async (req, res) => {
         const trimmedOtp = String(otp).trim();
 
         // 1. Fetch latest active unverified REGISTRATION OTP
-        const [otpRows] = await pool.query(
+        const { rows: otpRows } = await pool.query(
             `SELECT id, otp_hash, expires_at, attempts
              FROM user_otps
-             WHERE (phone = ? OR email = ?)
+             WHERE (phone = $1 OR email = $2)
                AND purpose = 'REGISTRATION'
                AND is_verified = FALSE
                AND is_used = FALSE
@@ -428,9 +429,9 @@ export const verifyOTP = async (req, res) => {
         );
 
         if (otpRows.length === 0) {
-            const [expiredRows] = await pool.query(
+            const { rows: expiredRows } = await pool.query(
                 `SELECT id FROM user_otps
-                 WHERE (phone = ? OR email = ?)
+                 WHERE (phone = $1 OR email = $2)
                    AND purpose = 'PASSWORD_RESET'
                    AND is_verified = FALSE
                    AND is_used = FALSE
@@ -452,7 +453,7 @@ export const verifyOTP = async (req, res) => {
 
         // 2. Check retry limits (max 5 attempts)
         if (otpRecord.attempts >= 5) {
-            await pool.query("UPDATE user_otps SET is_used = TRUE WHERE id = ?", [otpRecord.id]);
+            await pool.query("UPDATE user_otps SET is_used = TRUE WHERE id = $1", [otpRecord.id]);
             return res.status(400).json({
                 success: false,
                 message: "Maximum OTP attempts exceeded. Please request a new OTP."
@@ -465,8 +466,8 @@ export const verifyOTP = async (req, res) => {
             const newAttempts = otpRecord.attempts + 1;
             const isBurned = newAttempts >= 5;
             await pool.query(
-                "UPDATE user_otps SET attempts = ?, is_used = ? WHERE id = ?",
-                [newAttempts, isBurned ? 1 : 0, otpRecord.id]
+                "UPDATE user_otps SET attempts = $1, is_used = $2 WHERE id = $3",
+                [newAttempts, Boolean(isBurned), otpRecord.id]
             );
             return res.status(400).json({
                 success: false,
@@ -476,13 +477,13 @@ export const verifyOTP = async (req, res) => {
 
         // 4. Mark OTP verified and single-use consumed
         await pool.query(
-            "UPDATE user_otps SET is_verified = TRUE, is_used = TRUE WHERE id = ?",
+            "UPDATE user_otps SET is_verified = TRUE, is_used = TRUE WHERE id = $1",
             [otpRecord.id]
         );
 
         // 5. Fetch user profile BEFORE activation so only PENDING accounts receive a session token
-        const [existingUsers] = await pool.query(
-            "SELECT id, full_name, phone, email, role, status FROM users WHERE phone = ? OR email = ?",
+        const { rows: existingUsers } = await pool.query(
+            "SELECT id, full_name, phone, email, role, status FROM users WHERE phone = $1 OR email = $2",
             [target, target]
         );
 
@@ -510,8 +511,11 @@ export const verifyOTP = async (req, res) => {
         }
 
         // 6. Activate PENDING user
-        await pool.query(
-            "UPDATE users SET status = 'ACTIVE' WHERE id = ? AND status = 'PENDING'",
+        const { rows: activatedRows } = await pool.query(
+            `UPDATE users
+             SET status = 'ACTIVE'
+             WHERE id = $1 AND status = 'PENDING'
+             RETURNING CEIL(EXTRACT(EPOCH FROM CLOCK_TIMESTAMP()) * 1000)::bigint AS db_now_ms`,
             [user.id]
         );
         user.status = "ACTIVE";
@@ -525,8 +529,8 @@ export const verifyOTP = async (req, res) => {
             }).catch((err) => console.error("Registration confirmation email error:", err));
         }
 
-        // 8. Issue JWT Token
-        const token = signAuthToken(user);
+        // 8. Issue JWT Token synchronized with DB clock
+        const token = signAuthToken(user, Number(activatedRows[0]?.db_now_ms) || Date.now());
 
         return res.status(200).json({
             success: true,
@@ -570,12 +574,13 @@ export const login = async (req, res) => {
 
         const loginId = isValidEmail(loginRaw) ? loginRaw.toLowerCase() : loginRaw;
 
-        // 1. Fetch user by phone or email
-        const [users] = await pool.query(
+        // 1. Fetch user by phone or email alongside DB clock for clock-skew-safe JWT issuance
+        const { rows: users } = await pool.query(
             `SELECT id, full_name, phone, email, role, status, password_hash,
-                    suspended_until, suspension_reason
+                    suspended_until, suspension_reason,
+                    CEIL(EXTRACT(EPOCH FROM CLOCK_TIMESTAMP()) * 1000)::bigint AS db_now_ms
              FROM users
-             WHERE phone = ? OR (email IS NOT NULL AND email = ?)`,
+             WHERE phone = $1 OR (email IS NOT NULL AND email = $2)`,
             [loginId, loginId]
         );
 
@@ -604,7 +609,7 @@ export const login = async (req, res) => {
         if (user.status === "SUSPENDED") {
             if (user.suspended_until && new Date() > new Date(user.suspended_until)) {
                 await pool.query(
-                    "UPDATE users SET status = 'ACTIVE', suspended_until = NULL, suspension_reason = NULL WHERE id = ?",
+                    "UPDATE users SET status = 'ACTIVE', suspended_until = NULL, suspension_reason = NULL WHERE id = $1",
                     [user.id]
                 );
                 user.status = "ACTIVE";
@@ -639,12 +644,12 @@ export const login = async (req, res) => {
                 });
             }
 
-            const [appRows] = await pool.query(
+            const { rows: appRows } = await pool.query(
                 `SELECT id, proposed_state, proposed_district, proposed_mandal, proposed_village,
                         proposed_pin_code, proposed_office_address, application_reason, status,
                         rejection_reason, can_reapply, submitted_at, reviewed_at
                  FROM area_admin_applications
-                 WHERE user_id = ?
+                 WHERE user_id = $1
                  ORDER BY submitted_at DESC, id DESC
                  LIMIT 1`,
                 [user.id]
@@ -698,19 +703,19 @@ export const login = async (req, res) => {
             });
         }
 
-        // 4. Issue JWT Token
-        const token = signAuthToken(user);
+        // 4. Issue JWT Token synchronized with DB clock
+        const token = signAuthToken(user, Number(user.db_now_ms) || Date.now());
 
         // Fetch role profiles
         let profileDetails = {};
         if (user.role === "OWNER") {
-            const [ownerRows] = await pool.query("SELECT id, location_id, verification_status FROM owners WHERE user_id = ?", [user.id]);
+            const { rows: ownerRows } = await pool.query("SELECT id, location_id, verification_status FROM owners WHERE user_id = $1", [user.id]);
             if (ownerRows.length > 0) profileDetails = { ownerId: ownerRows[0].id, locationId: ownerRows[0].location_id, verificationStatus: ownerRows[0].verification_status };
         } else if (user.role === "FARMER") {
-            const [farmerRows] = await pool.query("SELECT id, location_id, address FROM farmers WHERE user_id = ?", [user.id]);
+            const { rows: farmerRows } = await pool.query("SELECT id, location_id, address FROM farmers WHERE user_id = $1", [user.id]);
             if (farmerRows.length > 0) profileDetails = { farmerId: farmerRows[0].id, locationId: farmerRows[0].location_id, address: farmerRows[0].address };
         } else if (user.role === "AREA_ADMIN") {
-            const [adminRows] = await pool.query("SELECT id, location_id FROM area_admins WHERE user_id = ?", [user.id]);
+            const { rows: adminRows } = await pool.query("SELECT id, location_id FROM area_admins WHERE user_id = $1", [user.id]);
             if (adminRows.length > 0) profileDetails = { areaAdminId: adminRows[0].id, locationId: adminRows[0].location_id };
         }
 
@@ -755,7 +760,7 @@ export const login = async (req, res) => {
 export const logout = async (req, res) => {
     try {
         await pool.query(
-            "UPDATE users SET token_invalidated_before = NOW(3) WHERE id = ?",
+            "UPDATE users SET token_invalidated_before = CLOCK_TIMESTAMP() WHERE id = $1",
             [req.user.id]
         );
         return res.status(200).json({
@@ -779,15 +784,15 @@ export const getCurrentUser = async (req, res) => {
     try {
         const user = { ...req.user };
         if (user.role === "FARMER") {
-            const [rows] = await pool.query("SELECT address, farmer_id FROM farmers WHERE user_id = ?", [user.id]);
+            const { rows } = await pool.query("SELECT address, farmer_id FROM farmers WHERE user_id = $1", [user.id]);
             if (rows.length > 0) {
                 user.address = rows[0].address;
                 user.farmer_code = rows[0].farmer_id;
             }
         } else if (user.role === "OWNER") {
-            const [rows] = await pool.query(
+            const { rows } = await pool.query(
                 `SELECT verification_status, upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name
-                 FROM owners WHERE user_id = ?`,
+                 FROM owners WHERE user_id = $1`,
                 [user.id]
             );
             if (rows.length > 0) {
@@ -801,9 +806,9 @@ export const getCurrentUser = async (req, res) => {
         }
 
         if (user.location_id) {
-            const [locRows] = await pool.query(
+            const { rows: locRows } = await pool.query(
                 `SELECT id, state, district, mandal, panchayat, village, pin_code, latitude, longitude
-                 FROM locations WHERE id = ?`,
+                 FROM locations WHERE id = $1`,
                 [user.location_id]
             );
             if (locRows.length > 0) {
@@ -825,10 +830,9 @@ export const getCurrentUser = async (req, res) => {
  * Route: PUT /api/auth/profile
  */
 export const updateProfile = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         if (req.body?.role !== undefined && String(req.body.role).trim().toUpperCase() !== req.user.role) {
-            connection.release();
             return res.status(403).json({
                 success: false,
                 message: "Account role cannot be modified through profile settings"
@@ -858,7 +862,6 @@ export const updateProfile = async (req, res) => {
             longitude !== undefined && longitude !== null && longitude !== "";
 
         if ((latitude !== undefined && latitude !== null && latitude !== "") !== (longitude !== undefined && longitude !== null && longitude !== "")) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Both latitude and longitude must be provided together"
@@ -866,7 +869,6 @@ export const updateProfile = async (req, res) => {
         }
 
         if (hasCoords && !isValidCoordinatePair(latitude, longitude)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Invalid GPS coordinates (latitude/longitude out of range)"
@@ -874,7 +876,6 @@ export const updateProfile = async (req, res) => {
         }
 
         if (geo_pin_code !== undefined && geo_pin_code !== null && String(geo_pin_code).trim() !== "" && !/^\d{6}$/.test(String(geo_pin_code).trim())) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "PIN code must be a valid 6-digit number"
@@ -906,7 +907,6 @@ export const updateProfile = async (req, res) => {
             !hasGeoField &&
             !hasPayoutField
         ) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "At least one updatable profile field is required"
@@ -914,7 +914,6 @@ export const updateProfile = async (req, res) => {
         }
 
         if (hasPayoutField && req.user.role !== "OWNER") {
-            connection.release();
             return res.status(403).json({
                 success: false,
                 message: "Only equipment owners can update payment reception details"
@@ -929,7 +928,6 @@ export const updateProfile = async (req, res) => {
         if (upi_id !== undefined) {
             const val = upi_id === null ? "" : String(upi_id).trim();
             if (val && !UPI_REGEX.test(val)) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "Please enter a valid UPI ID (e.g. name@upi or mobile@ybl)"
@@ -942,7 +940,6 @@ export const updateProfile = async (req, res) => {
         if (account_holder_name !== undefined) {
             const val = account_holder_name === null ? "" : String(account_holder_name).trim();
             if (val && (val.length < 2 || val.length > 150)) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "Account holder name must be between 2 and 150 characters"
@@ -955,7 +952,6 @@ export const updateProfile = async (req, res) => {
         if (bank_account_number !== undefined) {
             const val = bank_account_number === null ? "" : String(bank_account_number).replace(/\s+/g, "");
             if (val && !BANK_ACC_REGEX.test(val)) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "Bank account number must contain 9 to 18 digits"
@@ -968,7 +964,6 @@ export const updateProfile = async (req, res) => {
         if (ifsc_code !== undefined) {
             const val = ifsc_code === null ? "" : String(ifsc_code).trim().toUpperCase();
             if (val && !IFSC_REGEX.test(val)) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "IFSC code must be 11 characters (e.g. SBIN0001234)"
@@ -981,7 +976,6 @@ export const updateProfile = async (req, res) => {
         if (bank_name !== undefined) {
             const val = bank_name === null ? "" : String(bank_name).trim();
             if (val && (val.length < 2 || val.length > 120)) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "Bank name must be between 2 and 120 characters"
@@ -993,7 +987,6 @@ export const updateProfile = async (req, res) => {
         if (full_name !== undefined) {
             const trimmed = String(full_name).trim();
             if (trimmed.length < 2 || trimmed.length > 100) {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "Full name must be between 2 and 100 characters"
@@ -1004,14 +997,12 @@ export const updateProfile = async (req, res) => {
         let validatedLocId = undefined;
         if (location_id !== undefined) {
             if (req.user.role === "AREA_ADMIN" || req.user.role === "SUPER_ADMIN") {
-                connection.release();
                 return res.status(403).json({
                     success: false,
                     message: "Administrative area assignment can only be modified by Super Admin"
                 });
             }
             if (location_id === null && req.user.role === "OWNER") {
-                connection.release();
                 return res.status(400).json({
                     success: false,
                     message: "location_id cannot be null for OWNER accounts"
@@ -1020,12 +1011,10 @@ export const updateProfile = async (req, res) => {
             if (location_id !== null) {
                 validatedLocId = parsePositiveInt(location_id);
                 if (!validatedLocId) {
-                    connection.release();
                     return res.status(400).json({ success: false, message: "Invalid location_id" });
                 }
-                const [locs] = await connection.query("SELECT id FROM locations WHERE id = ?", [validatedLocId]);
+                const { rows: locs } = await connection.query("SELECT id FROM locations WHERE id = $1", [validatedLocId]);
                 if (locs.length === 0) {
-                    connection.release();
                     return res.status(404).json({ success: false, message: "Location not found" });
                 }
             } else {
@@ -1033,49 +1022,51 @@ export const updateProfile = async (req, res) => {
             }
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         if (full_name !== undefined) {
-            await connection.query("UPDATE users SET full_name = ? WHERE id = ?", [String(full_name).trim(), req.user.id]);
+            await connection.query("UPDATE users SET full_name = $1 WHERE id = $2", [String(full_name).trim(), req.user.id]);
         }
 
         if (hasGeoField) {
             const userGeoUpdates = [];
             const userGeoParams = [];
             if (geo_state !== undefined) {
-                userGeoUpdates.push("geo_state = ?");
                 userGeoParams.push(geo_state ? String(geo_state).trim().slice(0, 100) : null);
+                userGeoUpdates.push(`geo_state = $${userGeoParams.length}`);
             }
             if (geo_district !== undefined) {
-                userGeoUpdates.push("geo_district = ?");
                 userGeoParams.push(geo_district ? String(geo_district).trim().slice(0, 100) : null);
+                userGeoUpdates.push(`geo_district = $${userGeoParams.length}`);
             }
             if (geo_mandal !== undefined) {
-                userGeoUpdates.push("geo_mandal = ?");
                 userGeoParams.push(geo_mandal ? String(geo_mandal).trim().slice(0, 100) : null);
+                userGeoUpdates.push(`geo_mandal = $${userGeoParams.length}`);
             }
             if (geo_village !== undefined) {
-                userGeoUpdates.push("geo_village = ?");
                 userGeoParams.push(geo_village ? String(geo_village).trim().slice(0, 100) : null);
+                userGeoUpdates.push(`geo_village = $${userGeoParams.length}`);
             }
             if (geo_pin_code !== undefined) {
-                userGeoUpdates.push("geo_pin_code = ?");
                 userGeoParams.push(geo_pin_code ? String(geo_pin_code).trim() : null);
+                userGeoUpdates.push(`geo_pin_code = $${userGeoParams.length}`);
             }
             if (hasCoords) {
-                userGeoUpdates.push("geo_latitude = ?", "geo_longitude = ?");
-                userGeoParams.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
+                userGeoParams.push(Number(Number(latitude).toFixed(7)));
+                userGeoUpdates.push(`geo_latitude = $${userGeoParams.length}`);
+                userGeoParams.push(Number(Number(longitude).toFixed(7)));
+                userGeoUpdates.push(`geo_longitude = $${userGeoParams.length}`);
             } else if (latitude === null || longitude === null) {
                 userGeoUpdates.push("geo_latitude = NULL", "geo_longitude = NULL");
             }
             if (geo_location_source !== undefined || hasCoords) {
                 const src = String(geo_location_source || (hasCoords ? "GPS" : "MANUAL")).toUpperCase() === "GPS" && hasCoords ? "GPS" : "MANUAL";
-                userGeoUpdates.push("geo_location_source = ?");
                 userGeoParams.push(src);
+                userGeoUpdates.push(`geo_location_source = $${userGeoParams.length}`);
             }
             if (userGeoUpdates.length > 0) {
                 userGeoParams.push(req.user.id);
-                await connection.query(`UPDATE users SET ${userGeoUpdates.join(", ")} WHERE id = ?`, userGeoParams);
+                await connection.query(`UPDATE users SET ${userGeoUpdates.join(", ")} WHERE id = $${userGeoParams.length}`, userGeoParams);
             }
         }
 
@@ -1083,59 +1074,63 @@ export const updateProfile = async (req, res) => {
             const updates = [];
             const params = [];
             if (address !== undefined) {
-                updates.push("address = ?");
                 params.push(address ? String(address).trim() : null);
+                updates.push(`address = $${params.length}`);
             }
             if (validatedLocId !== undefined) {
-                updates.push("location_id = ?");
                 params.push(validatedLocId);
+                updates.push(`location_id = $${params.length}`);
             }
             if (hasCoords) {
-                updates.push("latitude = ?", "longitude = ?");
-                params.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
+                params.push(Number(Number(latitude).toFixed(7)));
+                updates.push(`latitude = $${params.length}`);
+                params.push(Number(Number(longitude).toFixed(7)));
+                updates.push(`longitude = $${params.length}`);
             }
             if (updates.length > 0) {
                 params.push(req.user.id);
-                await connection.query(`UPDATE farmers SET ${updates.join(", ")} WHERE user_id = ?`, params);
+                await connection.query(`UPDATE farmers SET ${updates.join(", ")} WHERE user_id = $${params.length}`, params);
             }
         } else if (req.user.role === "OWNER" && (validatedLocId !== undefined || hasCoords || hasPayoutField)) {
             const ownerUpdates = [];
             const ownerParams = [];
             if (validatedLocId !== undefined) {
-                ownerUpdates.push("location_id = ?");
                 ownerParams.push(validatedLocId);
+                ownerUpdates.push(`location_id = $${ownerParams.length}`);
             }
             if (hasCoords) {
-                ownerUpdates.push("latitude = ?", "longitude = ?");
-                ownerParams.push(Number(Number(latitude).toFixed(7)), Number(Number(longitude).toFixed(7)));
+                ownerParams.push(Number(Number(latitude).toFixed(7)));
+                ownerUpdates.push(`latitude = $${ownerParams.length}`);
+                ownerParams.push(Number(Number(longitude).toFixed(7)));
+                ownerUpdates.push(`longitude = $${ownerParams.length}`);
             }
             if (normalizedUpi !== undefined) {
-                ownerUpdates.push("upi_id = ?");
                 ownerParams.push(normalizedUpi);
+                ownerUpdates.push(`upi_id = $${ownerParams.length}`);
             }
             if (normalizedHolder !== undefined) {
-                ownerUpdates.push("account_holder_name = ?");
                 ownerParams.push(normalizedHolder);
+                ownerUpdates.push(`account_holder_name = $${ownerParams.length}`);
             }
             if (normalizedAccNo !== undefined) {
-                ownerUpdates.push("bank_account_number = ?");
                 ownerParams.push(normalizedAccNo);
+                ownerUpdates.push(`bank_account_number = $${ownerParams.length}`);
             }
             if (normalizedIfsc !== undefined) {
-                ownerUpdates.push("ifsc_code = ?");
                 ownerParams.push(normalizedIfsc);
+                ownerUpdates.push(`ifsc_code = $${ownerParams.length}`);
             }
             if (normalizedBankName !== undefined) {
-                ownerUpdates.push("bank_name = ?");
                 ownerParams.push(normalizedBankName);
+                ownerUpdates.push(`bank_name = $${ownerParams.length}`);
             }
             if (ownerUpdates.length > 0) {
                 ownerParams.push(req.user.id);
-                await connection.query(`UPDATE owners SET ${ownerUpdates.join(", ")} WHERE user_id = ?`, ownerParams);
+                await connection.query(`UPDATE owners SET ${ownerUpdates.join(", ")} WHERE user_id = $${ownerParams.length}`, ownerParams);
             }
         }
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         // If Farmer/Owner updated location or GPS while unassigned, trigger automatic allocation (preserves valid existing assignment)
         if (["FARMER", "OWNER"].includes(req.user.role) && (validatedLocId !== undefined || hasCoords)) {
@@ -1150,19 +1145,19 @@ export const updateProfile = async (req, res) => {
             }).catch((err) => console.warn("Profile allocation check warning:", err.message || err));
         }
 
-        const [rows] = await connection.query(
+        const { rows } = await connection.query(
             `SELECT id, full_name, phone, email, role, status, profile_image_url,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                     geo_latitude, geo_longitude, geo_location_source
-             FROM users WHERE id = ?`,
+             FROM users WHERE id = $1`,
             [req.user.id]
         );
 
         let updatedProfile = { ...rows[0] };
         if (req.user.role === "OWNER") {
-            const [ownerRows] = await connection.query(
+            const { rows: ownerRows } = await connection.query(
                 `SELECT verification_status, upi_id, account_holder_name, bank_account_number, ifsc_code, bank_name
-                 FROM owners WHERE user_id = ?`,
+                 FROM owners WHERE user_id = $1`,
                 [req.user.id]
             );
             if (ownerRows.length > 0) {
@@ -1185,7 +1180,7 @@ export const updateProfile = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
@@ -1228,8 +1223,8 @@ export const changePassword = async (req, res) => {
             });
         }
 
-        const [users] = await pool.query(
-            "SELECT id, full_name, email, password_hash FROM users WHERE id = ?",
+        const { rows: users } = await pool.query(
+            "SELECT id, full_name, email, password_hash FROM users WHERE id = $1",
             [req.user.id]
         );
         if (users.length === 0) {
@@ -1248,10 +1243,10 @@ export const changePassword = async (req, res) => {
         const newHash = await bcrypt.hash(new_password, 10);
         await pool.query(
             `UPDATE users
-             SET password_hash = ?,
-                 password_changed_at = CAST(DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s') AS DATETIME),
-                 token_invalidated_before = NOW(3)
-             WHERE id = ?`,
+             SET password_hash = $1,
+                 password_changed_at = DATE_TRUNC('second', CLOCK_TIMESTAMP()),
+                 token_invalidated_before = CLOCK_TIMESTAMP()
+             WHERE id = $2`,
             [newHash, user.id]
         );
 
@@ -1302,9 +1297,9 @@ export const requestPasswordResetOTP = async (req, res) => {
         const target = isEmail ? targetRaw.toLowerCase() : targetRaw;
 
         // 1. Rate limit: check if an OTP was sent within the last 60 seconds
-        const [recentOtps] = await pool.query(
+        const { rows: recentOtps } = await pool.query(
             `SELECT id FROM user_otps
-             WHERE (phone = ? OR email = ?) AND purpose = 'PASSWORD_RESET' AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
+             WHERE (phone = $1 OR email = $2) AND purpose = 'PASSWORD_RESET' AND created_at > NOW() - INTERVAL '60 seconds'
              LIMIT 1`,
             [target, target]
         );
@@ -1317,8 +1312,8 @@ export const requestPasswordResetOTP = async (req, res) => {
         }
 
         // 2. Check if user exists (User Enumeration Prevention: identical response either way)
-        const [users] = await pool.query(
-            "SELECT id, full_name, phone, email, status FROM users WHERE phone = ? OR email = ?",
+        const { rows: users } = await pool.query(
+            "SELECT id, full_name, phone, email, status FROM users WHERE phone = $1 OR email = $2",
             [target, target]
         );
 
@@ -1338,13 +1333,13 @@ export const requestPasswordResetOTP = async (req, res) => {
         await pool.query(
             `UPDATE user_otps
              SET is_used = TRUE
-             WHERE (phone = ? OR email = ?) AND purpose = 'PASSWORD_RESET' AND is_verified = FALSE`,
+             WHERE (phone = $1 OR email = $2) AND purpose = 'PASSWORD_RESET' AND is_verified = FALSE`,
             [user.phone, user.email]
         );
 
         await pool.query(
             `INSERT INTO user_otps (phone, email, purpose, otp_hash, expires_at)
-             VALUES (?, ?, 'PASSWORD_RESET', ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))`,
+             VALUES ($1, $2, 'PASSWORD_RESET', $3, NOW() + INTERVAL '5 minutes')`,
             [user.phone, user.email, otpHash]
         );
 
@@ -1386,10 +1381,10 @@ export const verifyPasswordResetOTP = async (req, res) => {
         const target = isValidEmail(targetRaw) ? targetRaw.toLowerCase() : targetRaw;
         const trimmedOtp = String(otp).trim();
 
-        const [otpRows] = await pool.query(
+        const { rows: otpRows } = await pool.query(
             `SELECT id, otp_hash, expires_at, attempts, phone, email
              FROM user_otps
-             WHERE (phone = ? OR email = ?)
+             WHERE (phone = $1 OR email = $2)
                AND purpose = 'PASSWORD_RESET'
                AND is_verified = FALSE
                AND is_used = FALSE
@@ -1400,9 +1395,9 @@ export const verifyPasswordResetOTP = async (req, res) => {
         );
 
         if (otpRows.length === 0) {
-            const [expiredRows] = await pool.query(
+            const { rows: expiredRows } = await pool.query(
                 `SELECT id FROM user_otps
-                 WHERE (phone = ? OR email = ?)
+                 WHERE (phone = $1 OR email = $2)
                    AND purpose = 'PASSWORD_RESET'
                    AND is_verified = FALSE
                    AND is_used = FALSE
@@ -1423,7 +1418,7 @@ export const verifyPasswordResetOTP = async (req, res) => {
         const otpRecord = otpRows[0];
 
         if (otpRecord.attempts >= 5) {
-            await pool.query("UPDATE user_otps SET is_used = TRUE WHERE id = ?", [otpRecord.id]);
+            await pool.query("UPDATE user_otps SET is_used = TRUE WHERE id = $1", [otpRecord.id]);
             return res.status(400).json({
                 success: false,
                 message: "Maximum OTP attempts exceeded. Please request a new OTP."
@@ -1435,8 +1430,8 @@ export const verifyPasswordResetOTP = async (req, res) => {
             const newAttempts = otpRecord.attempts + 1;
             const isBurned = newAttempts >= 5;
             await pool.query(
-                "UPDATE user_otps SET attempts = ?, is_used = ? WHERE id = ?",
-                [newAttempts, isBurned ? 1 : 0, otpRecord.id]
+                "UPDATE user_otps SET attempts = $1, is_used = $2 WHERE id = $3",
+                [newAttempts, Boolean(isBurned), otpRecord.id]
             );
             const remaining = 5 - newAttempts;
             return res.status(400).json({
@@ -1448,12 +1443,12 @@ export const verifyPasswordResetOTP = async (req, res) => {
         }
 
         await pool.query(
-            "UPDATE user_otps SET is_verified = TRUE WHERE id = ?",
+            "UPDATE user_otps SET is_verified = TRUE WHERE id = $1",
             [otpRecord.id]
         );
 
-        const [users] = await pool.query(
-            "SELECT id, phone, email, full_name, role FROM users WHERE phone = ? OR email = ?",
+        const { rows: users } = await pool.query(
+            "SELECT id, phone, email, full_name, role FROM users WHERE phone = $1 OR email = $2",
             [target, target]
         );
 
@@ -1500,12 +1495,11 @@ export const verifyPasswordResetOTP = async (req, res) => {
  * Route: POST /api/auth/password-reset/reset
  */
 export const resetPassword = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const { reset_token, new_password, confirm_password } = req.body;
 
         if (!reset_token || !new_password || !confirm_password) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "reset_token, new_password, and confirm_password are required"
@@ -1513,7 +1507,6 @@ export const resetPassword = async (req, res) => {
         }
 
         if (new_password !== confirm_password) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "New password and confirm password do not match"
@@ -1521,7 +1514,6 @@ export const resetPassword = async (req, res) => {
         }
 
         if (!STRONG_PASSWORD_REGEX.test(new_password)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Password must be at least 8 characters long and contain at least one uppercase letter, one lowercase letter, one number, and one special character"
@@ -1533,7 +1525,6 @@ export const resetPassword = async (req, res) => {
         try {
             decoded = jwt.verify(reset_token, secret);
         } catch {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Invalid or expired reset authorization token. Please request a new OTP."
@@ -1541,25 +1532,24 @@ export const resetPassword = async (req, res) => {
         }
 
         if (!decoded || decoded.purpose !== "PASSWORD_RESET_AUTH" || !decoded.userId || !decoded.otpId) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Invalid reset authorization token"
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         // 1. Lock OTP record & enforce purpose + single-use
-        const [otpRows] = await connection.query(
+        const { rows: otpRows } = await connection.query(
             `SELECT id, purpose, phone, email, is_verified, is_used, expires_at
              FROM user_otps
-             WHERE id = ? FOR UPDATE`,
+             WHERE id = $1 FOR UPDATE`,
             [decoded.otpId]
         );
 
         if (otpRows.length === 0 || otpRows[0].purpose !== "PASSWORD_RESET" || !otpRows[0].is_verified) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Invalid or unverified reset authorization"
@@ -1567,7 +1557,7 @@ export const resetPassword = async (req, res) => {
         }
 
         if (otpRows[0].is_used) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "This reset authorization token has already been used"
@@ -1575,13 +1565,13 @@ export const resetPassword = async (req, res) => {
         }
 
         // 2. Lock user record & verify ownership against OTP record
-        const [users] = await connection.query(
-            "SELECT id, phone, email, full_name, status FROM users WHERE id = ? FOR UPDATE",
+        const { rows: users } = await connection.query(
+            "SELECT id, phone, email, full_name, status FROM users WHERE id = $1 FOR UPDATE",
             [decoded.userId]
         );
 
         if (users.length === 0) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(404).json({
                 success: false,
                 message: "User account not found"
@@ -1590,7 +1580,7 @@ export const resetPassword = async (req, res) => {
 
         const user = users[0];
         if (otpRows[0].phone !== user.phone && otpRows[0].email !== user.email) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Invalid reset authorization token"
@@ -1598,7 +1588,7 @@ export const resetPassword = async (req, res) => {
         }
 
         if (user.status === "BLOCKED") {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             return res.status(403).json({
                 success: false,
                 message: "This account has been permanently blocked"
@@ -1608,23 +1598,23 @@ export const resetPassword = async (req, res) => {
         // 3. Hash new password
         const passwordHash = await bcrypt.hash(new_password, 10);
 
-        // 4. Update user password and invalidate prior tokens with exact millisecond precision
+        // 4. Update user password and invalidate prior tokens with exact precision
         await connection.query(
             `UPDATE users
-             SET password_hash = ?,
-                 password_changed_at = CAST(DATE_FORMAT(NOW(3), '%Y-%m-%d %H:%i:%s') AS DATETIME),
-                 token_invalidated_before = NOW(3)
-             WHERE id = ?`,
+             SET password_hash = $1,
+                 password_changed_at = DATE_TRUNC('second', CLOCK_TIMESTAMP()),
+                 token_invalidated_before = CLOCK_TIMESTAMP()
+             WHERE id = $2`,
             [passwordHash, user.id]
         );
 
         // 5. Consume the OTP authorization
         await connection.query(
-            "UPDATE user_otps SET is_used = TRUE WHERE id = ?",
+            "UPDATE user_otps SET is_used = TRUE WHERE id = $1",
             [decoded.otpId]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         sendPasswordResetSuccessEmail({
             email: user.email,
@@ -1637,7 +1627,7 @@ export const resetPassword = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
@@ -1687,14 +1677,14 @@ export const uploadAdminProfilePicture = async (req, res) => {
             stream.end(req.file.buffer);
         });
 
-        const [existingRows] = await pool.query(
-            "SELECT profile_image_public_id FROM users WHERE id = ? LIMIT 1",
+        const { rows: existingRows } = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id = $1 LIMIT 1",
             [req.user.id]
         );
         const previousPublicId = existingRows[0]?.profile_image_public_id || null;
 
         await pool.query(
-            "UPDATE users SET profile_image_url = ?, profile_image_public_id = ? WHERE id = ?",
+            "UPDATE users SET profile_image_url = $1, profile_image_public_id = $2 WHERE id = $3",
             [uploadedAsset.secure_url, uploadedAsset.public_id, req.user.id]
         );
 
@@ -1738,14 +1728,14 @@ export const removeAdminProfilePicture = async (req, res) => {
     }
 
     try {
-        const [rows] = await pool.query(
-            "SELECT profile_image_public_id FROM users WHERE id = ? LIMIT 1",
+        const { rows } = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id = $1 LIMIT 1",
             [req.user.id]
         );
         const publicId = rows[0]?.profile_image_public_id || null;
 
         await pool.query(
-            "UPDATE users SET profile_image_url = NULL, profile_image_public_id = NULL WHERE id = ?",
+            "UPDATE users SET profile_image_url = NULL, profile_image_public_id = NULL WHERE id = $1",
             [req.user.id]
         );
 
@@ -1777,7 +1767,7 @@ export const removeAdminProfilePicture = async (req, res) => {
  * Public (supports JSON or multipart FormData with optional 'profile_image')
  */
 export const applyAreaAdmin = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     let uploadedAvatar = null;
     try {
         const {
@@ -1800,7 +1790,6 @@ export const applyAreaAdmin = async (req, res) => {
         } = req.body;
 
         if (role && String(role).trim().toUpperCase() === "SUPER_ADMIN") {
-            connection.release();
             return res.status(403).json({
                 success: false,
                 message: "SUPER_ADMIN cannot be requested via public registration"
@@ -1808,7 +1797,6 @@ export const applyAreaAdmin = async (req, res) => {
         }
 
         if (role && String(role).trim().toUpperCase() !== "AREA_ADMIN") {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Use standard registration for FARMER or OWNER roles"
@@ -1828,7 +1816,6 @@ export const applyAreaAdmin = async (req, res) => {
             !proposed_office_address ||
             !application_reason
         ) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message:
@@ -1848,45 +1835,38 @@ export const applyAreaAdmin = async (req, res) => {
         const trimmedReason = String(application_reason).trim();
 
         if (trimmedName.length < 2 || trimmedName.length > 100) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Full name must be between 2 and 100 characters" });
         }
         if (!isValidEmail(trimmedEmail)) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Please enter a valid email address" });
         }
         if (!PHONE_REGEX.test(trimmedPhone)) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Please enter a valid 10-digit Indian mobile number" });
         }
         if (typeof password !== "string" || !REGISTER_PASSWORD_REGEX.test(password)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Password must be at least 8 characters and include uppercase, lowercase, and a number"
             });
         }
         if (!/^\d{6}$/.test(trimmedPin)) {
-            connection.release();
             return res.status(400).json({ success: false, message: "PIN code must be a valid 6-digit number" });
         }
         if (trimmedOffice.length < 5 || trimmedOffice.length > 300) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Proposed office address must be between 5 and 300 characters"
             });
         }
         if (trimmedReason.length < 10 || trimmedReason.length > 2000) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Reason for becoming an Area Admin must be between 10 and 2000 characters"
             });
         }
 
-        const [existingUsers] = await connection.query(
-            "SELECT id, phone, email, role, status, password_hash, profile_image_public_id FROM users WHERE phone = ? OR email = ?",
+        const { rows: existingUsers } = await connection.query(
+            "SELECT id, phone, email, role, status, password_hash, profile_image_public_id FROM users WHERE phone = $1 OR email = $2",
             [trimmedPhone, trimmedEmail]
         );
 
@@ -1894,13 +1874,12 @@ export const applyAreaAdmin = async (req, res) => {
         if (existingUsers.length > 0) {
             const match = existingUsers[0];
             if (match.role === "AREA_ADMIN" && match.status === "REJECTED" && match.email === trimmedEmail && match.phone === trimmedPhone) {
-                const [prevApps] = await connection.query(
+                const { rows: prevApps } = await connection.query(
                     `SELECT id, can_reapply FROM area_admin_applications
-                     WHERE user_id = ? ORDER BY submitted_at DESC, id DESC LIMIT 1`,
+                     WHERE user_id = $1 ORDER BY submitted_at DESC, id DESC LIMIT 1`,
                     [match.id]
                 );
                 if (prevApps.length > 0 && !prevApps[0].can_reapply) {
-                    connection.release();
                     return res.status(403).json({
                         success: false,
                         message: "Re-application is disabled for your previously rejected Area Admin application."
@@ -1908,7 +1887,6 @@ export const applyAreaAdmin = async (req, res) => {
                 }
                 const pwdMatch = await bcrypt.compare(password, match.password_hash);
                 if (!pwdMatch) {
-                    connection.release();
                     return res.status(409).json({
                         success: false,
                         message: "An account with this email or mobile number already exists. To reapply after rejection, enter your original password."
@@ -1917,7 +1895,6 @@ export const applyAreaAdmin = async (req, res) => {
                 reapplyUser = match;
             } else {
                 const conflict = match.phone === trimmedPhone ? "mobile number" : "email address";
-                connection.release();
                 return res.status(409).json({
                     success: false,
                     message: `An account or pending application with this ${conflict} already exists`
@@ -1935,7 +1912,7 @@ export const applyAreaAdmin = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         const locResolved = await resolveOrCreateMandatoryLocation(
             {
@@ -1952,11 +1929,10 @@ export const applyAreaAdmin = async (req, res) => {
             connection
         );
         if (locResolved.errorStatus) {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
             if (uploadedAvatar?.public_id) {
                 cloudinary.uploader.destroy(uploadedAvatar.public_id, { resource_type: "image" }).catch(() => {});
             }
-            connection.release();
             return res.status(locResolved.errorStatus).json({
                 success: false,
                 message: locResolved.errorMessage
@@ -1968,12 +1944,12 @@ export const applyAreaAdmin = async (req, res) => {
             applicantUserId = reapplyUser.id;
             await connection.query(
                 `UPDATE users
-                 SET full_name = ?, status = 'PENDING_APPROVAL',
-                     profile_image_url = COALESCE(?, profile_image_url),
-                     profile_image_public_id = COALESCE(?, profile_image_public_id),
-                     geo_state = ?, geo_district = ?, geo_mandal = ?, geo_village = ?,
-                     geo_pin_code = ?, geo_latitude = ?, geo_longitude = ?, geo_location_source = ?
-                 WHERE id = ?`,
+                 SET full_name = $1, status = 'PENDING_APPROVAL',
+                     profile_image_url = COALESCE($2, profile_image_url),
+                     profile_image_public_id = COALESCE($3, profile_image_public_id),
+                     geo_state = $4, geo_district = $5, geo_mandal = $6, geo_village = $7,
+                     geo_pin_code = $8, geo_latitude = $9, geo_longitude = $10, geo_location_source = $11
+                 WHERE id = $12`,
                 [
                     trimmedName,
                     uploadedAvatar?.secure_url || null,
@@ -1991,14 +1967,15 @@ export const applyAreaAdmin = async (req, res) => {
             );
         } else {
             const passwordHash = await bcrypt.hash(password, 10);
-            const [insUser] = await connection.query(
+            const insUser = await connection.query(
                 `INSERT INTO users (
                     full_name, phone, email, password_hash, role, status,
                     profile_image_url, profile_image_public_id,
                     geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                     geo_latitude, geo_longitude, geo_location_source
                  )
-                 VALUES (?, ?, ?, ?, 'AREA_ADMIN', 'PENDING_APPROVAL', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, 'AREA_ADMIN', 'PENDING_APPROVAL', $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+                 RETURNING id`,
                 [
                     trimmedName,
                     trimmedPhone,
@@ -2016,18 +1993,19 @@ export const applyAreaAdmin = async (req, res) => {
                     locResolved.geoSource
                 ]
             );
-            applicantUserId = insUser.insertId;
+            applicantUserId = insUser.rows[0].id;
         }
 
         // NOTE: Do NOT insert into area_admins until Super Admin explicitly approves.
-        const [appIns] = await connection.query(
+        const appIns = await connection.query(
             `INSERT INTO area_admin_applications (
                 user_id, proposed_location_id, proposed_state, proposed_district,
                 proposed_mandal, proposed_village, proposed_pin_code,
                 proposed_latitude, proposed_longitude, proposed_office_address,
                 application_reason, status
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL')`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'PENDING_APPROVAL')
+             RETURNING id`,
             [
                 applicantUserId,
                 locResolved.locationId,
@@ -2042,9 +2020,9 @@ export const applyAreaAdmin = async (req, res) => {
                 trimmedReason
             ]
         );
-        const applicationId = appIns.insertId;
+        const applicationId = appIns.rows[0].id;
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         notifySuperAdmins({
             title: `New Area Admin Application (#${applicationId})`,
@@ -2083,7 +2061,7 @@ export const applyAreaAdmin = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
@@ -2107,7 +2085,7 @@ export const applyAreaAdmin = async (req, res) => {
  */
 export const getMyAreaAdminApplicationStatus = async (req, res) => {
     try {
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT aaa.id AS application_id,
                     aaa.user_id,
                     aaa.proposed_location_id,
@@ -2132,7 +2110,7 @@ export const getMyAreaAdminApplicationStatus = async (req, res) => {
                     u.profile_image_url
              FROM area_admin_applications aaa
              JOIN users u ON u.id = aaa.user_id
-             WHERE aaa.user_id = ?
+             WHERE aaa.user_id = $1
              ORDER BY aaa.submitted_at DESC, aaa.id DESC
              LIMIT 1`,
             [req.user.id]

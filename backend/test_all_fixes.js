@@ -153,23 +153,23 @@ async function runTests() {
         "sec24.super@agrirent.test"
     ];
     const cleanupByPhonesAndEmails = async () => {
-        const [uRows] = await pool.query(
-            "SELECT id FROM users WHERE email IN (?) OR phone IN ('9000000101','9000000102','9000000103','9000000104','9999999998','9999999997','9888877771','9111222333','9666666661','9666666662','9777700001','9777700002','9777700003','9777700011','9777700012','9777700013','9777700021','9777700022','9777700023','9777700031','9777700032','9777700033','9777700034','9777700035','9777700041','9777700042','9777700049','9777700051','9777700052','9777700053','9777700054','9777700059')",
+        const { rows: uRows } = await pool.query(
+            "SELECT id FROM users WHERE email = ANY($1) OR phone IN ('9000000101','9000000102','9000000103','9000000104','9999999998','9999999997','9888877771','9111222333','9666666661','9666666662','9777700001','9777700002','9777700003','9777700011','9777700012','9777700013','9777700021','9777700022','9777700023','9777700031','9777700032','9777700033','9777700034','9777700035','9777700041','9777700042','9777700049','9777700051','9777700052','9777700053','9777700054','9777700059')",
             [suiteEmails]
         );
         const uids = uRows.map((r) => r.id);
         if (uids.length === 0) return;
 
-        const [oRows] = await pool.query("SELECT id FROM owners WHERE user_id IN (?)", [uids]);
+        const { rows: oRows } = await pool.query("SELECT id FROM owners WHERE user_id = ANY($1)", [uids]);
         const oids = oRows.map((r) => r.id);
-        const [fRows] = await pool.query("SELECT id FROM farmers WHERE user_id IN (?)", [uids]);
+        const { rows: fRows } = await pool.query("SELECT id FROM farmers WHERE user_id = ANY($1)", [uids]);
         const fids = fRows.map((r) => r.id);
-        const [aaRowsCleanup] = await pool.query("SELECT id FROM area_admins WHERE user_id IN (?)", [uids]);
+        const { rows: aaRowsCleanup } = await pool.query("SELECT id FROM area_admins WHERE user_id = ANY($1)", [uids]);
         const aaids = aaRowsCleanup.map((r) => r.id);
 
         let eqIds = [];
         if (oids.length > 0) {
-            const [eqRows] = await pool.query("SELECT id FROM equipment WHERE owner_id IN (?)", [oids]);
+            const { rows: eqRows } = await pool.query("SELECT id FROM equipment WHERE owner_id = ANY($1)", [oids]);
             eqIds = eqRows.map((r) => r.id);
         }
 
@@ -177,29 +177,30 @@ async function runTests() {
         if (eqIds.length > 0 || fids.length > 0) {
             const parts = [];
             const params = [];
-            if (eqIds.length > 0) { parts.push("equipment_id IN (?)"); params.push(eqIds); }
-            if (fids.length > 0) { parts.push("farmer_id IN (?)"); params.push(fids); }
-            const [bkRows] = await pool.query(`SELECT id FROM bookings WHERE ${parts.join(" OR ")}`, params);
+            if (eqIds.length > 0) { params.push(eqIds); parts.push(`equipment_id = ANY($${params.length})`); }
+            if (fids.length > 0) { params.push(fids); parts.push(`farmer_id = ANY($${params.length})`); }
+            const { rows: bkRows } = await pool.query(`SELECT id FROM bookings WHERE ${parts.join(" OR ")}`, params);
             bkIds = bkRows.map((r) => r.id);
         }
 
         if (bkIds.length > 0) {
-            const [dispRows] = await pool.query("SELECT id FROM refund_disputes WHERE booking_id IN (?)", [bkIds]);
+            const { rows: dispRows } = await pool.query("SELECT id FROM refund_disputes WHERE booking_id = ANY($1)", [bkIds]);
             const dispIds = dispRows.map((r) => r.id);
             if (dispIds.length > 0) {
-                await pool.query("DELETE FROM dispute_evidence WHERE dispute_id IN (?)", [dispIds]);
-                await pool.query("DELETE FROM refund_disputes WHERE id IN (?)", [dispIds]);
+                await pool.query("DELETE FROM dispute_audit_logs WHERE dispute_id = ANY($1)", [dispIds]).catch(() => {});
+                await pool.query("DELETE FROM dispute_evidence WHERE dispute_id = ANY($1)", [dispIds]);
+                await pool.query("DELETE FROM refund_disputes WHERE id = ANY($1)", [dispIds]);
             }
-            await pool.query("DELETE FROM equipment_ratings WHERE booking_id IN (?)", [bkIds]).catch(() => {});
-            await pool.query("DELETE FROM booking_driver_history WHERE booking_id IN (?)", [bkIds]).catch(() => {});
-            await pool.query("DELETE FROM inspection_media WHERE booking_id IN (?)", [bkIds]);
-            await pool.query("DELETE FROM equipment_inspections WHERE booking_id IN (?)", [bkIds]);
-            await pool.query("DELETE FROM booking_payments WHERE booking_id IN (?)", [bkIds]);
-            await pool.query("DELETE FROM bookings WHERE id IN (?)", [bkIds]);
+            await pool.query("DELETE FROM equipment_ratings WHERE booking_id = ANY($1)", [bkIds]).catch(() => {});
+            await pool.query("DELETE FROM booking_driver_history WHERE booking_id = ANY($1)", [bkIds]).catch(() => {});
+            await pool.query("DELETE FROM inspection_media WHERE booking_id = ANY($1)", [bkIds]);
+            await pool.query("DELETE FROM equipment_inspections WHERE booking_id = ANY($1)", [bkIds]);
+            await pool.query("DELETE FROM booking_payments WHERE booking_id = ANY($1)", [bkIds]);
+            await pool.query("DELETE FROM bookings WHERE id = ANY($1)", [bkIds]);
         }
 
         if (eqIds.length > 0) {
-            const [mediaRows] = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id IN (?)", [eqIds]);
+            const { rows: mediaRows } = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id = ANY($1)", [eqIds]);
             for (const m of mediaRows) {
                 if (m.public_id && m.public_id.startsWith("agrirent/")) {
                     await cloudinary.uploader.destroy(m.public_id, {
@@ -207,49 +208,50 @@ async function runTests() {
                     }).catch(() => {});
                 }
             }
-            await pool.query("DELETE FROM equipment_media WHERE equipment_id IN (?)", [eqIds]);
-            await pool.query("DELETE FROM equipment_location_history WHERE equipment_id IN (?)", [eqIds]).catch(() => {});
-            await pool.query("DELETE FROM equipment WHERE id IN (?)", [eqIds]);
+            await pool.query("DELETE FROM equipment_media WHERE equipment_id = ANY($1)", [eqIds]);
+            await pool.query("DELETE FROM equipment_location_history WHERE equipment_id = ANY($1)", [eqIds]).catch(() => {});
+            await pool.query("DELETE FROM equipment WHERE id = ANY($1)", [eqIds]);
         }
 
-        await pool.query("DELETE FROM user_notifications WHERE user_id IN (?)", [uids]).catch(() => {});
-        await pool.query("DELETE FROM notifications WHERE user_id IN (?)", [uids]).catch(() => {});
-        const [arAttachRows] = await pool.query(
-            "SELECT attachment_public_id FROM assistance_requests WHERE requester_user_id IN (?) AND attachment_public_id IS NOT NULL",
+        await pool.query("DELETE FROM user_notifications WHERE user_id = ANY($1)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM notifications WHERE user_id = ANY($1)", [uids]).catch(() => {});
+        const { rows: arAttachRows } = await pool.query(
+            "SELECT attachment_public_id FROM assistance_requests WHERE requester_user_id = ANY($1) AND attachment_public_id IS NOT NULL",
             [uids]
-        ).catch(() => [[]]);
+        ).catch(() => ({ rows: [] }));
         for (const row of arAttachRows) {
             if (row.attachment_public_id) {
                 await cloudinary.uploader.destroy(row.attachment_public_id, { resource_type: "image" }).catch(() => {});
             }
         }
-        await pool.query("DELETE FROM assistance_requests WHERE requester_user_id IN (?)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM assistance_requests WHERE requester_user_id = ANY($1)", [uids]).catch(() => {});
         if (aaids.length > 0) {
-            await pool.query("DELETE FROM area_admin_assignments WHERE area_admin_id IN (?)", [aaids]).catch(() => {});
-            await pool.query("DELETE FROM assistance_requests WHERE assigned_area_admin_id IN (?)", [aaids]).catch(() => {});
+            await pool.query("DELETE FROM area_admin_assignments WHERE area_admin_id = ANY($1)", [aaids]).catch(() => {});
+            await pool.query("DELETE FROM assistance_requests WHERE assigned_area_admin_id = ANY($1)", [aaids]).catch(() => {});
         }
-        await pool.query("DELETE FROM area_admin_assignments WHERE user_id IN (?)", [uids]).catch(() => {});
-        const [uAvatarRows] = await pool.query(
-            "SELECT profile_image_public_id FROM users WHERE id IN (?) AND profile_image_public_id IS NOT NULL",
+        await pool.query("DELETE FROM area_admin_assignments WHERE user_id = ANY($1)", [uids]).catch(() => {});
+        const { rows: uAvatarRows } = await pool.query(
+            "SELECT profile_image_public_id FROM users WHERE id = ANY($1) AND profile_image_public_id IS NOT NULL",
             [uids]
-        ).catch(() => [[]]);
+        ).catch(() => ({ rows: [] }));
         for (const av of uAvatarRows) {
             if (av.profile_image_public_id && av.profile_image_public_id.startsWith("agrirent/")) {
                 await cloudinary.uploader.destroy(av.profile_image_public_id, { resource_type: "image" }).catch(() => {});
             }
         }
-        await pool.query("DELETE FROM area_admin_applications WHERE user_id IN (?)", [uids]).catch(() => {});
-        await pool.query("DELETE FROM account_actions_log WHERE target_user_id IN (?) OR performed_by_user_id IN (?)", [uids, uids]).catch(() => {});
-        await pool.query("DELETE FROM refund_disputes WHERE raised_by_user_id IN (?)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM area_admin_applications WHERE user_id = ANY($1)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM dispute_audit_logs WHERE performed_by_user_id = ANY($1)", [uids]).catch(() => {});
+        await pool.query("DELETE FROM account_actions_log WHERE target_user_id = ANY($1) OR performed_by_user_id = ANY($2)", [uids, uids]).catch(() => {});
+        await pool.query("DELETE FROM refund_disputes WHERE raised_by_user_id = ANY($1)", [uids]).catch(() => {});
         if (oids.length > 0) {
-            await pool.query("DELETE FROM owner_drivers WHERE owner_id IN (?)", [oids]).catch(() => {});
+            await pool.query("DELETE FROM owner_drivers WHERE owner_id = ANY($1)", [oids]).catch(() => {});
         }
-        await pool.query("DELETE FROM owners WHERE user_id IN (?)", [uids]);
-        await pool.query("DELETE FROM farmers WHERE user_id IN (?)", [uids]);
-        await pool.query("DELETE FROM area_admins WHERE user_id IN (?)", [uids]);
-        await pool.query("DELETE FROM user_otps WHERE email IN (?)", [suiteEmails]).catch(() => {});
-        await pool.query("DELETE FROM users WHERE id IN (?)", [uids]);
-        await pool.query("DELETE FROM locations WHERE pin_code IN ('517998', '517999')").catch(() => {});
+        await pool.query("DELETE FROM owners WHERE user_id = ANY($1)", [uids]);
+        await pool.query("DELETE FROM farmers WHERE user_id = ANY($1)", [uids]);
+        await pool.query("DELETE FROM area_admins WHERE user_id = ANY($1)", [uids]);
+        await pool.query("DELETE FROM user_otps WHERE email = ANY($1)", [suiteEmails]).catch(() => {});
+        await pool.query("DELETE FROM users WHERE id = ANY($1)", [uids]);
+        await pool.query("DELETE FROM locations WHERE pin_code IN ('517998', '517999') OR district = 'SuiteGpsDistrict'").catch(() => {});
     };
 
     await cleanupByPhonesAndEmails();
@@ -258,66 +260,66 @@ async function runTests() {
     // -------------------------------------------------------------------------
     await cleanupByPhonesAndEmails();
 
-    const [uOwnerRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Owner', '9000000101', 'tx_owner_suite@agrirent.test', 'dummy', 'OWNER', 'ACTIVE')"
+    const uOwnerRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Owner', '9000000101', 'tx_owner_suite@agrirent.test', 'dummy', 'OWNER', 'ACTIVE') RETURNING id"
     );
-    const txOwnerUserId = uOwnerRes.insertId;
-    const [oProfileRes] = await pool.query(
-        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+    const txOwnerUserId = uOwnerRes.rows[0].id;
+    const oProfileRes = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, 1, 'VERIFIED') RETURNING id",
         [txOwnerUserId]
     );
-    const txOwnerId = oProfileRes.insertId;
+    const txOwnerId = oProfileRes.rows[0].id;
 
-    const [uFarmerRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Farmer', '9000000102', 'tx_farmer_suite@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    const uFarmerRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite Farmer', '9000000102', 'tx_farmer_suite@agrirent.test', 'dummy', 'FARMER', 'ACTIVE') RETURNING id"
     );
-    const txFarmerUserId = uFarmerRes.insertId;
-    const [fProfileRes] = await pool.query(
-        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+    const txFarmerUserId = uFarmerRes.rows[0].id;
+    const fProfileRes = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES ($1, 1) RETURNING id",
         [txFarmerUserId]
     );
-    const txFarmerId = fProfileRes.insertId;
+    const txFarmerId = fProfileRes.rows[0].id;
 
-    const [uSuperRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite SuperAdmin', '9000000103', 'tx_super_suite@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    const uSuperRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite SuperAdmin', '9000000103', 'tx_super_suite@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE') RETURNING id"
     );
-    const txSuperAdminUserId = uSuperRes.insertId;
+    const txSuperAdminUserId = uSuperRes.rows[0].id;
 
-    const [uAreaRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite AreaAdmin', '9000000104', 'tx_area_suite@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    const uAreaRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Suite AreaAdmin', '9000000104', 'tx_area_suite@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE') RETURNING id"
     );
-    const txAreaAdminUserId = uAreaRes.insertId;
-    const [aaProfileRes] = await pool.query(
-        "INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)",
+    const txAreaAdminUserId = uAreaRes.rows[0].id;
+    const aaProfileRes = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id) VALUES ($1, 1) RETURNING id",
         [txAreaAdminUserId]
     );
-    const txAreaAdminId = aaProfileRes.insertId;
+    const txAreaAdminId = aaProfileRes.rows[0].id;
 
-    const [eq2Res] = await pool.query(
-        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Suite Pending Unit', 'TRACTOR', 'Pending verification test unit', 800, 100, 'UNDER_INSPECTION', 'PENDING')",
+    const eq2Res = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES ($1, 1, 1, 'Suite Pending Unit', 'TRACTOR', 'Pending verification test unit', 800, 100, 'UNDER_INSPECTION', 'PENDING') RETURNING id",
         [txOwnerId]
     );
-    const txEq2Id = eq2Res.insertId;
+    const txEq2Id = eq2Res.rows[0].id;
     await pool.query(
-        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg', 'demo/suite_eq2_sample', ?)",
+        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES ($1, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/sample.jpg', 'demo/suite_eq2_sample', $2)",
         [txEq2Id, txOwnerUserId]
     );
 
-    const [eq3Res] = await pool.query(
-        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Suite Available Unit', 'TRACTOR', 'Verified available test unit', 500, 80, 'AVAILABLE', 'VERIFIED')",
+    const eq3Res = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES ($1, 1, 1, 'Suite Available Unit', 'TRACTOR', 'Verified available test unit', 500, 80, 'AVAILABLE', 'VERIFIED') RETURNING id",
         [txOwnerId]
     );
-    const txEq3Id = eq3Res.insertId;
+    const txEq3Id = eq3Res.rows[0].id;
 
-    const [dummyBkRes] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 180 DAY), DATE_ADD(NOW(), INTERVAL 181 DAY), 500, 500, 100, 'COMPLETED')",
+    const dummyBkRes = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES ($1, $2, NOW() + INTERVAL '180 days', NOW() + INTERVAL '181 days', 500, 500, 100, 'COMPLETED') RETURNING id",
         [txEq3Id, txFarmerId]
     );
-    const [dummyInspRes] = await pool.query(
-        "INSERT INTO equipment_inspections (booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id, engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed) VALUES (?, ?, 'INITIAL', 'OWNER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', TRUE)",
-        [dummyBkRes.insertId, txEq3Id, txOwnerUserId]
+    const dummyInspRes = await pool.query(
+        "INSERT INTO equipment_inspections (booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id, engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed) VALUES ($1, $2, 'INITIAL', 'OWNER', $3, 'GOOD', 'GOOD', 'GOOD', 'FULL', TRUE) RETURNING id",
+        [dummyBkRes.rows[0].id, txEq3Id, txOwnerUserId]
     );
-    const txInspId = dummyInspRes.insertId;
+    const txInspId = dummyInspRes.rows[0].id;
 
     ownerToken = jwt.sign({ id: txOwnerUserId, role: "OWNER" }, JWT_SECRET, { expiresIn: "1h" });
     farmerToken = jwt.sign({ id: txFarmerUserId, role: "FARMER" }, JWT_SECRET, { expiresIn: "1h" });
@@ -327,21 +329,21 @@ async function runTests() {
 
     try {
 
-    const [existingOwner2] = await pool.query("SELECT id FROM users WHERE phone = '9999999998'");
+    const { rows: existingOwner2 } = await pool.query("SELECT id FROM users WHERE phone = '9999999998'");
     let owner2UserId, owner2Id;
     if (existingOwner2.length === 0) {
-        const [uRes] = await pool.query(
-            "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Owner Two', '9999999998', 'owner2@test.com', 'dummy', 'OWNER', 'ACTIVE')"
+        const uRes = await pool.query(
+            "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Owner Two', '9999999998', 'owner2@test.com', 'dummy', 'OWNER', 'ACTIVE') RETURNING id"
         );
-        owner2UserId = uRes.insertId;
-        const [oRes] = await pool.query(
-            "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+        owner2UserId = uRes.rows[0].id;
+        const oRes = await pool.query(
+            "INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, 1, 'VERIFIED') RETURNING id",
             [owner2UserId]
         );
-        owner2Id = oRes.insertId;
+        owner2Id = oRes.rows[0].id;
     } else {
         owner2UserId = existingOwner2[0].id;
-        const [oRows] = await pool.query("SELECT id FROM owners WHERE user_id = ?", [owner2UserId]);
+        const { rows: oRows } = await pool.query("SELECT id FROM owners WHERE user_id = $1", [owner2UserId]);
         owner2Id = oRows[0].id;
     }
     const owner2Token = jwt.sign({ id: owner2UserId }, JWT_SECRET, { expiresIn: "1h" });
@@ -444,12 +446,12 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 2. PAYMENT TRANSACTION AND VERIFICATION TESTS ---");
 
-    const [bookingInsert] = await pool.query(
+    const bookingInsert = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, payment_deadline)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'ACCEPTED', DATE_ADD(NOW(), INTERVAL 6 HOUR))`,
+         VALUES ($1, $2, NOW() + INTERVAL '10 days', NOW() + INTERVAL '12 days', 500, 1000, 200, 'ACCEPTED', NOW() + INTERVAL '6 hours') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const testBookingId = bookingInsert.insertId;
+    const testBookingId = bookingInsert.rows[0].id;
 
     const resSubmitPay = await apiRequest("/payments", {
         method: "POST",
@@ -484,8 +486,8 @@ async function runTests() {
     });
     assert(resVerifyPay.status === 200, "Correct owner verifying payment returns 200", JSON.stringify(resVerifyPay.data));
 
-    const [chkPay] = await pool.query("SELECT status FROM booking_payments WHERE id = ?", [testPaymentId]);
-    const [chkBook] = await pool.query("SELECT status FROM bookings WHERE id = ?", [testBookingId]);
+    const { rows: chkPay } = await pool.query("SELECT status FROM booking_payments WHERE id = $1", [testPaymentId]);
+    const { rows: chkBook } = await pool.query("SELECT status FROM bookings WHERE id = $1", [testBookingId]);
     assert(
         chkPay[0].status === "PAYMENT_VERIFIED" && chkBook[0].status === "CONFIRMED",
         "Payment status updated to PAYMENT_VERIFIED and booking status to CONFIRMED together",
@@ -500,17 +502,17 @@ async function runTests() {
     assert(resDupVerify.status === 400, "Duplicate payment verification rejected with 400", JSON.stringify(resDupVerify.data));
 
     // 2.5 Concurrent verification race condition test
-    const [concurrentBk] = await pool.query(
+    const concurrentBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 14 DAY), DATE_ADD(NOW(), INTERVAL 16 DAY), 500, 1000, 200, 'ACCEPTED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '14 days', NOW() + INTERVAL '16 days', 500, 1000, 200, 'ACCEPTED') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const [concurrentPay] = await pool.query(
+    const concurrentPay = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status)
-         VALUES (?, 200, 'TXN_CONCURRENT', 'UPI', 'PAYMENT_PENDING')`,
-        [concurrentBk.insertId]
+         VALUES ($1, 200, 'TXN_CONCURRENT', 'UPI', 'PAYMENT_PENDING') RETURNING id`,
+        [concurrentBk.rows[0].id]
     );
-    const concurrentPayId = concurrentPay.insertId;
+    const concurrentPayId = concurrentPay.rows[0].id;
 
     const [reqA, reqB] = await Promise.all([
         apiRequest(`/payments/${concurrentPayId}/verify`, { method: "PATCH", headers: { Authorization: `Bearer ${ownerToken}` } }),
@@ -529,19 +531,19 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 3. REFUND CONFIRMATION & DEADLINE LOGIC TESTS ---");
 
-    const [bookingRefundInsert] = await pool.query(
+    const bookingRefundInsert = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 20 DAY), DATE_ADD(NOW(), INTERVAL 22 DAY), 500, 1000, 200, 'ACCEPTED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '20 days', NOW() + INTERVAL '22 days', 500, 1000, 200, 'ACCEPTED') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const refundBookingId = bookingRefundInsert.insertId;
+    const refundBookingId = bookingRefundInsert.rows[0].id;
 
-    const [payRefundInsert] = await pool.query(
+    const payRefundInsert = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status, refund_required_at, refund_deadline)
-         VALUES (?, 200, 'TXN_REFUND_TEST', 'UPI', 'PAYMENT_REJECTED', 'REFUND_REQUIRED', NOW(), DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
+         VALUES ($1, 200, 'TXN_REFUND_TEST', 'UPI', 'PAYMENT_REJECTED', 'REFUND_REQUIRED', NOW(), NOW() + INTERVAL '24 hours') RETURNING id`,
         [refundBookingId]
     );
-    const refundPaymentId = payRefundInsert.insertId;
+    const refundPaymentId = payRefundInsert.rows[0].id;
 
     // 3.1 Farmer attempts confirmation BEFORE refund initiation
     const resConfirmBeforeInit = await apiRequest(`/payments/${refundPaymentId}/refund/confirm`, {
@@ -559,14 +561,14 @@ async function runTests() {
     assert(resSubmitRefund.status === 200, "Owner submits refund successfully", JSON.stringify(resSubmitRefund.data));
 
     // 3.3 Unauthorized dispute (different farmer)
-    const [f2Rows] = await pool.query("SELECT id FROM users WHERE phone = '9999999997'");
+    const { rows: f2Rows } = await pool.query("SELECT id FROM users WHERE phone = '9999999997'");
     let f2UserId;
     if (f2Rows.length === 0) {
-        const [uRes] = await pool.query(
-            "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Farmer Two', '9999999997', 'farmer2@test.com', 'dummy', 'FARMER', 'ACTIVE')"
+        const uRes = await pool.query(
+            "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Farmer Two', '9999999997', 'farmer2@test.com', 'dummy', 'FARMER', 'ACTIVE') RETURNING id"
         );
-        f2UserId = uRes.insertId;
-        await pool.query("INSERT INTO farmers (user_id) VALUES (?)", [f2UserId]);
+        f2UserId = uRes.rows[0].id;
+        await pool.query("INSERT INTO farmers (user_id) VALUES ($1)", [f2UserId]);
     } else {
         f2UserId = f2Rows[0].id;
     }
@@ -594,12 +596,12 @@ async function runTests() {
     assert(resDupConfirm.status === 400, "Duplicate refund confirmation returns 400", JSON.stringify(resDupConfirm.data));
 
     // 3.6 Test Refund Deadline Expired Logic
-    const [expiredRefundPay] = await pool.query(
+    const expiredRefundPay = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status, refund_transaction_id, refund_submitted_at, farmer_refund_response_deadline)
-         VALUES (?, 200, 'TXN_EXP_REFUND', 'UPI', 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'REF_EXP_001', DATE_SUB(NOW(), INTERVAL 26 HOUR), DATE_SUB(NOW(), INTERVAL 2 HOUR))`,
+         VALUES ($1, 200, 'TXN_EXP_REFUND', 'UPI', 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'REF_EXP_001', NOW() - INTERVAL '26 hours', NOW() - INTERVAL '2 hours') RETURNING id`,
         [refundBookingId]
     );
-    const expiredRefundPayId = expiredRefundPay.insertId;
+    const expiredRefundPayId = expiredRefundPay.rows[0].id;
 
     const resExpiredConfirm = await apiRequest(`/payments/${expiredRefundPayId}/refund/confirm`, {
         method: "PATCH",
@@ -612,17 +614,17 @@ async function runTests() {
     );
 
     // 3.7 Farmer raises a valid dispute on a submitted refund
-    const [disputeBooking] = await pool.query(
+    const disputeBooking = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CANCELLED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '30 days', NOW() + INTERVAL '32 days', 500, 1000, 200, 'CANCELLED') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const [disputePay] = await pool.query(
+    const disputePay = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status, refund_transaction_id, refund_submitted_at, farmer_refund_response_deadline)
-         VALUES (?, 200, 'TXN_DISP_01', 'UPI', 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'REF_DISP_01', NOW(), DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
-        [disputeBooking.insertId]
+         VALUES ($1, 200, 'TXN_DISP_01', 'UPI', 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'REF_DISP_01', NOW(), NOW() + INTERVAL '24 hours') RETURNING id`,
+        [disputeBooking.rows[0].id]
     );
-    const disputePayId = disputePay.insertId;
+    const disputePayId = disputePay.rows[0].id;
 
     const resRaiseDispute = await apiRequest(`/payments/${disputePayId}/refund/dispute`, {
         method: "PATCH",
@@ -631,7 +633,7 @@ async function runTests() {
     });
     assert(resRaiseDispute.status === 200, "Farmer raises a valid refund dispute returns 200", JSON.stringify(resRaiseDispute.data));
 
-    const [disputeCheck] = await pool.query("SELECT * FROM refund_disputes WHERE payment_id = ?", [disputePayId]);
+    const { rows: disputeCheck } = await pool.query("SELECT * FROM refund_disputes WHERE payment_id = $1", [disputePayId]);
     assert(
         disputeCheck.length === 1 && disputeCheck[0].dispute_category === "REFUND_NOT_RECEIVED" && disputeCheck[0].status === "OPEN",
         "Dispute record created in refund_disputes table with status OPEN and correct user/role",
@@ -640,11 +642,11 @@ async function runTests() {
 
     // 3.8 Area Admin escalation & Super Admin 48-hour escalation in timeout service
     await pool.query(
-        "UPDATE refund_disputes SET created_at = DATE_SUB(NOW(), INTERVAL 50 HOUR) WHERE id = ?",
+        "UPDATE refund_disputes SET created_at = NOW() - INTERVAL '50 hours' WHERE id = $1",
         [disputeCheck[0].id]
     );
     await checkPaymentVerificationTimeouts();
-    const [escalatedCheck] = await pool.query("SELECT status, escalation_reason FROM refund_disputes WHERE id = ?", [disputeCheck[0].id]);
+    const { rows: escalatedCheck } = await pool.query("SELECT status, escalation_reason FROM refund_disputes WHERE id = $1", [disputeCheck[0].id]);
     assert(
         escalatedCheck[0].status === "ESCALATED_TO_SUPER_ADMIN",
         "Dispute aged > 48 hours is safely escalated to ESCALATED_TO_SUPER_ADMIN by timeout service",
@@ -658,16 +660,16 @@ async function runTests() {
     console.log("\n--- 4. AUTOMATIC BOOKING CANCELLATION TESTS ---");
 
     // 4.1 2-Hour Reminder check
-    const [reminderBk] = await pool.query(
+    const reminderBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 3 HOUR))`,
+         VALUES ($1, $2, NOW() + INTERVAL '40 days', NOW() + INTERVAL '42 days', 500, 1000, 200, 'PENDING', NOW() - INTERVAL '3 hours') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const reminderBkId = reminderBk.insertId;
+    const reminderBkId = reminderBk.rows[0].id;
 
     await checkBookingAcceptanceTimeouts();
 
-    const [chkReminder] = await pool.query("SELECT acceptance_reminder_sent_at, status FROM bookings WHERE id = ?", [reminderBkId]);
+    const { rows: chkReminder } = await pool.query("SELECT acceptance_reminder_sent_at, status FROM bookings WHERE id = $1", [reminderBkId]);
     assert(
         chkReminder[0].acceptance_reminder_sent_at !== null && chkReminder[0].status === "PENDING",
         "2-hour reminder sent to owner without cancelling booking",
@@ -675,16 +677,16 @@ async function runTests() {
     );
 
     // 4.2 4-Hour Cancellation check
-    const [expBk] = await pool.query(
+    const expBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 5 HOUR))`,
+         VALUES ($1, $2, NOW() + INTERVAL '50 days', NOW() + INTERVAL '52 days', 500, 1000, 200, 'PENDING', NOW() - INTERVAL '5 hours') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const expBkId = expBk.insertId;
+    const expBkId = expBk.rows[0].id;
 
     await checkBookingAcceptanceTimeouts();
 
-    const [chkExp] = await pool.query("SELECT status, cancelled_at, cancellation_reason FROM bookings WHERE id = ?", [expBkId]);
+    const { rows: chkExp } = await pool.query("SELECT status, cancelled_at, cancellation_reason FROM bookings WHERE id = $1", [expBkId]);
     assert(
         chkExp[0].status === "CANCELLED" && chkExp[0].cancelled_at !== null,
         "4-hour unaccepted booking is automatically cancelled",
@@ -692,16 +694,16 @@ async function runTests() {
     );
 
     // 4.3 Accepted booking must NOT be cancelled
-    const [acceptedBk] = await pool.query(
+    const acceptedBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'ACCEPTED', DATE_SUB(NOW(), INTERVAL 10 HOUR))`,
+         VALUES ($1, $2, NOW() + INTERVAL '60 days', NOW() + INTERVAL '62 days', 500, 1000, 200, 'ACCEPTED', NOW() - INTERVAL '10 hours') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const acceptedBkId = acceptedBk.insertId;
+    const acceptedBkId = acceptedBk.rows[0].id;
 
     await checkBookingAcceptanceTimeouts();
 
-    const [chkAccepted] = await pool.query("SELECT status FROM bookings WHERE id = ?", [acceptedBkId]);
+    const { rows: chkAccepted } = await pool.query("SELECT status FROM bookings WHERE id = $1", [acceptedBkId]);
     assert(
         chkAccepted[0].status === "ACCEPTED",
         "Accepted booking is never cancelled by acceptance timeout",
@@ -711,7 +713,7 @@ async function runTests() {
     // 4.4 Already cancelled booking must not be processed again
     const oldCancelledAt = chkExp[0].cancelled_at;
     await checkBookingAcceptanceTimeouts();
-    const [chkExpAgain] = await pool.query("SELECT cancelled_at FROM bookings WHERE id = ?", [expBkId]);
+    const { rows: chkExpAgain } = await pool.query("SELECT cancelled_at FROM bookings WHERE id = $1", [expBkId]);
     assert(
         new Date(chkExpAgain[0].cancelled_at).getTime() === new Date(oldCancelledAt).getTime(),
         "Already cancelled booking is not updated again (idempotent)",
@@ -719,22 +721,22 @@ async function runTests() {
     );
 
     // 4.5 Existing payment on cancelled booking must not be ignored
-    const [bkWithPay] = await pool.query(
+    const bkWithPay = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, created_at)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 70 DAY), DATE_ADD(NOW(), INTERVAL 72 DAY), 500, 1000, 200, 'PENDING', DATE_SUB(NOW(), INTERVAL 6 HOUR))`,
+         VALUES ($1, $2, NOW() + INTERVAL '70 days', NOW() + INTERVAL '72 days', 500, 1000, 200, 'PENDING', NOW() - INTERVAL '6 hours') RETURNING id`,
         [txEq3Id, txFarmerId]
     );
-    const bkWithPayId = bkWithPay.insertId;
+    const bkWithPayId = bkWithPay.rows[0].id;
 
-    const [pWithBk] = await pool.query(
+    const pWithBk = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status)
-         VALUES (?, 200, 'TXN_EDGE_CASE', 'UPI', 'PAYMENT_PENDING', 'NOT_REQUIRED')`,
+         VALUES ($1, 200, 'TXN_EDGE_CASE', 'UPI', 'PAYMENT_PENDING', 'NOT_REQUIRED') RETURNING id`,
         [bkWithPayId]
     );
 
     await checkBookingAcceptanceTimeouts();
 
-    const [chkPWithBk] = await pool.query("SELECT status, refund_status FROM booking_payments WHERE id = ?", [pWithBk.insertId]);
+    const { rows: chkPWithBk } = await pool.query("SELECT status, refund_status FROM booking_payments WHERE id = $1", [pWithBk.rows[0].id]);
     assert(
         chkPWithBk[0].status === "PAYMENT_REJECTED" && chkPWithBk[0].refund_status === "REFUND_REQUIRED",
         "Existing payment on cancelled booking is preserved and marked for refund",
@@ -817,20 +819,20 @@ async function runTests() {
     console.log("\n--- 6. EQUIPMENT INSPECTION AND HANDOVER SYSTEM TESTS ---");
 
     // Dedicated equipment for clean inspection & handover test
-    const [inspEq] = await pool.query(
+    const inspEq = await pool.query(
         `INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, status, verification_status)
-         VALUES (?, 1, 1, 'Harvester Test Pro', 'HARVESTER', 'Inspection test unit', 1200, 'AVAILABLE', 'VERIFIED')`,
+         VALUES ($1, 1, 1, 'Harvester Test Pro', 'HARVESTER', 'Inspection test unit', 1200, 'AVAILABLE', 'VERIFIED') RETURNING id`,
         [txOwnerId]
     );
-    const inspEqId = inspEq.insertId;
+    const inspEqId = inspEq.rows[0].id;
 
     // 6.1 Cannot submit initial inspection for non-CONFIRMED booking
-    const [pendingBk] = await pool.query(
+    const pendingBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 40 DAY), DATE_ADD(NOW(), INTERVAL 42 DAY), 500, 1000, 200, 'PENDING')`,
+         VALUES ($1, $2, NOW() + INTERVAL '40 days', NOW() + INTERVAL '42 days', 500, 1000, 200, 'PENDING') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const resPendingSubmit = await apiRequest(`/bookings/${pendingBk.insertId}/inspections/initial`, {
+    const resPendingSubmit = await apiRequest(`/bookings/${pendingBk.rows[0].id}/inspections/initial`, {
         method: "POST",
         headers: { Authorization: `Bearer ${ownerToken}` },
         body: {
@@ -843,12 +845,12 @@ async function runTests() {
     assert(resPendingSubmit.status === 400, "Initial inspection rejected for non-CONFIRMED booking", JSON.stringify(resPendingSubmit.data));
 
     // Create a confirmed booking awaiting initial handover inspection
-    const [s1Bk] = await pool.query(
+    const s1Bk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 30 DAY), DATE_ADD(NOW(), INTERVAL 32 DAY), 500, 1000, 200, 'CONFIRMED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '30 days', NOW() + INTERVAL '32 days', 500, 1000, 200, 'CONFIRMED') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const s1BookingId = s1Bk.insertId;
+    const s1BookingId = s1Bk.rows[0].id;
 
     // 6.2 IDOR Prevention: Unauthorized owner or farmer cannot access/submit
     const resIdorOwner = await apiRequest(`/bookings/${s1BookingId}/inspections/initial`, {
@@ -928,8 +930,8 @@ async function runTests() {
     );
 
     // Verify DB states: booking -> IN_PROGRESS, equipment -> IN_USE
-    const [s1BkRow] = await pool.query("SELECT status, handover_completed_at FROM bookings WHERE id = ?", [s1BookingId]);
-    const [s1EqRow] = await pool.query("SELECT status FROM equipment WHERE id = ?", [inspEqId]);
+    const { rows: s1BkRow } = await pool.query("SELECT status, handover_completed_at FROM bookings WHERE id = $1", [s1BookingId]);
+    const { rows: s1EqRow } = await pool.query("SELECT status FROM equipment WHERE id = $1", [inspEqId]);
     assert(
         s1BkRow[0].status === "IN_PROGRESS" && s1BkRow[0].handover_completed_at !== null && s1EqRow[0].status === "IN_USE",
         "Booking transitioned to IN_PROGRESS, handover_completed_at recorded, equipment set to IN_USE",
@@ -997,8 +999,8 @@ async function runTests() {
         JSON.stringify(resOwnerFinalConfirm.data)
     );
 
-    const [s1BkComplete] = await pool.query("SELECT status, return_completed_at FROM bookings WHERE id = ?", [s1BookingId]);
-    const [s1EqAvailable] = await pool.query("SELECT status FROM equipment WHERE id = ?", [inspEqId]);
+    const { rows: s1BkComplete } = await pool.query("SELECT status, return_completed_at FROM bookings WHERE id = $1", [s1BookingId]);
+    const { rows: s1EqAvailable } = await pool.query("SELECT status FROM equipment WHERE id = $1", [inspEqId]);
     assert(
         s1BkComplete[0].status === "COMPLETED" && s1BkComplete[0].return_completed_at !== null && s1EqAvailable[0].status === "AVAILABLE",
         "Booking is marked COMPLETED and equipment restored to AVAILABLE",
@@ -1006,19 +1008,19 @@ async function runTests() {
     );
 
     // 6.9 Stage 2: Damaged Return (Rule 7: Never automatically make damaged equipment AVAILABLE)
-    const [inspDamageEq] = await pool.query(
+    const inspDamageEq = await pool.query(
         `INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, status, verification_status)
-         VALUES (?, 1, 1, 'Tractor Test Damaged', 'TRACTOR', 'Damage test unit', 1500, 'IN_USE', 'VERIFIED')`,
+         VALUES ($1, 1, 1, 'Tractor Test Damaged', 'TRACTOR', 'Damage test unit', 1500, 'IN_USE', 'VERIFIED') RETURNING id`,
         [txOwnerId]
     );
-    const inspDamageEqId = inspDamageEq.insertId;
+    const inspDamageEqId = inspDamageEq.rows[0].id;
 
-    const [damageBk] = await pool.query(
+    const damageBk = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'IN_PROGRESS')`,
+         VALUES ($1, $2, NOW() + INTERVAL '50 days', NOW() + INTERVAL '52 days', 500, 1000, 200, 'IN_PROGRESS') RETURNING id`,
         [inspDamageEqId, txFarmerId]
     );
-    const damageBookingId = damageBk.insertId;
+    const damageBookingId = damageBk.rows[0].id;
 
     // Farmer submits return inspection
     await apiRequest(`/bookings/${damageBookingId}/inspections/final`, {
@@ -1073,9 +1075,9 @@ async function runTests() {
     );
 
     // Verify Rule 7: Equipment is DAMAGED (NOT AVAILABLE) and booking is DISPUTED
-    const [damagedBkRow] = await pool.query("SELECT status, cancellation_reason FROM bookings WHERE id = ?", [damageBookingId]);
-    const [damagedEqRow] = await pool.query("SELECT status FROM equipment WHERE id = ?", [inspDamageEqId]);
-    const [disputeRows] = await pool.query("SELECT id, dispute_category, status FROM refund_disputes WHERE booking_id = ?", [damageBookingId]);
+    const { rows: damagedBkRow } = await pool.query("SELECT status, cancellation_reason FROM bookings WHERE id = $1", [damageBookingId]);
+    const { rows: damagedEqRow } = await pool.query("SELECT status FROM equipment WHERE id = $1", [inspDamageEqId]);
+    const { rows: disputeRows } = await pool.query("SELECT id, dispute_category, status FROM refund_disputes WHERE booking_id = $1", [damageBookingId]);
     assert(
         damagedBkRow[0].status === "DISPUTED" &&
         damagedEqRow[0].status === "DAMAGED" &&
@@ -1109,16 +1111,16 @@ async function runTests() {
     };
 
     // 7.1 Premature Cleanup Rejection (< 48 hours post-return)
-    const [bPremature] = await pool.query(
+    const bPremature = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 3 DAY), DATE_SUB(NOW(), INTERVAL 1 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 20 HOUR))`,
+         VALUES ($1, $2, NOW() - INTERVAL '3 days', NOW() - INTERVAL '1 days', 500, 1000, 200, 'COMPLETED', NOW() - INTERVAL '20 hours') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const prematureBkId = bPremature.insertId;
+    const prematureBkId = bPremature.rows[0].id;
 
-    const [imPremature] = await pool.query(
+    const imPremature = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_premature.jpg', 'agrirent/inspections/test_premature', ?)`,
+         VALUES ($1, $2, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_premature.jpg', 'agrirent/inspections/test_premature', $3) RETURNING id`,
         [txInspId, prematureBkId, txOwnerUserId]
     );
 
@@ -1130,30 +1132,30 @@ async function runTests() {
     );
 
     await checkInspectionMediaCleanupTimeouts();
-    const [chkPremature] = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = ?", [imPremature.insertId]);
+    const { rows: chkPremature } = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = $1", [imPremature.rows[0].id]);
     assert(
-        chkPremature[0].is_deleted === 0 && chkPremature[0].deleted_at === null,
+        chkPremature[0].is_deleted === false && chkPremature[0].deleted_at === null,
         "Inspection media for booking completed < 48 hours ago is NOT deleted",
         `is_deleted: ${chkPremature[0].is_deleted}`
     );
 
     // 7.2 Active Dispute Protection (Booking > 48h, but OPEN / UNDER_ADMIN_REVIEW dispute exists)
-    const [bDisputed] = await pool.query(
+    const bDisputed = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 5 DAY), DATE_SUB(NOW(), INTERVAL 3 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+         VALUES ($1, $2, NOW() - INTERVAL '5 days', NOW() - INTERVAL '3 days', 500, 1000, 200, 'COMPLETED', NOW() - INTERVAL '60 hours') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const disputedBkId = bDisputed.insertId;
+    const disputedBkId = bDisputed.rows[0].id;
 
-    const [imDisputed] = await pool.query(
+    const imDisputed = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_dispute.jpg', 'agrirent/inspections/test_dispute', ?)`,
+         VALUES ($1, $2, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_dispute.jpg', 'agrirent/inspections/test_dispute', $3) RETURNING id`,
         [txInspId, disputedBkId, txOwnerUserId]
     );
 
     await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status)
-         VALUES (?, 'Damage dispute under review', 'EQUIPMENT_DAMAGE_DISPUTE', ?, 'OWNER', 'UNDER_ADMIN_REVIEW')`,
+         VALUES ($1, 'Damage dispute under review', 'EQUIPMENT_DAMAGE_DISPUTE', $2, 'OWNER', 'UNDER_ADMIN_REVIEW')`,
         [disputedBkId, txOwnerUserId]
     );
 
@@ -1165,9 +1167,9 @@ async function runTests() {
     );
 
     await checkInspectionMediaCleanupTimeouts();
-    const [chkDisputed] = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = ?", [imDisputed.insertId]);
+    const { rows: chkDisputed } = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = $1", [imDisputed.rows[0].id]);
     assert(
-        chkDisputed[0].is_deleted === 0,
+        chkDisputed[0].is_deleted === false,
         "DISPUTE PROTECTION: Evidence media is preserved when an active dispute exists",
         `is_deleted: ${chkDisputed[0].is_deleted}`
     );
@@ -1175,8 +1177,8 @@ async function runTests() {
     // 7.3 Resolved Dispute Grace Period Protection (< 48 hours post-resolution)
     await pool.query(
         `UPDATE refund_disputes
-         SET status = 'RESOLVED', resolved_at = DATE_SUB(NOW(), INTERVAL 12 HOUR)
-         WHERE booking_id = ?`,
+         SET status = 'RESOLVED', resolved_at = NOW() - INTERVAL '12 hours'
+         WHERE booking_id = $1`,
         [disputedBkId]
     );
 
@@ -1188,45 +1190,45 @@ async function runTests() {
     );
 
     await checkInspectionMediaCleanupTimeouts();
-    const [chkDisputedGrace] = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = ?", [imDisputed.insertId]);
+    const { rows: chkDisputedGrace } = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = $1", [imDisputed.rows[0].id]);
     assert(
-        chkDisputedGrace[0].is_deleted === 0,
+        chkDisputedGrace[0].is_deleted === false,
         "GRACE PERIOD: Media is preserved within 48 hours of dispute resolution",
         `is_deleted: ${chkDisputedGrace[0].is_deleted}`
     );
 
     // 7.4 Standard Automatic Cleanup (> 48h post-return, Clean Return, No Disputes)
-    const [bClean] = await pool.query(
+    const bClean = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+         VALUES ($1, $2, NOW() - INTERVAL '6 days', NOW() - INTERVAL '4 days', 500, 1000, 200, 'COMPLETED', NOW() - INTERVAL '60 hours') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const cleanBkId = bClean.insertId;
+    const cleanBkId = bClean.rows[0].id;
 
-    const [imImage] = await pool.query(
+    const imImage = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_clean_img.jpg', 'agrirent/inspections/test_clean_img', ?)`,
+         VALUES ($1, $2, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_clean_img.jpg', 'agrirent/inspections/test_clean_img', $3) RETURNING id`,
         [txInspId, cleanBkId, txOwnerUserId]
     );
 
-    const [imVideo] = await pool.query(
+    const imVideo = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (?, ?, 'VIDEO', 'https://res.cloudinary.com/demo/video/upload/v1/test_clean_vid.mp4', 'agrirent/inspections/test_clean_vid', ?)`,
+         VALUES ($1, $2, 'VIDEO', 'https://res.cloudinary.com/demo/video/upload/v1/test_clean_vid.mp4', 'agrirent/inspections/test_clean_vid', $3) RETURNING id`,
         [txInspId, cleanBkId, txOwnerUserId]
     );
 
     destroyedCalls.length = 0; // reset call log
     await checkInspectionMediaCleanupTimeouts();
 
-    const [chkCleanImg] = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = ?", [imImage.insertId]);
-    const [chkCleanVid] = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = ?", [imVideo.insertId]);
+    const { rows: chkCleanImg } = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = $1", [imImage.rows[0].id]);
+    const { rows: chkCleanVid } = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = $1", [imVideo.rows[0].id]);
 
     const imageDestroyCall = destroyedCalls.find(c => c.publicId === "agrirent/inspections/test_clean_img");
     const videoDestroyCall = destroyedCalls.find(c => c.publicId === "agrirent/inspections/test_clean_vid");
 
     assert(
-        chkCleanImg[0].is_deleted === 1 && chkCleanImg[0].deleted_at !== null &&
-        chkCleanVid[0].is_deleted === 1 && chkCleanVid[0].deleted_at !== null,
+        chkCleanImg[0].is_deleted === true && chkCleanImg[0].deleted_at !== null &&
+        chkCleanVid[0].is_deleted === true && chkCleanVid[0].deleted_at !== null,
         "Eligible inspection media marked is_deleted = TRUE and deleted_at recorded",
         `Img: ${chkCleanImg[0].is_deleted}, Vid: ${chkCleanVid[0].is_deleted}`
     );
@@ -1252,21 +1254,21 @@ async function runTests() {
     // 7.6 Post-Resolution Expiration (> 48 hours post-resolution)
     await pool.query(
         `UPDATE refund_disputes
-         SET resolved_at = DATE_SUB(NOW(), INTERVAL 50 HOUR)
-         WHERE booking_id = ?`,
+         SET resolved_at = NOW() - INTERVAL '50 hours'
+         WHERE booking_id = $1`,
         [disputedBkId]
     );
 
     await checkInspectionMediaCleanupTimeouts();
-    const [chkDisputedMatured] = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = ?", [imDisputed.insertId]);
+    const { rows: chkDisputedMatured } = await pool.query("SELECT is_deleted, deleted_at FROM inspection_media WHERE id = $1", [imDisputed.rows[0].id]);
     assert(
-        chkDisputedMatured[0].is_deleted === 1 && chkDisputedMatured[0].deleted_at !== null,
+        chkDisputedMatured[0].is_deleted === true && chkDisputedMatured[0].deleted_at !== null,
         "Inspection media purged after 48-hour post-dispute resolution grace period expires",
         `is_deleted: ${chkDisputedMatured[0].is_deleted}`
     );
 
     // 7.7 Equipment Listing Media (equipment_media) Isolation
-    const [eqMediaRows] = await pool.query("SELECT COUNT(*) AS total FROM equipment_media");
+    const { rows: eqMediaRows } = await pool.query("SELECT COUNT(*)::int AS total FROM equipment_media");
     assert(
         eqMediaRows[0].total >= 0,
         "RULE A: equipment_media table is completely untouched by inspection media cleanup",
@@ -1278,23 +1280,23 @@ async function runTests() {
         throw new Error("Simulated Cloudinary API timeout/rate limit");
     };
 
-    const [bFail] = await pool.query(
+    const bFail = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at)
-         VALUES (?, ?, DATE_SUB(NOW(), INTERVAL 6 DAY), DATE_SUB(NOW(), INTERVAL 4 DAY), 500, 1000, 200, 'COMPLETED', DATE_SUB(NOW(), INTERVAL 60 HOUR))`,
+         VALUES ($1, $2, NOW() - INTERVAL '6 days', NOW() - INTERVAL '4 days', 500, 1000, 200, 'COMPLETED', NOW() - INTERVAL '60 hours') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const failBkId = bFail.insertId;
+    const failBkId = bFail.rows[0].id;
 
-    const [imFail] = await pool.query(
+    const imFail = await pool.query(
         `INSERT INTO inspection_media (inspection_id, booking_id, media_type, file_url, public_id, uploaded_by_user_id)
-         VALUES (?, ?, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_fail.jpg', 'agrirent/inspections/test_fail', ?)`,
+         VALUES ($1, $2, 'IMAGE', 'https://res.cloudinary.com/demo/image/upload/v1/test_fail.jpg', 'agrirent/inspections/test_fail', $3) RETURNING id`,
         [txInspId, failBkId, txOwnerUserId]
     );
 
     await checkInspectionMediaCleanupTimeouts();
-    const [chkFailedMedia] = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = ?", [imFail.insertId]);
+    const { rows: chkFailedMedia } = await pool.query("SELECT is_deleted FROM inspection_media WHERE id = $1", [imFail.rows[0].id]);
     assert(
-        chkFailedMedia[0].is_deleted === 0,
+        chkFailedMedia[0].is_deleted === false,
         "Cloudinary API failure logs error gracefully and leaves database record unpurged for subsequent retry",
         `is_deleted: ${chkFailedMedia[0].is_deleted}`
     );
@@ -1332,30 +1334,30 @@ async function runTests() {
     assert(resFarmerForbiddenDash.status === 403, "RBAC: Farmer forbidden from Super Admin dashboard (403)", JSON.stringify(resFarmerForbiddenDash.data));
 
     // Create an escalated dispute with booking, payment, and evidence for review
-    const [bSuper] = await pool.query(
+    const bSuper = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 60 DAY), DATE_ADD(NOW(), INTERVAL 62 DAY), 500, 1000, 200, 'DISPUTED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '60 days', NOW() + INTERVAL '62 days', 500, 1000, 200, 'DISPUTED') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const bSuperId = bSuper.insertId;
+    const bSuperId = bSuper.rows[0].id;
 
-    const [pSuper] = await pool.query(
+    const pSuper = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, transaction_id, payment_method, status, refund_status)
-         VALUES (?, 200, 'TXN_SUPER_TEST', 'UPI', 'PAYMENT_VERIFIED', 'REFUND_DISPUTED')`,
+         VALUES ($1, 200, 'TXN_SUPER_TEST', 'UPI', 'PAYMENT_VERIFIED', 'REFUND_DISPUTED') RETURNING id`,
         [bSuperId]
     );
-    const pSuperId = pSuper.insertId;
+    const pSuperId = pSuper.rows[0].id;
 
-    const [dSuper] = await pool.query(
+    const dSuper = await pool.query(
         `INSERT INTO refund_disputes (booking_id, payment_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id, escalation_reason, escalated_at)
-         VALUES (?, ?, 'Tractor hydraulic pump failed and owner refused refund', 'REFUND_NOT_RECEIVED', ?, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN', ?, 'Exceeded 48h deadline', NOW())`,
+         VALUES ($1, $2, 'Tractor hydraulic pump failed and owner refused refund', 'REFUND_NOT_RECEIVED', $3, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN', $4, 'Exceeded 48h deadline', NOW()) RETURNING id`,
         [bSuperId, pSuperId, txFarmerUserId, txAreaAdminId]
     );
-    const dSuperId = dSuper.insertId;
+    const dSuperId = dSuper.rows[0].id;
 
     await pool.query(
         `INSERT INTO dispute_evidence (dispute_id, uploaded_by_user_id, evidence_type, title, description, file_url, public_id)
-         VALUES (?, ?, 'DOCUMENT', 'Mechanic Estimate', 'Hydraulic repair estimate Rs 4000', 'https://res.cloudinary.com/demo/image/upload/v1/invoice.pdf', 'disputes/inv1')`,
+         VALUES ($1, $2, 'DOCUMENT', 'Mechanic Estimate', 'Hydraulic repair estimate Rs 4000', 'https://res.cloudinary.com/demo/image/upload/v1/invoice.pdf', 'disputes/inv1')`,
         [dSuperId, txOwnerUserId]
     );
 
@@ -1392,12 +1394,12 @@ async function runTests() {
         JSON.stringify(resRemand.data)
     );
 
-    const [chkRemandDispute] = await pool.query(
-        "SELECT status, evidence_request_instructions FROM refund_disputes WHERE id = ?",
+    const { rows: chkRemandDispute } = await pool.query(
+        "SELECT status, evidence_request_instructions FROM refund_disputes WHERE id = $1",
         [dSuperId]
     );
-    const [chkRemandAudit] = await pool.query(
-        "SELECT action_type FROM dispute_audit_logs WHERE dispute_id = ? AND action_type = 'EVIDENCE_REQUESTED_BY_SUPER_ADMIN'",
+    const { rows: chkRemandAudit } = await pool.query(
+        "SELECT action_type FROM dispute_audit_logs WHERE dispute_id = $1 AND action_type = 'EVIDENCE_REQUESTED_BY_SUPER_ADMIN'",
         [dSuperId]
     );
     assert(
@@ -1408,7 +1410,7 @@ async function runTests() {
 
     // 8.4 Feature 4 & 9: Final Dispute Decision — REFUND_REQUIRED
     // Reset dispute status to ESCALATED_TO_SUPER_ADMIN for adjudication
-    await pool.query("UPDATE refund_disputes SET status = 'ESCALATED_TO_SUPER_ADMIN' WHERE id = ?", [dSuperId]);
+    await pool.query("UPDATE refund_disputes SET status = 'ESCALATED_TO_SUPER_ADMIN' WHERE id = $1", [dSuperId]);
 
     // Area Admin attempting final decision must be blocked
     const resAreaAdminForbiddenDecide = await apiRequest(`/admin/super/disputes/${dSuperId}/decide`, {
@@ -1434,12 +1436,12 @@ async function runTests() {
         JSON.stringify(resSuperDecideRefund.data)
     );
 
-    const [chkResolvedDispute] = await pool.query(
-        "SELECT status, resolution_outcome, resolved_by_user_id FROM refund_disputes WHERE id = ?",
+    const { rows: chkResolvedDispute } = await pool.query(
+        "SELECT status, resolution_outcome, resolved_by_user_id FROM refund_disputes WHERE id = $1",
         [dSuperId]
     );
-    const [chkResolvedPayment] = await pool.query(
-        "SELECT refund_status, refund_deadline FROM booking_payments WHERE id = ?",
+    const { rows: chkResolvedPayment } = await pool.query(
+        "SELECT refund_status, refund_deadline FROM booking_payments WHERE id = $1",
         [pSuperId]
     );
     assert(
@@ -1464,12 +1466,12 @@ async function runTests() {
     );
 
     // 8.6 Final Dispute Decision — DISPUTE_REJECTED
-    const [dReject] = await pool.query(
+    const dReject = await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status)
-         VALUES (?, 'Frivolous complaint', 'REFUND_NOT_RECEIVED', ?, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN')`,
+         VALUES ($1, 'Frivolous complaint', 'REFUND_NOT_RECEIVED', $2, 'FARMER', 'ESCALATED_TO_SUPER_ADMIN') RETURNING id`,
         [bSuperId, txFarmerUserId]
     );
-    const dRejectId = dReject.insertId;
+    const dRejectId = dReject.rows[0].id;
 
     const resDecideReject = await apiRequest(`/admin/super/disputes/${dRejectId}/decide`, {
         method: "POST",
@@ -1482,8 +1484,8 @@ async function runTests() {
         JSON.stringify(resDecideReject.data)
     );
 
-    const [chkRejectedDispute] = await pool.query(
-        "SELECT status, resolution_outcome FROM refund_disputes WHERE id = ?",
+    const { rows: chkRejectedDispute } = await pool.query(
+        "SELECT status, resolution_outcome FROM refund_disputes WHERE id = $1",
         [dRejectId]
     );
     assert(
@@ -1493,17 +1495,17 @@ async function runTests() {
     );
 
     // 8.7 Feature 5: Account Administration — Warnings
-    const [existingTarget] = await pool.query("SELECT id FROM users WHERE phone = '9888877771'");
+    const { rows: existingTarget } = await pool.query("SELECT id FROM users WHERE phone = '9888877771'");
     let targetUserId;
     if (existingTarget.length === 0) {
-        const [targetU] = await pool.query(
+        const targetU = await pool.query(
             `INSERT INTO users (full_name, phone, email, password_hash, role, status)
-             VALUES ('Disciplinary Target', '9888877771', 'target_suite@agrirent.test', 'dummyhash', 'FARMER', 'ACTIVE')`
+             VALUES ('Disciplinary Target', '9888877771', 'target_suite@agrirent.test', 'dummyhash', 'FARMER', 'ACTIVE') RETURNING id`
         );
-        targetUserId = targetU.insertId;
+        targetUserId = targetU.rows[0].id;
     } else {
         targetUserId = existingTarget[0].id;
-        await pool.query("UPDATE users SET status = 'ACTIVE', warning_count = 0, suspended_until = NULL, suspension_reason = NULL WHERE id = ?", [targetUserId]);
+        await pool.query("UPDATE users SET status = 'ACTIVE', warning_count = 0, suspended_until = NULL, suspension_reason = NULL WHERE id = $1", [targetUserId]);
     }
     const targetUserToken = jwt.sign({ id: targetUserId }, JWT_SECRET, { expiresIn: "1h" });
 
@@ -1523,7 +1525,7 @@ async function runTests() {
     });
     assert(resWarn.status === 200, "Super Admin issues warning successfully", JSON.stringify(resWarn.data));
 
-    const [chkWarnUser] = await pool.query("SELECT warning_count FROM users WHERE id = ?", [targetUserId]);
+    const { rows: chkWarnUser } = await pool.query("SELECT warning_count FROM users WHERE id = $1", [targetUserId]);
     assert(chkWarnUser[0].warning_count === 1, "User warning_count incremented to 1", `Count: ${chkWarnUser[0].warning_count}`);
 
     // 8.8 Feature 5: Account Administration — Temporary Suspension & Session Lockout
@@ -1573,7 +1575,7 @@ async function runTests() {
     });
     assert(resReactivate.status === 200 && resReactivate.data?.data?.newStatus === "ACTIVE", "Super Admin reactivates account back to ACTIVE", JSON.stringify(resReactivate.data));
 
-    const [chkReactivatedUser] = await pool.query("SELECT status, suspended_until, suspension_reason FROM users WHERE id = ?", [targetUserId]);
+    const { rows: chkReactivatedUser } = await pool.query("SELECT status, suspended_until, suspension_reason FROM users WHERE id = $1", [targetUserId]);
     assert(
         chkReactivatedUser[0].status === "ACTIVE" && chkReactivatedUser[0].suspended_until === null && chkReactivatedUser[0].suspension_reason === null,
         "User restored to ACTIVE, suspended_until and suspension_reason cleared",
@@ -1597,21 +1599,21 @@ async function runTests() {
     console.log("\n--- 9. AREA ADMIN INVESTIGATION, EVIDENCE UPLOAD & LIFECYCLE CLOSURE TESTS ---");
 
     // 9.1 Create a fresh dispute in Area Admin's location for investigation
-    const [bAreaTest] = await pool.query(
+    const bAreaTest = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 10 DAY), DATE_ADD(NOW(), INTERVAL 12 DAY), 500, 1000, 200, 'DISPUTED')`,
+         VALUES ($1, $2, NOW() + INTERVAL '10 days', NOW() + INTERVAL '12 days', 500, 1000, 200, 'DISPUTED') RETURNING id`,
         [inspEqId, txFarmerId]
     );
-    const bAreaTestId = bAreaTest.insertId;
+    const bAreaTestId = bAreaTest.rows[0].id;
 
     const testAreaAdminId = txAreaAdminId;
 
-    const [dAreaTest] = await pool.query(
+    const dAreaTest = await pool.query(
         `INSERT INTO refund_disputes (booking_id, dispute_reason, dispute_category, raised_by_user_id, raised_by_role, status, assigned_area_admin_id)
-         VALUES (?, 'Equipment broke down on day one', 'EQUIPMENT_DAMAGE_DISPUTE', ?, 'FARMER', 'OPEN', ?)`,
+         VALUES ($1, 'Equipment broke down on day one', 'EQUIPMENT_DAMAGE_DISPUTE', $2, 'FARMER', 'OPEN', $3) RETURNING id`,
         [bAreaTestId, txFarmerUserId, testAreaAdminId]
     );
-    const dAreaTestId = dAreaTest.insertId;
+    const dAreaTestId = dAreaTest.rows[0].id;
 
     // 9.2 Area Admin records investigation findings and recommendations
     const resUpdateInvestigation = await apiRequest(`/admin/disputes/${dAreaTestId}/investigation`, {
@@ -1653,8 +1655,8 @@ async function runTests() {
         JSON.stringify(resManualEscalate.data)
     );
 
-    const [chkEscalatedAudit] = await pool.query(
-        "SELECT action_type, performed_by_role FROM dispute_audit_logs WHERE dispute_id = ? AND action_type = 'DISPUTE_ESCALATED'",
+    const { rows: chkEscalatedAudit } = await pool.query(
+        "SELECT action_type, performed_by_role FROM dispute_audit_logs WHERE dispute_id = $1 AND action_type = 'DISPUTE_ESCALATED'",
         [dAreaTestId]
     );
     assert(
@@ -1677,15 +1679,15 @@ async function runTests() {
 
     // 9.6 Dispute Lifecycle Closure on Farmer Refund Confirmation
     // Create a payment under dispute with REFUND_SUBMITTED
-    const [pSyncTest] = await pool.query(
+    const pSyncTest = await pool.query(
         `INSERT INTO booking_payments (booking_id, transaction_id, payment_method, amount, status, refund_status, refund_transaction_id, refund_submitted_at, farmer_refund_response_deadline)
-         VALUES (?, 'TXN_SYNC_ORIG', 'UPI', 200, 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'TXN_SYNC_TEST', NOW(), DATE_ADD(NOW(), INTERVAL 24 HOUR))`,
+         VALUES ($1, 'TXN_SYNC_ORIG', 'UPI', 200, 'PAYMENT_REJECTED', 'REFUND_SUBMITTED', 'TXN_SYNC_TEST', NOW(), NOW() + INTERVAL '24 hours') RETURNING id`,
         [bAreaTestId]
     );
-    const pSyncTestId = pSyncTest.insertId;
+    const pSyncTestId = pSyncTest.rows[0].id;
 
     await pool.query(
-        "UPDATE refund_disputes SET payment_id = ?, status = 'RESOLVED', resolution_outcome = 'REFUND_REQUIRED' WHERE id = ?",
+        "UPDATE refund_disputes SET payment_id = $1, status = 'RESOLVED', resolution_outcome = 'REFUND_REQUIRED' WHERE id = $2",
         [pSyncTestId, dAreaTestId]
     );
 
@@ -1701,8 +1703,8 @@ async function runTests() {
     );
 
     // Verify linked dispute in refund_disputes moved to CLOSED
-    const [chkClosedDispute] = await pool.query(
-        "SELECT status, resolution_outcome FROM refund_disputes WHERE id = ?",
+    const { rows: chkClosedDispute } = await pool.query(
+        "SELECT status, resolution_outcome FROM refund_disputes WHERE id = $1",
         [dAreaTestId]
     );
     assert(
@@ -1720,10 +1722,10 @@ async function runTests() {
     const testOwnerPhone = "9222222222";
 
     // Clean up any test records for these phone numbers
-    await pool.query("DELETE FROM user_otps WHERE phone IN (?, ?)", [testFarmerPhone, testOwnerPhone]);
-    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = ?)", [testFarmerPhone]);
-    await pool.query("DELETE FROM owners WHERE user_id IN (SELECT id FROM users WHERE phone = ?)", [testOwnerPhone]);
-    await pool.query("DELETE FROM users WHERE phone IN (?, ?)", [testFarmerPhone, testOwnerPhone]);
+    await pool.query("DELETE FROM user_otps WHERE phone IN ($1, $2)", [testFarmerPhone, testOwnerPhone]);
+    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = $1)", [testFarmerPhone]);
+    await pool.query("DELETE FROM owners WHERE user_id IN (SELECT id FROM users WHERE phone = $1)", [testOwnerPhone]);
+    await pool.query("DELETE FROM users WHERE phone IN ($1, $2)", [testFarmerPhone, testOwnerPhone]);
 
     // 10.1 Farmer Registration
     const resRegFarmer = await apiRequest("/auth/register", {
@@ -1745,14 +1747,14 @@ async function runTests() {
     );
     const regFarmerUserId = resRegFarmer.data?.data?.userId;
     const regFarmerEmailEntry = await waitForLastEmailFor("ramesh.farmer@example.com");
-    const [regOtpRows10] = await pool.query(
-        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+    const { rows: regOtpRows10 } = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = $1 AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
         [testFarmerPhone]
     );
     const regFarmerOtp = "246810";
     if (regOtpRows10.length > 0) {
         const regFarmerHash = await bcrypt.hash(regFarmerOtp, 10);
-        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [regFarmerHash, regOtpRows10[0].id]);
+        await pool.query("UPDATE user_otps SET otp_hash = $1 WHERE id = $2", [regFarmerHash, regOtpRows10[0].id]);
     }
     assert(
         Boolean(regFarmerEmailEntry && regFarmerEmailEntry.template === "otpEmail.html" && regOtpRows10.length > 0),
@@ -1760,7 +1762,7 @@ async function runTests() {
         `Email log: ${regFarmerEmailEntry ? regFarmerEmailEntry.status : "missing"}, DB OTP rows: ${regOtpRows10.length}`
     );
 
-    const [chkFarmerProfile] = await pool.query("SELECT * FROM farmers WHERE user_id = ?", [regFarmerUserId]);
+    const { rows: chkFarmerProfile } = await pool.query("SELECT * FROM farmers WHERE user_id = $1", [regFarmerUserId]);
     assert(
         chkFarmerProfile.length > 0 && chkFarmerProfile[0].location_id === 1,
         "Farmer profile row created with location_id = 1",
@@ -1853,7 +1855,7 @@ async function runTests() {
     );
     const regOwnerUserId = resRegOwner.data?.data?.userId;
 
-    const [chkOwnerProfile] = await pool.query("SELECT * FROM owners WHERE user_id = ?", [regOwnerUserId]);
+    const { rows: chkOwnerProfile } = await pool.query("SELECT * FROM owners WHERE user_id = $1", [regOwnerUserId]);
     assert(
         chkOwnerProfile.length > 0 && chkOwnerProfile[0].verification_status === "PENDING",
         "Owner profile row created with verification_status = PENDING",
@@ -1963,12 +1965,12 @@ async function runTests() {
 
     // 10.12 CONCURRENCY CONTROL: Simultaneous double-booking prevention
     // Create dedicated verified available equipment for concurrency testing
-    const [concEqRes] = await pool.query(
+    const concEqRes = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, category_id, name, equipment_type, price_per_day, status, verification_status)
-         VALUES (?, 1, 1, 'Concurrency Isolation Equipment', 'TRACTOR', 500, 'AVAILABLE', 'VERIFIED')`,
+         VALUES ($1, 1, 1, 'Concurrency Isolation Equipment', 'TRACTOR', 500, 'AVAILABLE', 'VERIFIED') RETURNING id`,
         [txOwnerId]
     );
-    const concEqId = concEqRes.insertId;
+    const concEqId = concEqRes.rows[0].id;
 
     const concurrentDates = {
         equipment_id: concEqId,
@@ -1999,7 +2001,7 @@ async function runTests() {
     // 10.13 CONCURRENCY CONTROL: Simultaneous duplicate payment submission prevention
     const winningBookingId = resBookA.status === 201 ? resBookA.data?.data?.bookingId : resBookB.data?.data?.bookingId;
     await pool.query(
-        "UPDATE bookings SET status = 'ACCEPTED', payment_deadline = DATE_ADD(NOW(), INTERVAL 6 HOUR) WHERE id = ?",
+        "UPDATE bookings SET status = 'ACCEPTED', payment_deadline = NOW() + INTERVAL '6 hours' WHERE id = $1",
         [winningBookingId]
     );
 
@@ -2040,19 +2042,19 @@ async function runTests() {
     const unregisteredPhone = "9555555555";
 
     // Clean up test records
-    await pool.query("DELETE FROM user_otps WHERE phone IN (?, ?)", [resetTestPhone, unregisteredPhone]);
-    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = ?)", [resetTestPhone]);
-    await pool.query("DELETE FROM users WHERE phone IN (?, ?)", [resetTestPhone, unregisteredPhone]);
+    await pool.query("DELETE FROM user_otps WHERE phone IN ($1, $2)", [resetTestPhone, unregisteredPhone]);
+    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = $1)", [resetTestPhone]);
+    await pool.query("DELETE FROM users WHERE phone IN ($1, $2)", [resetTestPhone, unregisteredPhone]);
 
     // Create a verified active test user (Farmer)
     const initPassword = "OldPassword123!";
     const initHash = await (await import("bcryptjs")).default.hash(initPassword, 10);
-    const [uResetRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Reset Tester', ?, 'reset@test.com', ?, 'FARMER', 'ACTIVE')",
+    const uResetRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Reset Tester', $1, 'reset@test.com', $2, 'FARMER', 'ACTIVE') RETURNING id",
         [resetTestPhone, initHash]
     );
-    const resetUserId = uResetRes.insertId;
-    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [resetUserId]);
+    const resetUserId = uResetRes.rows[0].id;
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 1)", [resetUserId]);
 
     // Generate initial session JWT before password reset to test session invalidation later
     const oldSessionToken = jwt.sign({ id: resetUserId, role: "FARMER" }, JWT_SECRET, { expiresIn: "1h" });
@@ -2068,8 +2070,8 @@ async function runTests() {
         JSON.stringify(resReqOtp1.data)
     );
     const resetEmailEntry = await waitForLastEmailFor("reset@test.com");
-    const [resetOtpDb11] = await pool.query(
-        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
+    const { rows: resetOtpDb11 } = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = $1 AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
         [resetTestPhone]
     );
     assert(
@@ -2083,7 +2085,7 @@ async function runTests() {
         method: "POST",
         body: { phone: unregisteredPhone }
     });
-    const [unregOtpCheck] = await pool.query("SELECT id FROM user_otps WHERE phone = ?", [unregisteredPhone]);
+    const { rows: unregOtpCheck } = await pool.query("SELECT id FROM user_otps WHERE phone = $1", [unregisteredPhone]);
     assert(
         resReqUnreg.status === 200 && resReqUnreg.data?.message === resReqOtp1.data?.message && unregOtpCheck.length === 0,
         "11.2 USER ENUMERATION PREVENTION: Unregistered mobile receives identical 200 message with 0 OTP rows created",
@@ -2140,10 +2142,10 @@ async function runTests() {
 
     // Test 6: Expired OTP rejection
     // Clean up previous OTPs for this phone to isolate expired OTP test
-    await pool.query("DELETE FROM user_otps WHERE phone = ?", [resetTestPhone]);
+    await pool.query("DELETE FROM user_otps WHERE phone = $1", [resetTestPhone]);
     const expiredOtpHash = await (await import("bcryptjs")).default.hash("888888", 8);
     await pool.query(
-        "INSERT INTO user_otps (phone, purpose, otp_hash, expires_at) VALUES (?, 'PASSWORD_RESET', ?, DATE_SUB(NOW(), INTERVAL 10 MINUTE))",
+        "INSERT INTO user_otps (phone, purpose, otp_hash, expires_at) VALUES ($1, 'PASSWORD_RESET', $2, NOW() - INTERVAL '10 minutes')",
         [resetTestPhone, expiredOtpHash]
     );
     const resVerifyExpired = await apiRequest("/auth/password-reset/verify", {
@@ -2161,7 +2163,7 @@ async function runTests() {
     const freshOtpVal = "654321";
     const freshOtpHash = await (await import("bcryptjs")).default.hash(freshOtpVal, 8);
     await pool.query(
-        "INSERT INTO user_otps (phone, purpose, otp_hash, expires_at) VALUES (?, 'PASSWORD_RESET', ?, DATE_ADD(NOW(), INTERVAL 5 MINUTE))",
+        "INSERT INTO user_otps (phone, purpose, otp_hash, expires_at) VALUES ($1, 'PASSWORD_RESET', $2, NOW() + INTERVAL '5 minutes')",
         [resetTestPhone, freshOtpHash]
     );
     const resVerifyCorrect = await apiRequest("/auth/password-reset/verify", {
@@ -2289,13 +2291,13 @@ async function runTests() {
     ];
     let allRolesSupported = true;
     for (const r of rolesToTest) {
-        await pool.query("DELETE FROM user_otps WHERE phone = ?", [r.phone]);
+        await pool.query("DELETE FROM user_otps WHERE phone = $1", [r.phone]);
         const resRoleReq = await apiRequest("/auth/password-reset/request", {
             method: "POST",
             body: { phone: r.phone }
         });
-        const [otpDbRows] = await pool.query(
-            "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' AND is_used = FALSE LIMIT 1",
+        const { rows: otpDbRows } = await pool.query(
+            "SELECT id FROM user_otps WHERE phone = $1 AND purpose = 'PASSWORD_RESET' AND is_used = FALSE LIMIT 1",
             [r.phone]
         );
         if (resRoleReq.status !== 200 || resRoleReq.data?.data?.otp !== undefined || otpDbRows.length === 0) {
@@ -2322,12 +2324,12 @@ async function runTests() {
     console.log("\n--- 12. EXTENDED WORKFLOWS: BOOKING CANCELLATION, ASSISTED BOOKING & BREVO ---");
 
     // 12.1 Booking Cancellation: Setup fresh booking
-    const [bCancelRow] = await pool.query(
+    const bCancelRow = await pool.query(
         `INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status)
-         VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 15 DAY), DATE_ADD(NOW(), INTERVAL 17 DAY), 800, 1600, 320, 'PENDING')`,
+         VALUES ($1, $2, NOW() + INTERVAL '15 days', NOW() + INTERVAL '17 days', 800, 1600, 320, 'PENDING') RETURNING id`,
         [txEq2Id, txFarmerId]
     );
-    const cancelBkId = bCancelRow.insertId;
+    const cancelBkId = bCancelRow.rows[0].id;
 
     // Unauthorized user (OWNER) attempting to cancel farmer's booking is rejected
     const resCancelOwner = await apiRequest(`/bookings/${cancelBkId}/cancel`, {
@@ -2365,7 +2367,7 @@ async function runTests() {
     );
 
     // 12.4 Equipment Verification Email notification verification
-    const [chkEqStatusEmail] = await pool.query("SELECT email FROM users WHERE id = ?", [txOwnerUserId]);
+    const { rows: chkEqStatusEmail } = await pool.query("SELECT email FROM users WHERE id = $1", [txOwnerUserId]);
     const ownerEmailAddr = chkEqStatusEmail[0]?.email;
     const lastEqEmail = ownerEmailAddr ? getLastEmailFor(ownerEmailAddr) : null;
     assert(
@@ -2376,7 +2378,7 @@ async function runTests() {
 
     // 12.5 ASSISTED BOOKING: Area Admin creates booking on behalf of farmer without smartphone
     // Suite farmer has location_id = 1. Suite Area Admin has location_id = 1.
-    await pool.query("DELETE FROM bookings WHERE equipment_id = ? AND start_date >= DATE_ADD(NOW(), INTERVAL 50 DAY)", [txEq2Id]);
+    await pool.query("DELETE FROM bookings WHERE equipment_id = $1 AND start_date >= NOW() + INTERVAL '50 days'", [txEq2Id]);
     const resAssistedBooking = await apiRequest("/bookings", {
         method: "POST",
         headers: { Authorization: `Bearer ${areaAdminToken}` },
@@ -2397,8 +2399,8 @@ async function runTests() {
     );
 
     // 12.6 Assisted Booking DB verification: assisted_by_user_id stored accurately
-    const [dbAssistedRow] = await pool.query(
-        "SELECT id, farmer_id, assisted_by_user_id, status FROM bookings WHERE id = ?",
+    const { rows: dbAssistedRow } = await pool.query(
+        "SELECT id, farmer_id, assisted_by_user_id, status FROM bookings WHERE id = $1",
         [assistedBkId]
     );
     assert(
@@ -2423,20 +2425,20 @@ async function runTests() {
 
     // 12.8 Area Admin cannot book for a farmer outside their assigned area
     // Setup farmer in different location (location_id = 999 or non-matching)
-    await pool.query("INSERT INTO locations (id, state, district, mandal, panchayat, village) VALUES (999, 'FarState', 'FarDistrict', 'FarMandal', 'FarPanchayat', 'FarVillage') ON DUPLICATE KEY UPDATE district='FarDistrict'");
-    const [existingFarUsers] = await pool.query("SELECT id FROM users WHERE phone = '9111222333' OR email = 'far@farmer.com'");
+    await pool.query("INSERT INTO locations (id, state, district, mandal, panchayat, village) VALUES (999, 'FarState', 'FarDistrict', 'FarMandal', 'FarPanchayat', 'FarVillage') ON CONFLICT (id) DO UPDATE SET district = EXCLUDED.district");
+    const { rows: existingFarUsers } = await pool.query("SELECT id FROM users WHERE phone = '9111222333' OR email = 'far@farmer.com'");
     let farUserId;
     if (existingFarUsers.length > 0) {
         farUserId = existingFarUsers[0].id;
     } else {
-        const [insUser] = await pool.query("INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Far Farmer', '9111222333', 'far@farmer.com', 'hash', 'FARMER', 'ACTIVE')");
-        farUserId = insUser.insertId;
+        const insUser = await pool.query("INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Far Farmer', '9111222333', 'far@farmer.com', 'hash', 'FARMER', 'ACTIVE') RETURNING id");
+        farUserId = insUser.rows[0].id;
     }
-    const [farFarmerRows] = await pool.query("SELECT id FROM farmers WHERE user_id = ?", [farUserId]);
+    const { rows: farFarmerRows } = await pool.query("SELECT id FROM farmers WHERE user_id = $1", [farUserId]);
     let farFarmerId = farFarmerRows.length > 0 ? farFarmerRows[0].id : null;
     if (!farFarmerId) {
-        const [insFar] = await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 999)", [farUserId]);
-        farFarmerId = insFar.insertId;
+        const insFar = await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 999) RETURNING id", [farUserId]);
+        farFarmerId = insFar.rows[0].id;
     }
 
     const resFarAssisted = await apiRequest("/bookings", {
@@ -2524,14 +2526,14 @@ async function runTests() {
             address: "Original Address"
         }
     });
-    const [mod1RegOtpRow] = await pool.query(
-        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+    const { rows: mod1RegOtpRow } = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = $1 AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
         [mod1Phone]
     );
     const mod1RegOtp = "123456";
     if (mod1RegOtpRow.length > 0) {
         const mod1RegHash = await bcrypt.hash(mod1RegOtp, 10);
-        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [mod1RegHash, mod1RegOtpRow[0].id]);
+        await pool.query("UPDATE user_otps SET otp_hash = $1 WHERE id = $2", [mod1RegHash, mod1RegOtpRow[0].id]);
     }
     await apiRequest("/auth/otp/verify", {
         method: "POST",
@@ -2548,8 +2550,8 @@ async function runTests() {
         `status=${resCrossPurposeCooldown.status}, body=${JSON.stringify(resCrossPurposeCooldown.data)}`
     );
 
-    const [mod1ResetOtpRow] = await pool.query(
-        "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
+    const { rows: mod1ResetOtpRow } = await pool.query(
+        "SELECT id FROM user_otps WHERE phone = $1 AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
         [mod1Phone]
     );
     const mod1ResetOtp = "654321";
@@ -2557,7 +2559,7 @@ async function runTests() {
     if (mod1ResetOtpRow.length > 0) {
         hasResetOtp = true;
         const mod1ResetHash = await bcrypt.hash(mod1ResetOtp, 10);
-        await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [mod1ResetHash, mod1ResetOtpRow[0].id]);
+        await pool.query("UPDATE user_otps SET otp_hash = $1 WHERE id = $2", [mod1ResetHash, mod1ResetOtpRow[0].id]);
     }
     const resCrossPurposeOtp = await apiRequest("/auth/otp/verify", {
         method: "POST",
@@ -2805,10 +2807,10 @@ async function runTests() {
     );
 
     // Clean up temporary Module 1 test records
-    await pool.query("DELETE FROM user_otps WHERE phone IN (?, ?)", [mod1Phone, mod1AaPhone]);
-    await pool.query("DELETE FROM area_admins WHERE user_id IN (SELECT id FROM users WHERE phone = ?)", [mod1AaPhone]);
-    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = ?)", [mod1Phone]);
-    await pool.query("DELETE FROM users WHERE phone IN (?, ?)", [mod1Phone, mod1AaPhone]);
+    await pool.query("DELETE FROM user_otps WHERE phone IN ($1, $2)", [mod1Phone, mod1AaPhone]);
+    await pool.query("DELETE FROM area_admins WHERE user_id IN (SELECT id FROM users WHERE phone = $1)", [mod1AaPhone]);
+    await pool.query("DELETE FROM farmers WHERE user_id IN (SELECT id FROM users WHERE phone = $1)", [mod1Phone]);
+    await pool.query("DELETE FROM users WHERE phone IN ($1, $2)", [mod1Phone, mod1AaPhone]);
     await pool.query("DELETE FROM locations WHERE district = 'Mod1TestDistrict'");
 
     // -------------------------------------------------------------------------
@@ -2983,7 +2985,7 @@ async function runTests() {
         body: { status: "BOOKED" }
     });
     // Reset to AVAILABLE via MAINTENANCE for subsequent operations
-    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = ?", [mod2EqId]);
+    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = $1", [mod2EqId]);
 
     assert(
         resSetMaint.status === 200 &&
@@ -3012,7 +3014,7 @@ async function runTests() {
 
     // Insert associated test media record to test cleanup on deletion
     await pool.query(
-        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://example.com/test.jpg', 'agrirent/test_mod2_media', ?)",
+        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES ($1, 'IMAGE', 'https://example.com/test.jpg', 'agrirent/test_mod2_media', $2)",
         [mod2EqId, txOwnerUserId]
     );
 
@@ -3020,7 +3022,7 @@ async function runTests() {
         method: "DELETE",
         headers: { Authorization: `Bearer ${ownerToken}` }
     });
-    const [chkOrphanMedia] = await pool.query("SELECT id FROM equipment_media WHERE equipment_id = ?", [mod2EqId]);
+    const { rows: chkOrphanMedia } = await pool.query("SELECT id FROM equipment_media WHERE equipment_id = $1", [mod2EqId]);
 
     // Now unreferenced category can be cleanly deleted
     const resDelCatClean = await apiRequest(`/equipment-categories/${createdCatId}`, {
@@ -3082,12 +3084,12 @@ async function runTests() {
     console.log("\n--- 15. BOOKING MANAGEMENT, TRANSACTION LOCKS & ADMIN QUEUES ---");
 
     // Create dedicated equipment for Module 3 tests belonging to Suite Owner
-    const [mod3EqResult] = await pool.query(
+    const mod3EqResult = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, category_id, name, description, equipment_type, price_per_day, price_per_hour, status, verification_status)
-         VALUES (?, 1, 1, 'Mod3 Test Booking Tractor', 'High performance tractor for booking tests', 'Tractor', 1000, 150, 'AVAILABLE', 'VERIFIED')`,
+         VALUES ($1, 1, 1, 'Mod3 Test Booking Tractor', 'High performance tractor for booking tests', 'Tractor', 1000, 150, 'AVAILABLE', 'VERIFIED') RETURNING id`,
         [txOwnerId]
     );
-    const mod3EqId = mod3EqResult.insertId;
+    const mod3EqId = mod3EqResult.rows[0].id;
 
     // 15.1 Past rental date rejection
     const resPastBooking = await apiRequest("/bookings", {
@@ -3184,7 +3186,7 @@ async function runTests() {
         headers: { Authorization: `Bearer ${ownerToken}` },
         body: { reason: "Routine scheduled maintenance" }
     });
-    const [chkRejectDb] = await pool.query("SELECT status, cancellation_reason FROM bookings WHERE id = ?", [bkId2]);
+    const { rows: chkRejectDb } = await pool.query("SELECT status, cancellation_reason FROM bookings WHERE id = $1", [bkId2]);
 
     assert(
         resReject.status === 200 &&
@@ -3226,8 +3228,8 @@ async function runTests() {
     );
 
     // Clean up temporary Module 3 test bookings and equipment
-    await pool.query("DELETE FROM bookings WHERE id IN (?, ?)", [bkId, bkId2]);
-    await pool.query("DELETE FROM equipment WHERE id = ?", [mod3EqId]);
+    await pool.query("DELETE FROM bookings WHERE id IN ($1, $2)", [bkId, bkId2]);
+    await pool.query("DELETE FROM equipment WHERE id = $1", [mod3EqId]);
 
     // -------------------------------------------------------------------------
     // 16. MODULE 4: PAYMENTS, REFUNDS, READ APIS, 12H GRACE & JOBS
@@ -3235,11 +3237,11 @@ async function runTests() {
     console.log("\n--- 16. PAYMENTS, REFUNDS, READ APIS, 12H GRACE & JOBS ---");
 
     // 16.1 GET /payments/:paymentId (Read payment details)
-    const [pRow] = await pool.query(
+    const { rows: pRow } = await pool.query(
         `SELECT bp.id, bp.booking_id
          FROM booking_payments bp
          JOIN bookings b ON bp.booking_id = b.id
-         WHERE b.farmer_id = ? AND bp.status = 'PAYMENT_VERIFIED'
+         WHERE b.farmer_id = $1 AND bp.status = 'PAYMENT_VERIFIED'
          LIMIT 1`,
         [txFarmerId]
     );
@@ -3247,16 +3249,16 @@ async function runTests() {
     let testPayBkId = pRow[0]?.booking_id;
 
     if (!testPayId) {
-        const [insBk] = await pool.query(
-            "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 2 DAY), 500, 1000, 200, 'CONFIRMED')",
+        const insBk = await pool.query(
+            "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES ($1, $2, NOW(), NOW() + INTERVAL '2 days', 500, 1000, 200, 'CONFIRMED') RETURNING id",
             [txEq3Id, txFarmerId]
         );
-        testPayBkId = insBk.insertId;
-        const [insP] = await pool.query(
-            "INSERT INTO booking_payments (booking_id, amount, payment_method, transaction_id, status) VALUES (?, 200, 'UPI', 'TXN_MOD4_READ_01', 'PAYMENT_VERIFIED')",
+        testPayBkId = insBk.rows[0].id;
+        const insP = await pool.query(
+            "INSERT INTO booking_payments (booking_id, amount, payment_method, transaction_id, status) VALUES ($1, 200, 'UPI', 'TXN_MOD4_READ_01', 'PAYMENT_VERIFIED') RETURNING id",
             [testPayBkId]
         );
-        testPayId = insP.insertId;
+        testPayId = insP.rows[0].id;
     }
 
     const resGetPayment = await apiRequest(`/payments/${testPayId}`, {
@@ -3333,22 +3335,22 @@ async function runTests() {
     );
 
     // 16.6 12-Hour Payment Verification Grace Period & Warning
-    const [graceBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, DATE_ADD(NOW(), INTERVAL 50 DAY), DATE_ADD(NOW(), INTERVAL 52 DAY), 500, 1000, 200, 'ACCEPTED')",
+    const graceBk = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES ($1, $2, NOW() + INTERVAL '50 days', NOW() + INTERVAL '52 days', 500, 1000, 200, 'ACCEPTED') RETURNING id",
         [txEq3Id, txFarmerId]
     );
-    const graceBkId = graceBk.insertId;
-    const [gracePay] = await pool.query(
+    const graceBkId = graceBk.rows[0].id;
+    const gracePay = await pool.query(
         `INSERT INTO booking_payments (booking_id, amount, payment_method, transaction_id, status, verification_deadline)
-         VALUES (?, 200, 'UPI', 'TXN_GRACE_12H', 'PAYMENT_PENDING', DATE_SUB(NOW(), INTERVAL 1 HOUR))`,
+         VALUES ($1, 200, 'UPI', 'TXN_GRACE_12H', 'PAYMENT_PENDING', NOW() - INTERVAL '1 hours') RETURNING id`,
         [graceBkId]
     );
-    const gracePayId = gracePay.insertId;
+    const gracePayId = gracePay.rows[0].id;
 
     await checkPaymentVerificationTimeouts();
 
-    const [chkGraceDb] = await pool.query(
-        "SELECT admin_warning_sent_at, admin_grace_deadline FROM booking_payments WHERE id = ?",
+    const { rows: chkGraceDb } = await pool.query(
+        "SELECT admin_warning_sent_at, admin_grace_deadline FROM booking_payments WHERE id = $1",
         [gracePayId]
     );
     const graceDeadlineTime = new Date(chkGraceDb[0]?.admin_grace_deadline).getTime();
@@ -3364,19 +3366,19 @@ async function runTests() {
     );
 
     // Clean up grace test records
-    await pool.query("DELETE FROM booking_payments WHERE id = ?", [gracePayId]);
-    await pool.query("DELETE FROM bookings WHERE id = ?", [graceBkId]);
+    await pool.query("DELETE FROM booking_payments WHERE id = $1", [gracePayId]);
+    await pool.query("DELETE FROM bookings WHERE id = $1", [graceBkId]);
 
     // 16.7 Scheduled OTP Cleanup
-    const [insExpiredOtp] = await pool.query(
+    const insExpiredOtp = await pool.query(
         `INSERT INTO user_otps (email, phone, otp_hash, purpose, expires_at, is_used)
-         VALUES ('clean@test.com', '9999900001', 'dummyhash', 'REGISTRATION', DATE_SUB(NOW(), INTERVAL 26 HOUR), FALSE)`
+         VALUES ('clean@test.com', '9999900001', 'dummyhash', 'REGISTRATION', NOW() - INTERVAL '26 hours', FALSE) RETURNING id`
     );
-    const expiredOtpId = insExpiredOtp.insertId;
+    const expiredOtpId = insExpiredOtp.rows[0].id;
 
     await cleanExpiredOTPs();
 
-    const [chkPrunedOtp] = await pool.query("SELECT id FROM user_otps WHERE id = ?", [expiredOtpId]);
+    const { rows: chkPrunedOtp } = await pool.query("SELECT id FROM user_otps WHERE id = $1", [expiredOtpId]);
     assert(
         chkPrunedOtp.length === 0,
         "16.7 SCHEDULED OTP CLEANUP: cleanExpiredOTPs() prunes expired OTP records older than 24 hours",
@@ -3399,11 +3401,11 @@ async function runTests() {
 
     // 17.1 Initial Inspection Handover Flow & Email Dispatch
     // Create test booking in CONFIRMED status
-    const [inspBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, NOW(), DATE_ADD(NOW(), INTERVAL 3 DAY), 500, 1500, 300, 'CONFIRMED')",
+    const inspBk = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES ($1, $2, NOW(), NOW() + INTERVAL '3 days', 500, 1500, 300, 'CONFIRMED') RETURNING id",
         [txEq3Id, txFarmerId]
     );
-    const m5BkId = inspBk.insertId;
+    const m5BkId = inspBk.rows[0].id;
 
     // Both parties record initial inspection
     await pool.query(
@@ -3411,8 +3413,8 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed
          ) VALUES
-         (?, ?, 'INITIAL', 'OWNER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE),
-         (?, ?, 'INITIAL', 'FARMER', ?, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE)`,
+         ($1, $2, 'INITIAL', 'OWNER', $3, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE),
+         ($4, $5, 'INITIAL', 'FARMER', $6, 'GOOD', 'GOOD', 'GOOD', 'FULL', FALSE)`,
         [m5BkId, txEq3Id, txOwnerUserId, m5BkId, txEq3Id, txFarmerUserId]
     );
 
@@ -3427,8 +3429,8 @@ async function runTests() {
         headers: { Authorization: `Bearer ${farmerToken}` }
     });
 
-    const [chkHandoverBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [m5BkId]);
-    const [chkHandoverEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [txEq3Id]);
+    const { rows: chkHandoverBk } = await pool.query("SELECT status FROM bookings WHERE id = $1", [m5BkId]);
+    const { rows: chkHandoverEq } = await pool.query("SELECT status FROM equipment WHERE id = $1", [txEq3Id]);
 
     const handoverEmails = getSentEmails().filter(e => e.subject?.includes("Handover") || e.subject?.includes("Active"));
     const allEmailsHaveValidTo = handoverEmails.every(e => e.to && e.to !== "undefined");
@@ -3449,8 +3451,8 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_damage_reported, damage_description, is_confirmed
          ) VALUES
-         (?, ?, 'FINAL', 'OWNER', ?, 'GOOD', 'GOOD', 'DAMAGED', 'HALF', TRUE, 'Broken hydraulic arm', FALSE),
-         (?, ?, 'FINAL', 'FARMER', ?, 'GOOD', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
+         ($1, $2, 'FINAL', 'OWNER', $3, 'GOOD', 'GOOD', 'DAMAGED', 'HALF', TRUE, 'Broken hydraulic arm', FALSE),
+         ($4, $5, 'FINAL', 'FARMER', $6, 'GOOD', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
         [m5BkId, txEq3Id, txOwnerUserId, m5BkId, txEq3Id, txFarmerUserId]
     );
 
@@ -3465,9 +3467,9 @@ async function runTests() {
         headers: { Authorization: `Bearer ${farmerToken}` }
     });
 
-    const [chkReturnBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [m5BkId]);
-    const [chkReturnEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [txEq3Id]);
-    const [chkReturnDisp] = await pool.query("SELECT id, status, assigned_area_admin_id FROM refund_disputes WHERE booking_id = ?", [m5BkId]);
+    const { rows: chkReturnBk } = await pool.query("SELECT status FROM bookings WHERE id = $1", [m5BkId]);
+    const { rows: chkReturnEq } = await pool.query("SELECT status FROM equipment WHERE id = $1", [txEq3Id]);
+    const { rows: chkReturnDisp } = await pool.query("SELECT id, status, assigned_area_admin_id FROM refund_disputes WHERE booking_id = $1", [m5BkId]);
 
     assert(
         resOwnerConfFinal.status === 200 &&
@@ -3483,7 +3485,7 @@ async function runTests() {
     const m5DisputeId = chkReturnDisp[0].id;
 
     // 17.3 Dispute Investigation Guard: Area Admin blocked from updating ESCALATED_TO_SUPER_ADMIN dispute
-    await pool.query("UPDATE refund_disputes SET status = 'ESCALATED_TO_SUPER_ADMIN' WHERE id = ?", [m5DisputeId]);
+    await pool.query("UPDATE refund_disputes SET status = 'ESCALATED_TO_SUPER_ADMIN' WHERE id = $1", [m5DisputeId]);
 
     const resAreaAdminEditEscalated = await apiRequest(`/admin/disputes/${m5DisputeId}/investigation`, {
         method: "PUT",
@@ -3497,7 +3499,7 @@ async function runTests() {
     );
 
     // 17.4 Dispute Investigation Guard: Modifying RESOLVED dispute rejected
-    await pool.query("UPDATE refund_disputes SET status = 'RESOLVED' WHERE id = ?", [m5DisputeId]);
+    await pool.query("UPDATE refund_disputes SET status = 'RESOLVED' WHERE id = $1", [m5DisputeId]);
 
     const resEditResolved = await apiRequest(`/admin/disputes/${m5DisputeId}/investigation`, {
         method: "PUT",
@@ -3511,10 +3513,10 @@ async function runTests() {
     );
 
     // Clean up temporary Module 5 test records
-    await pool.query("DELETE FROM refund_disputes WHERE booking_id = ?", [m5BkId]);
-    await pool.query("DELETE FROM equipment_inspections WHERE booking_id = ?", [m5BkId]);
-    await pool.query("DELETE FROM bookings WHERE id = ?", [m5BkId]);
-    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = ?", [txEq3Id]);
+    await pool.query("DELETE FROM refund_disputes WHERE booking_id = $1", [m5BkId]);
+    await pool.query("DELETE FROM equipment_inspections WHERE booking_id = $1", [m5BkId]);
+    await pool.query("DELETE FROM bookings WHERE id = $1", [m5BkId]);
+    await pool.query("UPDATE equipment SET status = 'AVAILABLE' WHERE id = $1", [txEq3Id]);
 
     // -------------------------------------------------------------------------
     // 18. MODULE 7: COMPLETE 17-STEP END-TO-END RENTAL LIFECYCLE TEST
@@ -3530,9 +3532,9 @@ async function runTests() {
     const e2eOwnerPhone = `97${e2eSuffix.padStart(8, "2")}`;
 
     // Resolve location and category for E2E flow
-    const [e2eLocRows] = await pool.query("SELECT id FROM locations LIMIT 1");
+    const { rows: e2eLocRows } = await pool.query("SELECT id FROM locations LIMIT 1");
     const e2eLocationId = e2eLocRows[0]?.id || 1;
-    const [e2eCatRows] = await pool.query("SELECT id FROM equipment_categories LIMIT 1");
+    const { rows: e2eCatRows } = await pool.query("SELECT id FROM equipment_categories LIMIT 1");
     const e2eCategoryId = e2eCatRows[0]?.id || 1;
 
     // STEP 1: Registration
@@ -3565,18 +3567,18 @@ async function runTests() {
     );
 
     // STEP 2: Email OTP Verification
-    const [fOtpRow] = await pool.query(
-        "SELECT id FROM user_otps WHERE email = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+    const { rows: fOtpRow } = await pool.query(
+        "SELECT id FROM user_otps WHERE email = $1 AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
         [e2eFarmerEmail]
     );
-    const [oOtpRow] = await pool.query(
-        "SELECT id FROM user_otps WHERE email = ? AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
+    const { rows: oOtpRow } = await pool.query(
+        "SELECT id FROM user_otps WHERE email = $1 AND purpose = 'REGISTRATION' ORDER BY id DESC LIMIT 1",
         [e2eOwnerEmail]
     );
     const fixedOtp = "123456";
     const fixedHash = await bcrypt.hash(fixedOtp, 10);
-    if (fOtpRow.length > 0) await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [fixedHash, fOtpRow[0].id]);
-    if (oOtpRow.length > 0) await pool.query("UPDATE user_otps SET otp_hash = ? WHERE id = ?", [fixedHash, oOtpRow[0].id]);
+    if (fOtpRow.length > 0) await pool.query("UPDATE user_otps SET otp_hash = $1 WHERE id = $2", [fixedHash, fOtpRow[0].id]);
+    if (oOtpRow.length > 0) await pool.query("UPDATE user_otps SET otp_hash = $1 WHERE id = $2", [fixedHash, oOtpRow[0].id]);
 
     const resE2eVrfFarmer = await apiRequest("/auth/otp/verify", {
         method: "POST",
@@ -3605,7 +3607,7 @@ async function runTests() {
     const e2eOwnerToken = resE2eLogOwner.data?.data?.token;
     const e2eFarmerUserId = resE2eLogFarmer.data?.data?.user?.id;
     const e2eOwnerUserId = resE2eLogOwner.data?.data?.user?.id;
-    const [e2eOwnerProfile] = await pool.query("SELECT id FROM owners WHERE user_id = ?", [e2eOwnerUserId]);
+    const { rows: e2eOwnerProfile } = await pool.query("SELECT id FROM owners WHERE user_id = $1", [e2eOwnerUserId]);
     const e2eOwnerId = e2eOwnerProfile[0]?.id;
 
     assert(
@@ -3616,7 +3618,7 @@ async function runTests() {
     );
 
     // STEP 4: Location Management & Owner Verification
-    await pool.query("UPDATE owners SET location_id = ?, verification_status = 'VERIFIED' WHERE id = ?", [e2eLocationId, e2eOwnerId]);
+    await pool.query("UPDATE owners SET location_id = $1, verification_status = 'VERIFIED' WHERE id = $2", [e2eLocationId, e2eOwnerId]);
     assert(
         true,
         "E2E Step 4: Location Assignment & Owner Profile Verification",
@@ -3654,10 +3656,10 @@ async function runTests() {
 
     // STEP 7: Equipment Media Upload
     await pool.query(
-        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES (?, 'IMAGE', 'https://example.com/e2e_harvester.jpg', 'agrirent/e2e_harvester', ?)",
+        "INSERT INTO equipment_media (equipment_id, media_type, file_url, public_id, uploaded_by) VALUES ($1, 'IMAGE', 'https://example.com/e2e_harvester.jpg', 'agrirent/e2e_harvester', $2)",
         [e2eEquipmentId, e2eOwnerUserId]
     );
-    const [e2eMediaRows] = await pool.query("SELECT id FROM equipment_media WHERE equipment_id = ?", [e2eEquipmentId]);
+    const { rows: e2eMediaRows } = await pool.query("SELECT id FROM equipment_media WHERE equipment_id = $1", [e2eEquipmentId]);
     assert(
         e2eMediaRows.length > 0,
         "E2E Step 7: Equipment Media Upload (Image recorded and linked to equipment)",
@@ -3670,7 +3672,7 @@ async function runTests() {
         headers: { Authorization: `Bearer ${superAdminToken}` },
         body: { verification_status: "VERIFIED", remarks: "E2E Field inspection passed" }
     });
-    const [chkEqVerified] = await pool.query("SELECT status, verification_status FROM equipment WHERE id = ?", [e2eEquipmentId]);
+    const { rows: chkEqVerified } = await pool.query("SELECT status, verification_status FROM equipment WHERE id = $1", [e2eEquipmentId]);
     assert(
         resE2eVerifyEq.status === 200 &&
         chkEqVerified[0]?.status === "AVAILABLE" &&
@@ -3714,7 +3716,7 @@ async function runTests() {
         method: "PATCH",
         headers: { Authorization: `Bearer ${e2eOwnerToken}` }
     });
-    const [chkE2eAccepted] = await pool.query("SELECT status, payment_deadline FROM bookings WHERE id = ?", [e2eBkId]);
+    const { rows: chkE2eAccepted } = await pool.query("SELECT status, payment_deadline FROM bookings WHERE id = $1", [e2eBkId]);
     assert(
         resE2eOwnerAccept.status === 200 &&
         chkE2eAccepted[0]?.status === "ACCEPTED" &&
@@ -3746,8 +3748,8 @@ async function runTests() {
         method: "PATCH",
         headers: { Authorization: `Bearer ${e2eOwnerToken}` }
     });
-    const [chkE2eConfirmedBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [e2eBkId]);
-    const [chkE2eVerifiedPay] = await pool.query("SELECT status FROM booking_payments WHERE id = ?", [e2ePaymentId]);
+    const { rows: chkE2eConfirmedBk } = await pool.query("SELECT status FROM bookings WHERE id = $1", [e2eBkId]);
+    const { rows: chkE2eVerifiedPay } = await pool.query("SELECT status FROM booking_payments WHERE id = $1", [e2ePaymentId]);
     assert(
         resE2eVerifyPay.status === 200 &&
         chkE2eConfirmedBk[0]?.status === "CONFIRMED" &&
@@ -3762,8 +3764,8 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_confirmed
          ) VALUES
-         (?, ?, 'INITIAL', 'OWNER', ?, 'EXCELLENT', 'GOOD', 'GOOD', 'FULL', FALSE),
-         (?, ?, 'INITIAL', 'FARMER', ?, 'EXCELLENT', 'GOOD', 'GOOD', 'FULL', FALSE)`,
+         ($1, $2, 'INITIAL', 'OWNER', $3, 'EXCELLENT', 'GOOD', 'GOOD', 'FULL', FALSE),
+         ($4, $5, 'INITIAL', 'FARMER', $6, 'EXCELLENT', 'GOOD', 'GOOD', 'FULL', FALSE)`,
         [e2eBkId, e2eEquipmentId, e2eOwnerUserId, e2eBkId, e2eEquipmentId, e2eFarmerUserId]
     );
 
@@ -3775,8 +3777,8 @@ async function runTests() {
         method: "PATCH",
         headers: { Authorization: `Bearer ${e2eFarmerToken}` }
     });
-    const [chkE2eInProgressBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [e2eBkId]);
-    const [chkE2eInUseEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [e2eEquipmentId]);
+    const { rows: chkE2eInProgressBk } = await pool.query("SELECT status FROM bookings WHERE id = $1", [e2eBkId]);
+    const { rows: chkE2eInUseEq } = await pool.query("SELECT status FROM equipment WHERE id = $1", [e2eEquipmentId]);
     assert(
         resE2eOwnerInitConf.status === 200 &&
         resE2eFarmerInitConf.status === 200 &&
@@ -3792,8 +3794,8 @@ async function runTests() {
             booking_id, equipment_id, inspection_stage, inspector_role, inspector_user_id,
             engine_condition, tyres_condition, body_condition, fuel_level, is_damage_reported, damage_description, is_confirmed
          ) VALUES
-         (?, ?, 'FINAL', 'OWNER', ?, 'EXCELLENT', 'FAIR', 'DAMAGED', 'HALF', TRUE, 'Cracked threshing cylinder cover', FALSE),
-         (?, ?, 'FINAL', 'FARMER', ?, 'EXCELLENT', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
+         ($1, $2, 'FINAL', 'OWNER', $3, 'EXCELLENT', 'FAIR', 'DAMAGED', 'HALF', TRUE, 'Cracked threshing cylinder cover', FALSE),
+         ($4, $5, 'FINAL', 'FARMER', $6, 'EXCELLENT', 'GOOD', 'GOOD', 'HALF', FALSE, null, FALSE)`,
         [e2eBkId, e2eEquipmentId, e2eOwnerUserId, e2eBkId, e2eEquipmentId, e2eFarmerUserId]
     );
 
@@ -3805,9 +3807,9 @@ async function runTests() {
         method: "PATCH",
         headers: { Authorization: `Bearer ${e2eFarmerToken}` }
     });
-    const [chkE2eDispBk] = await pool.query("SELECT status FROM bookings WHERE id = ?", [e2eBkId]);
-    const [chkE2eDamEq] = await pool.query("SELECT status FROM equipment WHERE id = ?", [e2eEquipmentId]);
-    const [chkE2eDisp] = await pool.query("SELECT id, status FROM refund_disputes WHERE booking_id = ?", [e2eBkId]);
+    const { rows: chkE2eDispBk } = await pool.query("SELECT status FROM bookings WHERE id = $1", [e2eBkId]);
+    const { rows: chkE2eDamEq } = await pool.query("SELECT status FROM equipment WHERE id = $1", [e2eEquipmentId]);
+    const { rows: chkE2eDisp } = await pool.query("SELECT id, status FROM refund_disputes WHERE booking_id = $1", [e2eBkId]);
     const e2eDisputeId = chkE2eDisp[0]?.id;
 
     assert(
@@ -3831,7 +3833,7 @@ async function runTests() {
             remarks: "Owner must submit refund transaction within 24 hours."
         }
     });
-    const [chkFinalDispute] = await pool.query("SELECT status FROM refund_disputes WHERE id = ?", [e2eDisputeId]);
+    const { rows: chkFinalDispute } = await pool.query("SELECT status FROM refund_disputes WHERE id = $1", [e2eDisputeId]);
     assert(
         resE2eResolveDispute.status === 200 &&
         chkFinalDispute[0]?.status === "RESOLVED",
@@ -3840,12 +3842,12 @@ async function runTests() {
     );
 
     // Clean up E2E records
-    await pool.query("DELETE FROM dispute_evidence WHERE dispute_id = ?", [e2eDisputeId]);
-    await pool.query("DELETE FROM refund_disputes WHERE id = ?", [e2eDisputeId]);
-    await pool.query("DELETE FROM equipment_inspections WHERE booking_id = ?", [e2eBkId]);
-    await pool.query("DELETE FROM booking_payments WHERE booking_id = ?", [e2eBkId]);
-    await pool.query("DELETE FROM bookings WHERE id = ?", [e2eBkId]);
-    const [e2eCloudAssets] = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id = ?", [e2eEquipmentId]);
+    await pool.query("DELETE FROM dispute_evidence WHERE dispute_id = $1", [e2eDisputeId]);
+    await pool.query("DELETE FROM refund_disputes WHERE id = $1", [e2eDisputeId]);
+    await pool.query("DELETE FROM equipment_inspections WHERE booking_id = $1", [e2eBkId]);
+    await pool.query("DELETE FROM booking_payments WHERE booking_id = $1", [e2eBkId]);
+    await pool.query("DELETE FROM bookings WHERE id = $1", [e2eBkId]);
+    const { rows: e2eCloudAssets } = await pool.query("SELECT public_id, media_type FROM equipment_media WHERE equipment_id = $1", [e2eEquipmentId]);
     for (const m of e2eCloudAssets) {
         if (m.public_id && m.public_id.startsWith("agrirent/")) {
             await cloudinary.uploader.destroy(m.public_id, {
@@ -3853,12 +3855,12 @@ async function runTests() {
             }).catch(() => {});
         }
     }
-    await pool.query("DELETE FROM equipment_media WHERE equipment_id = ?", [e2eEquipmentId]);
-    await pool.query("DELETE FROM equipment WHERE id = ?", [e2eEquipmentId]);
-    await pool.query("DELETE FROM owners WHERE id = ?", [e2eOwnerId]);
-    await pool.query("DELETE FROM farmers WHERE user_id = ?", [e2eFarmerUserId]);
-    await pool.query("DELETE FROM users WHERE id IN (?, ?)", [e2eFarmerUserId, e2eOwnerUserId]);
-    await pool.query("DELETE FROM user_otps WHERE email IN (?, ?)", [e2eFarmerEmail, e2eOwnerEmail]);
+    await pool.query("DELETE FROM equipment_media WHERE equipment_id = $1", [e2eEquipmentId]);
+    await pool.query("DELETE FROM equipment WHERE id = $1", [e2eEquipmentId]);
+    await pool.query("DELETE FROM owners WHERE id = $1", [e2eOwnerId]);
+    await pool.query("DELETE FROM farmers WHERE user_id = $1", [e2eFarmerUserId]);
+    await pool.query("DELETE FROM users WHERE id IN ($1, $2)", [e2eFarmerUserId, e2eOwnerUserId]);
+    await pool.query("DELETE FROM user_otps WHERE email IN ($1, $2)", [e2eFarmerEmail, e2eOwnerEmail]);
 
     // -------------------------------------------------------------------------
     // 19. MANDATORY 4-ROLE LOCATION & OPTIONAL ADMIN AVATAR TESTS
@@ -3902,12 +3904,12 @@ async function runTests() {
         }
     });
     const gpsFarmerId = resFarmerGpsReg.data?.data?.userId;
-    const [chkGpsFarmer] = gpsFarmerId
+    const { rows: chkGpsFarmer } = gpsFarmerId
         ? await pool.query(
-            "SELECT geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_location_source FROM users WHERE id = ?",
+            "SELECT geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_location_source FROM users WHERE id = $1",
             [gpsFarmerId]
         )
-        : [[]];
+        : { rows: [] };
     assert(
         resFarmerGpsReg.status === 201 &&
         chkGpsFarmer[0]?.geo_district === "SuiteGpsDistrict" &&
@@ -3947,9 +3949,9 @@ async function runTests() {
         }
     });
     const gpsAaUserId = resAaManual.data?.data?.userId;
-    const [chkGpsAa] = gpsAaUserId
-        ? await pool.query("SELECT geo_district, profile_image_url FROM users WHERE id = ?", [gpsAaUserId])
-        : [[]];
+    const { rows: chkGpsAa } = gpsAaUserId
+        ? await pool.query("SELECT geo_district, profile_image_url FROM users WHERE id = $1", [gpsAaUserId])
+        : { rows: [] };
     assert(
         resAaNoLoc.status === 400 &&
         resAaManual.status === 201 &&
@@ -4034,53 +4036,53 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 20. 5-STAR EQUIPMENT RATING & REVIEW SYSTEM ---");
 
-    const [s20OwnerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Owner', '9777700011', 'sec20.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s20OwnerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Owner', '9777700011', 'sec20.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s20OwnerUserId = s20OwnerUser.insertId;
-    const [s20OwnerRow] = await pool.query(
-        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+    const s20OwnerUserId = s20OwnerUser.rows[0].id;
+    const s20OwnerRow = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, 1, 'VERIFIED') RETURNING id",
         [s20OwnerUserId]
     );
-    const s20OwnerId = s20OwnerRow.insertId;
+    const s20OwnerId = s20OwnerRow.rows[0].id;
 
-    const [s20FarmerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Farmer', '9777700012', 'sec20.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s20FarmerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Rating Farmer', '9777700012', 'sec20.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s20FarmerUserId = s20FarmerUser.insertId;
-    const [s20FarmerRow] = await pool.query(
-        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+    const s20FarmerUserId = s20FarmerUser.rows[0].id;
+    const s20FarmerRow = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES ($1, 1) RETURNING id",
         [s20FarmerUserId]
     );
-    const s20FarmerId = s20FarmerRow.insertId;
+    const s20FarmerId = s20FarmerRow.rows[0].id;
 
-    const [s20OtherUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Other Farmer', '9777700013', 'sec20.otherfarmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s20OtherUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec20 Other Farmer', '9777700013', 'sec20.otherfarmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s20OtherUserId = s20OtherUser.insertId;
-    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s20OtherUserId]);
+    const s20OtherUserId = s20OtherUser.rows[0].id;
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 1)", [s20OtherUserId]);
 
     const s20OwnerToken = jwt.sign({ id: s20OwnerUserId, role: "OWNER", full_name: "Sec20 Rating Owner" }, JWT_SECRET, { expiresIn: "1h" });
     const s20FarmerToken = jwt.sign({ id: s20FarmerUserId, role: "FARMER", full_name: "Sec20 Rating Farmer" }, JWT_SECRET, { expiresIn: "1h" });
     const s20OtherFarmerToken = jwt.sign({ id: s20OtherUserId, role: "FARMER", full_name: "Sec20 Other Farmer" }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s20EqRow] = await pool.query(
-        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Sec20 Rated Tractor', 'TRACTOR', 'Test equipment for rating suite', 1400, 200, 'AVAILABLE', 'VERIFIED')",
+    const s20EqRow = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES ($1, 1, 1, 'Sec20 Rated Tractor', 'TRACTOR', 'Test equipment for rating suite', 1400, 200, 'AVAILABLE', 'VERIFIED') RETURNING id",
         [s20OwnerId]
     );
-    const s20EqId = s20EqRow.insertId;
+    const s20EqId = s20EqRow.rows[0].id;
 
-    const [s20DoneBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at) VALUES (?, ?, '2026-10-01', '2026-10-03', 1400, 4200, 840, 'COMPLETED', NOW())",
+    const s20DoneBk = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status, return_completed_at) VALUES ($1, $2, '2026-10-01', '2026-10-03', 1400, 4200, 840, 'COMPLETED', NOW()) RETURNING id",
         [s20EqId, s20FarmerId]
     );
-    const s20DoneBkId = s20DoneBk.insertId;
+    const s20DoneBkId = s20DoneBk.rows[0].id;
 
-    const [s20NotDoneBk] = await pool.query(
-        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES (?, ?, '2026-11-01', '2026-11-02', 1400, 2800, 560, 'CONFIRMED')",
+    const s20NotDoneBk = await pool.query(
+        "INSERT INTO bookings (equipment_id, farmer_id, start_date, end_date, price_per_day, total_amount, advance_amount, status) VALUES ($1, $2, '2026-11-01', '2026-11-02', 1400, 2800, 560, 'CONFIRMED') RETURNING id",
         [s20EqId, s20FarmerId]
     );
-    const s20NotDoneBkId = s20NotDoneBk.insertId;
+    const s20NotDoneBkId = s20NotDoneBk.rows[0].id;
 
     // 20.1 Validation: uncompleted booking (400), out-of-range rating 6/0 (400), wrong farmer (403)
     const resRatNotCompleted = await apiRequest(`/bookings/${s20NotDoneBkId}/rating`, {
@@ -4122,8 +4124,8 @@ async function runTests() {
         body: { rating: 4, review_text: "Duplicate submit" }
     });
     await new Promise((r) => setTimeout(r, 150));
-    const [chkRatNotif] = await pool.query(
-        "SELECT id, notification_type FROM notifications WHERE user_id = ? AND notification_type = 'EQUIPMENT_RATING_RECEIVED' LIMIT 1",
+    const { rows: chkRatNotif } = await pool.query(
+        "SELECT id, notification_type FROM notifications WHERE user_id = $1 AND notification_type = 'EQUIPMENT_RATING_RECEIVED' LIMIT 1",
         [s20OwnerUserId]
     );
     assert(
@@ -4205,44 +4207,44 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 21. AREA ADMIN ASSISTED BOOKING WORKFLOW ---");
 
-    const [s21AaUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Area Admin', '9777700023', 'sec21.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s21AaUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Area Admin', '9777700023', 'sec21.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s21AaUserId = s21AaUser.insertId;
+    const s21AaUserId = s21AaUser.rows[0].id;
     await pool.query(
-        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email, office_address) VALUES (?, 1, 'Sec21 Hub Officer', '9777700023', 'sec21.aa@agrirent.test', 'AgriRent Facilitation Hub #1')",
+        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email, office_address) VALUES ($1, 1, 'Sec21 Hub Officer', '9777700023', 'sec21.aa@agrirent.test', 'AgriRent Facilitation Hub #1')",
         [s21AaUserId]
     );
 
-    const [s21OwnerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Owner', '9777700021', 'sec21.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s21OwnerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Owner', '9777700021', 'sec21.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s21OwnerUserId = s21OwnerUser.insertId;
-    const [s21OwnerRow] = await pool.query(
-        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+    const s21OwnerUserId = s21OwnerUser.rows[0].id;
+    const s21OwnerRow = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, 1, 'VERIFIED') RETURNING id",
         [s21OwnerUserId]
     );
-    const s21OwnerId = s21OwnerRow.insertId;
+    const s21OwnerId = s21OwnerRow.rows[0].id;
 
-    const [s21FarmerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Farmer', '9777700022', 'sec21.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s21FarmerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec21 Farmer', '9777700022', 'sec21.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s21FarmerUserId = s21FarmerUser.insertId;
-    const [s21FarmerRow] = await pool.query(
-        "INSERT INTO farmers (user_id, location_id) VALUES (?, 1)",
+    const s21FarmerUserId = s21FarmerUser.rows[0].id;
+    const s21FarmerRow = await pool.query(
+        "INSERT INTO farmers (user_id, location_id) VALUES ($1, 1) RETURNING id",
         [s21FarmerUserId]
     );
-    const s21FarmerId = s21FarmerRow.insertId;
+    const s21FarmerId = s21FarmerRow.rows[0].id;
 
     const s21AaToken = jwt.sign({ id: s21AaUserId, role: "AREA_ADMIN", full_name: "Sec21 Area Admin" }, JWT_SECRET, { expiresIn: "1h" });
     const s21OwnerToken = jwt.sign({ id: s21OwnerUserId, role: "OWNER", full_name: "Sec21 Owner" }, JWT_SECRET, { expiresIn: "1h" });
     const s21FarmerToken = jwt.sign({ id: s21FarmerUserId, role: "FARMER", full_name: "Sec21 Farmer" }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s21EqRow] = await pool.query(
-        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES (?, 1, 1, 'Sec21 Assisted Cultivator', 'CULTIVATOR', 'Assisted test unit', 1200, 150, 'AVAILABLE', 'VERIFIED')",
+    const s21EqRow = await pool.query(
+        "INSERT INTO equipment (owner_id, category_id, location_id, name, equipment_type, description, price_per_day, price_per_hour, status, verification_status) VALUES ($1, 1, 1, 'Sec21 Assisted Cultivator', 'CULTIVATOR', 'Assisted test unit', 1200, 150, 'AVAILABLE', 'VERIFIED') RETURNING id",
         [s21OwnerId]
     );
-    const s21EqId = s21EqRow.insertId;
+    const s21EqId = s21EqRow.rows[0].id;
 
     // 21.1 Search Farmer & Distance-sorted Equipment for selected farmer
     const resS21Farmers = await apiRequest(`/admin/farmers/search?q=${encodeURIComponent(String(s21FarmerId))}`, {
@@ -4324,43 +4326,43 @@ async function runTests() {
     // -------------------------------------------------------------------------
     console.log("\n--- 22. LOCAL AREA ADMIN PUBLIC PROFILE, OFFICE ADDRESS & PRIVACY ---");
 
-    const [s22Aa1User] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Admin One', '9777700031', 'sec22.aa1@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'PrivateStateSecret', 'PrivateHomeDistSecret', 'PrivateMandal', 'PrivateHomeStreet99', '517501')"
+    const s22Aa1User = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Admin One', '9777700031', 'sec22.aa1@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE', 'PrivateStateSecret', 'PrivateHomeDistSecret', 'PrivateMandal', 'PrivateHomeStreet99', '517501') RETURNING id"
     );
-    const s22Aa1UserId = s22Aa1User.insertId;
-    const [s22Aa1Row] = await pool.query(
-        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email) VALUES (?, 1, 'Sec22 Officer One', '9777700031', 'sec22.aa1@agrirent.test')",
+    const s22Aa1UserId = s22Aa1User.rows[0].id;
+    const s22Aa1Row = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id, public_name, official_phone, official_email) VALUES ($1, 1, 'Sec22 Officer One', '9777700031', 'sec22.aa1@agrirent.test') RETURNING id",
         [s22Aa1UserId]
     );
-    const s22Aa1Id = s22Aa1Row.insertId;
+    const s22Aa1Id = s22Aa1Row.rows[0].id;
 
-    const [s22Aa2User] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Admin Two', '9777700032', 'sec22.aa2@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    const s22Aa2User = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Admin Two', '9777700032', 'sec22.aa2@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE') RETURNING id"
     );
-    const s22Aa2UserId = s22Aa2User.insertId;
-    const [s22Aa2Row] = await pool.query(
-        "INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)",
+    const s22Aa2UserId = s22Aa2User.rows[0].id;
+    const s22Aa2Row = await pool.query(
+        "INSERT INTO area_admins (user_id, location_id) VALUES ($1, 1) RETURNING id",
         [s22Aa2UserId]
     );
-    const s22Aa2Id = s22Aa2Row.insertId;
+    const s22Aa2Id = s22Aa2Row.rows[0].id;
 
-    const [s22FarmerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_latitude, geo_longitude) VALUES ('Sec22 Assigned Farmer', '9777700033', 'sec22.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501', 13.6288, 79.4192)"
+    const s22FarmerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code, geo_latitude, geo_longitude) VALUES ('Sec22 Assigned Farmer', '9777700033', 'sec22.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501', 13.6288, 79.4192) RETURNING id"
     );
-    const s22FarmerUserId = s22FarmerUser.insertId;
-    await pool.query("INSERT INTO farmers (user_id, location_id, latitude, longitude) VALUES (?, 1, 13.6288, 79.4192)", [s22FarmerUserId]);
+    const s22FarmerUserId = s22FarmerUser.rows[0].id;
+    await pool.query("INSERT INTO farmers (user_id, location_id, latitude, longitude) VALUES ($1, 1, 13.6288, 79.4192)", [s22FarmerUserId]);
     await pool.query(
-        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, assigned_distance_km, status) VALUES (?, 'FARMER', ?, 'MANUAL_SUPER_ADMIN', 2.5, 'ACTIVE')",
+        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, assigned_distance_km, status) VALUES ($1, 'FARMER', $2, 'MANUAL_SUPER_ADMIN', 2.5, 'ACTIVE')",
         [s22FarmerUserId, s22Aa1Id]
     );
 
-    const [s22UnassignedUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Unassigned Farmer', '9777700034', 'sec22.unassigned.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501')"
+    const s22UnassignedUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status, geo_state, geo_district, geo_mandal, geo_village, geo_pin_code) VALUES ('Sec22 Unassigned Farmer', '9777700034', 'sec22.unassigned.farmer@agrirent.test', 'dummy', 'FARMER', 'ACTIVE', 'Andhra Pradesh', 'Tirupati', 'Tirupati', 'Tirupati', '517501') RETURNING id"
     );
-    const s22UnassignedUserId = s22UnassignedUser.insertId;
-    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s22UnassignedUserId]);
+    const s22UnassignedUserId = s22UnassignedUser.rows[0].id;
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 1)", [s22UnassignedUserId]);
     await pool.query(
-        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, status, notes) VALUES (?, 'FARMER', NULL, 'UNASSIGNED', 'AWAITING_ASSIGNMENT', 'No admin assigned test')",
+        "INSERT INTO area_admin_assignments (user_id, user_role, area_admin_id, assignment_method, status, notes) VALUES ($1, 'FARMER', NULL, 'UNASSIGNED', 'AWAITING_ASSIGNMENT', 'No admin assigned test')",
         [s22UnassignedUserId]
     );
 
@@ -4430,10 +4432,10 @@ async function runTests() {
     );
 
     // 22.3 Super Admin can manage Area Admin public profile; Unassigned Farmer gets AWAITING_ASSIGNMENT cleanly
-    const [s22SuperUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Super Admin', '9777700035', 'sec22.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    const s22SuperUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec22 Super Admin', '9777700035', 'sec22.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE') RETURNING id"
     );
-    const s22SuperToken = jwt.sign({ id: s22SuperUser.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    const s22SuperToken = jwt.sign({ id: s22SuperUser.rows[0].id, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
     const resSuperUpdateAa = await apiRequest(`/admin/super/area-admins/${s22Aa1Id}/public-profile`, {
         method: "PUT",
         headers: { Authorization: `Bearer ${s22SuperToken}` },
@@ -4560,9 +4562,9 @@ async function runTests() {
         }
     });
 
-    const [aa1BeforeApproval] = app1UserId
-        ? await pool.query("SELECT id FROM area_admins WHERE user_id = ?", [app1UserId])
-        : [[]];
+    const { rows: aa1BeforeApproval } = app1UserId
+        ? await pool.query("SELECT id FROM area_admins WHERE user_id = $1", [app1UserId])
+        : { rows: [] };
 
     assert(
         resApplySuper.status === 403 &&
@@ -4636,11 +4638,11 @@ async function runTests() {
     );
 
     // 23.3 Super Admin lists/views application, approves it -> ACTIVE + area_admins + Brevo email + role escalation blocked
-    const [s23SuperRes] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec23 Super Admin', '9777700049', 'sec23.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    const s23SuperRes = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec23 Super Admin', '9777700049', 'sec23.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE') RETURNING id"
     );
     const s23SuperToken = jwt.sign(
-        { id: s23SuperRes.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() },
+        { id: s23SuperRes.rows[0].id, role: "SUPER_ADMIN", issuedAtMs: Date.now() },
         JWT_SECRET,
         { expiresIn: "1h" }
     );
@@ -4773,7 +4775,7 @@ async function runTests() {
         headers: { Authorization: `Bearer ${s23SuperToken}` },
         body: {}
     });
-    const [aa2AfterReject] = await pool.query("SELECT id FROM area_admins WHERE user_id = ?", [app2UserId]);
+    const { rows: aa2AfterReject } = await pool.query("SELECT id FROM area_admins WHERE user_id = $1", [app2UserId]);
 
     assert(
         resApply2.status === 201 &&
@@ -4805,60 +4807,60 @@ async function runTests() {
     // =========================================================================
     console.log("\n[24] Optional Owner-Provided Driver Service Tests");
 
-    const [s24OwnerUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Owner', '9777700051', 'sec24.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE')"
+    const s24OwnerUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Owner', '9777700051', 'sec24.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE') RETURNING id"
     );
-    const [s24OwnerProf] = await pool.query(
-        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
-        [s24OwnerUser.insertId]
+    const s24OwnerProf = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES ($1, 1, 'VERIFIED') RETURNING id",
+        [s24OwnerUser.rows[0].id]
     );
-    const s24OwnerId = s24OwnerProf.insertId;
-    const s24OwnerToken = jwt.sign({ id: s24OwnerUser.insertId, role: "OWNER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    const s24OwnerId = s24OwnerProf.rows[0].id;
+    const s24OwnerToken = jwt.sign({ id: s24OwnerUser.rows[0].id, role: "OWNER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s24Farmer1User] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 1', '9777700052', 'sec24.farmer1@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    const s24Farmer1User = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 1', '9777700052', 'sec24.farmer1@agrirent.test', 'dummy', 'FARMER', 'ACTIVE') RETURNING id"
     );
-    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s24Farmer1User.insertId]);
-    const s24Farmer1Token = jwt.sign({ id: s24Farmer1User.insertId, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 1)", [s24Farmer1User.rows[0].id]);
+    const s24Farmer1Token = jwt.sign({ id: s24Farmer1User.rows[0].id, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s24Farmer2User] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 2', '9777700053', 'sec24.farmer2@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    const s24Farmer2User = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 2', '9777700053', 'sec24.farmer2@agrirent.test', 'dummy', 'FARMER', 'ACTIVE') RETURNING id"
     );
-    const [s24Farmer2Prof] = await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s24Farmer2User.insertId]);
-    const s24Farmer2Id = s24Farmer2Prof.insertId;
-    const s24Farmer2Token = jwt.sign({ id: s24Farmer2User.insertId, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    const s24Farmer2Prof = await pool.query("INSERT INTO farmers (user_id, location_id) VALUES ($1, 1) RETURNING id", [s24Farmer2User.rows[0].id]);
+    const s24Farmer2Id = s24Farmer2Prof.rows[0].id;
+    const s24Farmer2Token = jwt.sign({ id: s24Farmer2User.rows[0].id, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s24AaUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 AreaAdmin', '9777700054', 'sec24.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    const s24AaUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 AreaAdmin', '9777700054', 'sec24.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE') RETURNING id"
     );
-    await pool.query("INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)", [s24AaUser.insertId]);
-    const s24AaToken = jwt.sign({ id: s24AaUser.insertId, role: "AREA_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    await pool.query("INSERT INTO area_admins (user_id, location_id) VALUES ($1, 1)", [s24AaUser.rows[0].id]);
+    const s24AaToken = jwt.sign({ id: s24AaUser.rows[0].id, role: "AREA_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s24SuperUser] = await pool.query(
-        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 SuperAdmin', '9777700059', 'sec24.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    const s24SuperUser = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 SuperAdmin', '9777700059', 'sec24.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE') RETURNING id"
     );
-    const s24SuperToken = jwt.sign({ id: s24SuperUser.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+    const s24SuperToken = jwt.sign({ id: s24SuperUser.rows[0].id, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
 
-    const [s24EqNoDrv] = await pool.query(
+    const s24EqNoDrv = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available)
-         VALUES (?, 1, 'Sec24 NoDriver Tiller', 1, 'Tractor', 900.00, 'AVAILABLE', 'VERIFIED', 0)`,
+         VALUES ($1, 1, 'Sec24 NoDriver Tiller', 1, 'Tractor', 900.00, 'AVAILABLE', 'VERIFIED', FALSE) RETURNING id`,
         [s24OwnerId]
     );
-    const eqNoDriverId = s24EqNoDrv.insertId;
+    const eqNoDriverId = s24EqNoDrv.rows[0].id;
 
-    const [s24EqDrv1] = await pool.query(
+    const s24EqDrv1 = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available, driver_charge, driver_charge_type, driver_count)
-         VALUES (?, 1, 'Sec24 Tractor One', 1, 'Tractor', 1000.00, 'AVAILABLE', 'VERIFIED', 1, 500.00, 'PER_DAY', 1)`,
+         VALUES ($1, 1, 'Sec24 Tractor One', 1, 'Tractor', 1000.00, 'AVAILABLE', 'VERIFIED', TRUE, 500.00, 'PER_DAY', 1) RETURNING id`,
         [s24OwnerId]
     );
-    const eqDrv1Id = s24EqDrv1.insertId;
+    const eqDrv1Id = s24EqDrv1.rows[0].id;
 
-    const [s24EqDrv2] = await pool.query(
+    const s24EqDrv2 = await pool.query(
         `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available, driver_charge, driver_charge_type, driver_count)
-         VALUES (?, 1, 'Sec24 Tractor Two', 1, 'Tractor', 1200.00, 'AVAILABLE', 'VERIFIED', 1, 400.00, 'PER_DAY', 1)`,
+         VALUES ($1, 1, 'Sec24 Tractor Two', 1, 'Tractor', 1200.00, 'AVAILABLE', 'VERIFIED', TRUE, 400.00, 'PER_DAY', 1) RETURNING id`,
         [s24OwnerId]
     );
-    const eqDrv2Id = s24EqDrv2.insertId;
+    const eqDrv2Id = s24EqDrv2.rows[0].id;
 
     const fmtIsoOffset = (daysOffset) => {
         const d = new Date(Date.now() + daysOffset * 86400000);

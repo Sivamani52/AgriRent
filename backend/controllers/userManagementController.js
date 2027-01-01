@@ -19,7 +19,7 @@ const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d).{8,}$/;
  * Access: SUPER_ADMIN only
  */
 export const createAreaAdmin = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const {
             full_name,
@@ -38,7 +38,6 @@ export const createAreaAdmin = async (req, res) => {
         } = req.body;
 
         if (!full_name || !phone || !email || !password) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "full_name, phone, email, and password are required"
@@ -50,7 +49,6 @@ export const createAreaAdmin = async (req, res) => {
         const trimmedEmail = String(email).trim().toLowerCase();
 
         if (trimmedName.length < 2 || trimmedName.length > 100) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Full name must be between 2 and 100 characters"
@@ -58,7 +56,6 @@ export const createAreaAdmin = async (req, res) => {
         }
 
         if (!PHONE_REGEX.test(trimmedPhone)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Please enter a valid 10-digit Indian mobile number"
@@ -66,7 +63,6 @@ export const createAreaAdmin = async (req, res) => {
         }
 
         if (!isValidEmail(trimmedEmail)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Please enter a valid email address"
@@ -74,19 +70,17 @@ export const createAreaAdmin = async (req, res) => {
         }
 
         if (!STRONG_PASSWORD_REGEX.test(password)) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Password must be at least 8 characters and include uppercase, lowercase, and a number"
             });
         }
 
-        const [existingUsers] = await connection.query(
-            "SELECT id, phone, email FROM users WHERE phone = ? OR email = ?",
+        const { rows: existingUsers } = await connection.query(
+            "SELECT id, phone, email FROM users WHERE phone = $1 OR email = $2",
             [trimmedPhone, trimmedEmail]
         );
         if (existingUsers.length > 0) {
-            connection.release();
             const conflict = existingUsers[0].phone === trimmedPhone ? "phone number" : "email address";
             return res.status(409).json({
                 success: false,
@@ -94,7 +88,7 @@ export const createAreaAdmin = async (req, res) => {
             });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
         const locResolved = await resolveOrCreateMandatoryLocation(
             {
@@ -111,8 +105,7 @@ export const createAreaAdmin = async (req, res) => {
             connection
         );
         if (locResolved.errorStatus) {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(locResolved.errorStatus).json({
                 success: false,
                 message: locResolved.errorMessage
@@ -123,13 +116,14 @@ export const createAreaAdmin = async (req, res) => {
         const resolvedLocRow = locResolved.locationRow;
         const passwordHash = await bcrypt.hash(password, 10);
 
-        const [userResult] = await connection.query(
+        const userResult = await connection.query(
             `INSERT INTO users (
                 full_name, phone, email, password_hash, role, status,
                 geo_state, geo_district, geo_mandal, geo_village, geo_pin_code,
                 geo_latitude, geo_longitude, geo_location_source
              )
-             VALUES (?, ?, ?, ?, 'AREA_ADMIN', 'ACTIVE', ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, 'AREA_ADMIN', 'ACTIVE', $5, $6, $7, $8, $9, $10, $11, $12)
+             RETURNING id`,
             [
                 trimmedName,
                 trimmedPhone,
@@ -145,16 +139,17 @@ export const createAreaAdmin = async (req, res) => {
                 locResolved.geoSource
             ]
         );
-        const userId = userResult.insertId;
+        const userId = userResult.rows[0].id;
 
-        const [aaResult] = await connection.query(
+        const aaResult = await connection.query(
             `INSERT INTO area_admins (
                 user_id, location_id, public_name, official_email, official_phone,
                 office_name, office_address, office_village, office_mandal,
                 office_district, office_state, office_pin_code,
                 office_latitude, office_longitude, office_working_hours
              )
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+             RETURNING id`,
             [
                 userId,
                 locationId,
@@ -176,7 +171,7 @@ export const createAreaAdmin = async (req, res) => {
             ]
         );
 
-        await connection.commit();
+        await connection.query("COMMIT");
 
         sendRegistrationConfirmationEmail({
             email: trimmedEmail,
@@ -217,7 +212,7 @@ export const createAreaAdmin = async (req, res) => {
             success: true,
             message: "Area Admin created successfully",
             data: {
-                areaAdminId: aaResult.insertId,
+                areaAdminId: aaResult.rows[0].id,
                 userId,
                 fullName: trimmedName,
                 phone: trimmedPhone,
@@ -229,7 +224,7 @@ export const createAreaAdmin = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore rollback error when transaction wasn't started
         }
@@ -296,18 +291,18 @@ export const getAreaAdmins = async (req, res) => {
             if (!locId) {
                 return res.status(400).json({ success: false, message: "Invalid location_id" });
             }
-            query += " AND aa.location_id = ?";
             values.push(locId);
+            query += ` AND aa.location_id = $${values.length}`;
         }
 
         if (status) {
-            query += " AND u.status = ?";
             values.push(String(status).toUpperCase());
+            query += ` AND u.status = $${values.length}`;
         }
 
         query += " ORDER BY aa.created_at DESC";
 
-        const [rows] = await pool.query(query, values);
+        const { rows } = await pool.query(query, values);
 
         return res.status(200).json({
             success: true,
@@ -341,17 +336,17 @@ export const updateAreaAdminLocation = async (req, res) => {
             });
         }
 
-        const [aaRows] = await pool.query("SELECT id, user_id FROM area_admins WHERE id = ?", [areaAdminId]);
+        const { rows: aaRows } = await pool.query("SELECT id, user_id FROM area_admins WHERE id = $1", [areaAdminId]);
         if (aaRows.length === 0) {
             return res.status(404).json({ success: false, message: "Area Admin not found" });
         }
 
-        const [locRows] = await pool.query("SELECT id, state, district, mandal, village FROM locations WHERE id = ?", [locationId]);
+        const { rows: locRows } = await pool.query("SELECT id, state, district, mandal, village FROM locations WHERE id = $1", [locationId]);
         if (locRows.length === 0) {
             return res.status(404).json({ success: false, message: "Location not found" });
         }
 
-        await pool.query("UPDATE area_admins SET location_id = ? WHERE id = ?", [locationId, areaAdminId]);
+        await pool.query("UPDATE area_admins SET location_id = $1 WHERE id = $2", [locationId, areaAdminId]);
 
         return res.status(200).json({
             success: true,
@@ -391,8 +386,8 @@ export const getUsersList = async (req, res) => {
             if (!allowedRoles.includes(upperRole)) {
                 return res.status(400).json({ success: false, message: "Invalid role filter" });
             }
-            whereSql += " AND u.role = ?";
             values.push(upperRole);
+            whereSql += ` AND u.role = $${values.length}`;
         }
 
         if (status) {
@@ -400,24 +395,25 @@ export const getUsersList = async (req, res) => {
             if (!allowedStatuses.includes(upperStatus)) {
                 return res.status(400).json({ success: false, message: "Invalid status filter" });
             }
-            whereSql += " AND u.status = ?";
             values.push(upperStatus);
+            whereSql += ` AND u.status = $${values.length}`;
         }
 
         if (search && search.trim()) {
             const pattern = `%${search.trim()}%`;
-            whereSql += " AND (u.full_name LIKE ? OR u.email LIKE ? OR u.phone LIKE ?)";
-            values.push(pattern, pattern, pattern);
+            values.push(pattern);
+            const p = values.length;
+            whereSql += ` AND (u.full_name ILIKE $${p} OR u.email ILIKE $${p} OR u.phone ILIKE $${p})`;
         }
 
         const pageNum = Math.max(Number(page) || 1, 1);
         const limitNum = Math.min(Math.max(Number(limit) || 25, 1), 100);
         const offset = (pageNum - 1) * limitNum;
 
-        const [countRows] = await pool.query(`SELECT COUNT(*) AS total FROM users u${whereSql}`, values);
+        const { rows: countRows } = await pool.query(`SELECT COUNT(*)::int AS total FROM users u${whereSql}`, values);
         const total = countRows[0].total;
 
-        const [users] = await pool.query(
+        const { rows: users } = await pool.query(
             `SELECT
                 u.id,
                 u.full_name,
@@ -445,7 +441,7 @@ export const getUsersList = async (req, res) => {
              LEFT JOIN area_admins aa ON u.id = aa.user_id
              ${whereSql}
              ORDER BY u.created_at DESC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
             [...values, limitNum, offset]
         );
 
@@ -491,43 +487,47 @@ export const searchFarmers = async (req, res) => {
                 });
             }
             if (area_admin_id && location_id) {
+                values.push(location_id);
+                const pLoc = values.length;
+                values.push(area_admin_id);
+                const pAa = values.length;
                 whereSql += ` AND (
-                    f.location_id = ?
+                    f.location_id = $${pLoc}
                     OR f.location_id IS NULL
                     OR EXISTS (
                         SELECT 1 FROM area_admin_assignments aaa
-                        WHERE aaa.user_id = u.id AND aaa.area_admin_id = ? AND aaa.status = 'ACTIVE'
+                        WHERE aaa.user_id = u.id AND aaa.area_admin_id = $${pAa} AND aaa.status = 'ACTIVE'
                     )
                 )`;
-                values.push(location_id, area_admin_id);
             } else if (location_id) {
-                whereSql += " AND (f.location_id = ? OR f.location_id IS NULL)";
                 values.push(location_id);
+                whereSql += ` AND (f.location_id = $${values.length} OR f.location_id IS NULL)`;
             } else {
+                values.push(area_admin_id);
                 whereSql += ` AND EXISTS (
                     SELECT 1 FROM area_admin_assignments aaa
-                    WHERE aaa.user_id = u.id AND aaa.area_admin_id = ? AND aaa.status = 'ACTIVE'
+                    WHERE aaa.user_id = u.id AND aaa.area_admin_id = $${values.length} AND aaa.status = 'ACTIVE'
                 )`;
-                values.push(area_admin_id);
             }
         }
 
         if (phone && phone.trim()) {
-            whereSql += " AND u.phone = ?";
             values.push(phone.trim());
+            whereSql += ` AND u.phone = $${values.length}`;
         }
 
         if (q && q.trim()) {
             const pattern = `%${q.trim()}%`;
-            whereSql += " AND (u.full_name LIKE ? OR u.phone LIKE ? OR u.email LIKE ? OR f.farmer_id LIKE ? OR CAST(f.id AS CHAR) LIKE ?)";
-            values.push(pattern, pattern, pattern, pattern, pattern);
+            values.push(pattern);
+            const p = values.length;
+            whereSql += ` AND (u.full_name ILIKE $${p} OR u.phone ILIKE $${p} OR u.email ILIKE $${p} OR f.farmer_id ILIKE $${p} OR CAST(f.id AS TEXT) ILIKE $${p})`;
         }
 
         const pageNum = Math.max(Number(page) || 1, 1);
         const limitNum = Math.min(Math.max(Number(limit) || 20, 1), 100);
         const offset = (pageNum - 1) * limitNum;
 
-        const [farmers] = await pool.query(
+        const { rows: farmers } = await pool.query(
             `SELECT
                 f.id AS farmer_id,
                 f.user_id,
@@ -549,7 +549,7 @@ export const searchFarmers = async (req, res) => {
              LEFT JOIN locations l ON f.location_id = l.id
              ${whereSql}
              ORDER BY u.full_name ASC
-             LIMIT ? OFFSET ?`,
+             LIMIT $${values.length + 1} OFFSET $${values.length + 2}`,
             [...values, limitNum, offset]
         );
 
@@ -586,30 +586,31 @@ export const getAreaAdminApplications = async (req, res) => {
             if (!allowedStatuses.includes(upper)) {
                 return res.status(400).json({ success: false, message: "Invalid application status filter" });
             }
-            whereSql += " AND aaa.status = ?";
             params.push(upper);
+            whereSql += ` AND aaa.status = $${params.length}`;
         }
 
         if (search && String(search).trim()) {
             const pattern = `%${String(search).trim()}%`;
+            params.push(pattern);
+            const p = params.length;
             whereSql += ` AND (
-                u.full_name LIKE ? OR u.email LIKE ? OR u.phone LIKE ?
-                OR aaa.proposed_district LIKE ? OR aaa.proposed_mandal LIKE ? OR aaa.proposed_village LIKE ?
-                OR CAST(aaa.id AS CHAR) LIKE ?
+                u.full_name ILIKE $${p} OR u.email ILIKE $${p} OR u.phone ILIKE $${p}
+                OR aaa.proposed_district ILIKE $${p} OR aaa.proposed_mandal ILIKE $${p} OR aaa.proposed_village ILIKE $${p}
+                OR CAST(aaa.id AS TEXT) ILIKE $${p}
             )`;
-            params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
         }
 
-        const [countRows] = await pool.query(
+        const { rows: countRows } = await pool.query(
             `SELECT
-                COUNT(*) AS total,
-                SUM(status = 'PENDING_APPROVAL') AS pending,
-                SUM(status = 'APPROVED') AS approved,
-                SUM(status = 'REJECTED') AS rejected
+                COUNT(*)::int AS total,
+                COALESCE(SUM(CASE WHEN status = 'PENDING_APPROVAL' THEN 1 ELSE 0 END), 0)::int AS pending,
+                COALESCE(SUM(CASE WHEN status = 'APPROVED' THEN 1 ELSE 0 END), 0)::int AS approved,
+                COALESCE(SUM(CASE WHEN status = 'REJECTED' THEN 1 ELSE 0 END), 0)::int AS rejected
              FROM area_admin_applications`
         );
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT aaa.*,
                     u.full_name,
                     u.email,
@@ -627,7 +628,7 @@ export const getAreaAdminApplications = async (req, res) => {
              LEFT JOIN locations al ON al.id = aaa.approved_location_id
              LEFT JOIN users rev ON rev.id = aaa.reviewed_by_super_admin_id
              ${whereSql}
-             ORDER BY FIELD(aaa.status, 'PENDING_APPROVAL', 'APPROVED', 'REJECTED'), aaa.submitted_at DESC, aaa.id DESC
+             ORDER BY CASE aaa.status WHEN 'PENDING_APPROVAL' THEN 1 WHEN 'APPROVED' THEN 2 ELSE 3 END, aaa.submitted_at DESC, aaa.id DESC
              LIMIT 200`,
             params
         );
@@ -664,7 +665,7 @@ export const getAreaAdminApplicationDetails = async (req, res) => {
             return res.status(400).json({ success: false, message: "Invalid applicationId" });
         }
 
-        const [rows] = await pool.query(
+        const { rows } = await pool.query(
             `SELECT aaa.*,
                     u.full_name,
                     u.email,
@@ -681,7 +682,7 @@ export const getAreaAdminApplicationDetails = async (req, res) => {
              JOIN users u ON u.id = aaa.user_id
              LEFT JOIN locations al ON al.id = aaa.approved_location_id
              LEFT JOIN users rev ON rev.id = aaa.reviewed_by_super_admin_id
-             WHERE aaa.id = ?
+             WHERE aaa.id = $1
              LIMIT 1`,
             [applicationId]
         );
@@ -691,7 +692,7 @@ export const getAreaAdminApplicationDetails = async (req, res) => {
         const app = rows[0];
 
         // Conflict verification: check if any ACTIVE Area Admin already serves the proposed jurisdiction
-        const [existingAdmins] = await pool.query(
+        const { rows: existingAdmins } = await pool.query(
             `SELECT aa.id AS area_admin_id,
                     aa.location_id,
                     u.full_name,
@@ -707,10 +708,10 @@ export const getAreaAdminApplicationDetails = async (req, res) => {
              WHERE u.role = 'AREA_ADMIN'
                AND u.status = 'ACTIVE'
                AND (
-                   (? IS NOT NULL AND aa.location_id = ?)
-                   OR (LOWER(l.district) = LOWER(?) AND LOWER(l.mandal) = LOWER(?))
+                   ($1::int IS NOT NULL AND aa.location_id = $1::int)
+                   OR (LOWER(l.district) = LOWER($2) AND LOWER(l.mandal) = LOWER($3))
                )`,
-            [app.proposed_location_id, app.proposed_location_id, app.proposed_district, app.proposed_mandal]
+            [app.proposed_location_id, app.proposed_district, app.proposed_mandal]
         );
 
         return res.status(200).json({
@@ -735,39 +736,35 @@ export const getAreaAdminApplicationDetails = async (req, res) => {
  * Access: SUPER_ADMIN only
  */
 export const approveAreaAdminApplication = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const applicationId = parsePositiveInt(req.params.applicationId);
         if (!applicationId) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Invalid applicationId" });
         }
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [appRows] = await connection.query(
+        const { rows: appRows } = await connection.query(
             `SELECT aaa.*, u.full_name, u.email, u.phone, u.role, u.status AS user_status
              FROM area_admin_applications aaa
              JOIN users u ON u.id = aaa.user_id
-             WHERE aaa.id = ?
+             WHERE aaa.id = $1
              FOR UPDATE`,
             [applicationId]
         );
         if (appRows.length === 0) {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Application not found" });
         }
 
         const app = appRows[0];
         if (app.status === "APPROVED") {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(400).json({ success: false, message: "Application is already approved" });
         }
         if (app.status === "REJECTED") {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: "Rejected applications cannot be approved directly. Applicant must resubmit if permitted."
@@ -802,8 +799,7 @@ export const approveAreaAdminApplication = async (req, res) => {
         );
 
         if (locResolved.errorStatus) {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(locResolved.errorStatus).json({
                 success: false,
                 message: locResolved.errorMessage
@@ -816,9 +812,9 @@ export const approveAreaAdminApplication = async (req, res) => {
             `UPDATE users
              SET status = 'ACTIVE',
                  role = 'AREA_ADMIN',
-                 geo_state = ?, geo_district = ?, geo_mandal = ?, geo_village = ?,
-                 geo_pin_code = ?, geo_latitude = ?, geo_longitude = ?
-             WHERE id = ?`,
+                 geo_state = $1, geo_district = $2, geo_mandal = $3, geo_village = $4,
+                 geo_pin_code = $5, geo_latitude = $6, geo_longitude = $7
+             WHERE id = $8`,
             [
                 locResolved.geoState,
                 locResolved.geoDistrict,
@@ -831,8 +827,8 @@ export const approveAreaAdminApplication = async (req, res) => {
             ]
         );
 
-        const [existingAa] = await connection.query(
-            "SELECT id FROM area_admins WHERE user_id = ? LIMIT 1",
+        const { rows: existingAa } = await connection.query(
+            "SELECT id FROM area_admins WHERE user_id = $1 LIMIT 1",
             [app.user_id]
         );
 
@@ -842,13 +838,13 @@ export const approveAreaAdminApplication = async (req, res) => {
             areaAdminId = existingAa[0].id;
             await connection.query(
                 `UPDATE area_admins
-                 SET location_id = ?,
-                     office_village = COALESCE(office_village, ?),
-                     office_mandal = COALESCE(office_mandal, ?),
-                     office_district = COALESCE(office_district, ?),
-                     office_state = COALESCE(office_state, ?),
-                     office_pin_code = COALESCE(office_pin_code, ?)
-                 WHERE id = ?`,
+                 SET location_id = $1,
+                     office_village = COALESCE(office_village, $2),
+                     office_mandal = COALESCE(office_mandal, $3),
+                     office_district = COALESCE(office_district, $4),
+                     office_state = COALESCE(office_state, $5),
+                     office_pin_code = COALESCE(office_pin_code, $6)
+                 WHERE id = $7`,
                 [
                     approvedLocationId,
                     locResolved.geoVillage || null,
@@ -860,14 +856,15 @@ export const approveAreaAdminApplication = async (req, res) => {
                 ]
             );
         } else {
-            const [insAa] = await connection.query(
+            const insAa = await connection.query(
                 `INSERT INTO area_admins (
                     user_id, location_id, public_name, official_email, official_phone,
                     office_name, office_address, office_village, office_mandal,
                     office_district, office_state, office_pin_code,
                     office_latitude, office_longitude, office_working_hours
                  )
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+                 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
+                 RETURNING id`,
                 [
                     app.user_id,
                     approvedLocationId,
@@ -886,35 +883,34 @@ export const approveAreaAdminApplication = async (req, res) => {
                     "Mon–Sat, 9:00 AM – 6:00 PM"
                 ]
             );
-            areaAdminId = insAa.insertId;
+            areaAdminId = insAa.rows[0].id;
         }
 
         const cleanNotes = review_notes ? String(review_notes).trim().slice(0, 1000) : null;
         await connection.query(
             `UPDATE area_admin_applications
              SET status = 'APPROVED',
-                 approved_area_admin_id = ?,
-                 approved_location_id = ?,
-                 reviewed_by_super_admin_id = ?,
-                 review_notes = ?,
+                 approved_area_admin_id = $1,
+                 approved_location_id = $2,
+                 reviewed_by_super_admin_id = $3,
+                 review_notes = $4,
                  reviewed_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $5`,
             [areaAdminId, approvedLocationId, req.user.id, cleanNotes, applicationId]
         );
 
         await connection.query(
-            `INSERT INTO account_actions_log (
-                target_user_id, target_role, action_type, reason, performed_by_user_id, performed_by_role
-             ) VALUES (?, 'AREA_ADMIN', 'REACTIVATE', ?, ?, 'SUPER_ADMIN')`,
+            `INSERT INTO dispute_audit_logs (
+                target_user_id, action_type, performed_by_user_id, performed_by_role, details
+             ) VALUES ($1, 'USER_REACTIVATED', $2, 'SUPER_ADMIN', $3)`,
             [
                 app.user_id,
-                `Area Admin application #${applicationId} approved for Location #${approvedLocationId}`,
-                req.user.id
+                req.user.id,
+                `Area Admin application #${applicationId} approved for Location #${approvedLocationId}`
             ]
-        ).catch(() => {});
+        );
 
-        await connection.commit();
-        connection.release();
+        await connection.query("COMMIT");
 
         const areaLabel = [locResolved.geoVillage, locResolved.geoMandal, locResolved.geoDistrict]
             .filter(Boolean)
@@ -956,16 +952,17 @@ export const approveAreaAdminApplication = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
-        connection.release();
         console.error("approveAreaAdminApplication error:", error.message || error);
         return res.status(500).json({
             success: false,
             message: "Failed to approve Area Admin application"
         });
+    } finally {
+        connection.release();
     }
 };
 
@@ -975,47 +972,43 @@ export const approveAreaAdminApplication = async (req, res) => {
  * Access: SUPER_ADMIN only
  */
 export const rejectAreaAdminApplication = async (req, res) => {
-    const connection = await pool.getConnection();
+    const connection = await pool.connect();
     try {
         const applicationId = parsePositiveInt(req.params.applicationId);
         if (!applicationId) {
-            connection.release();
             return res.status(400).json({ success: false, message: "Invalid applicationId" });
         }
 
         const { rejection_reason, reason, can_reapply = true, review_notes } = req.body || {};
         const finalReason = String(rejection_reason || reason || "").trim();
         if (finalReason.length < 5 || finalReason.length > 1000) {
-            connection.release();
             return res.status(400).json({
                 success: false,
                 message: "Rejection reason must be between 5 and 1000 characters"
             });
         }
 
-        const allowReapply = can_reapply === false || can_reapply === "false" || can_reapply === 0 ? 0 : 1;
+        const allowReapply = !(can_reapply === false || can_reapply === "false" || can_reapply === 0);
         const cleanNotes = review_notes ? String(review_notes).trim().slice(0, 1000) : null;
 
-        await connection.beginTransaction();
+        await connection.query("BEGIN");
 
-        const [appRows] = await connection.query(
+        const { rows: appRows } = await connection.query(
             `SELECT aaa.*, u.full_name, u.email, u.status AS user_status
              FROM area_admin_applications aaa
              JOIN users u ON u.id = aaa.user_id
-             WHERE aaa.id = ?
+             WHERE aaa.id = $1
              FOR UPDATE`,
             [applicationId]
         );
         if (appRows.length === 0) {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(404).json({ success: false, message: "Application not found" });
         }
 
         const app = appRows[0];
         if (app.status !== "PENDING_APPROVAL") {
-            await connection.rollback();
-            connection.release();
+            await connection.query("ROLLBACK");
             return res.status(400).json({
                 success: false,
                 message: `Cannot reject an application with current status ${app.status}`
@@ -1025,32 +1018,31 @@ export const rejectAreaAdminApplication = async (req, res) => {
         await connection.query(
             `UPDATE area_admin_applications
              SET status = 'REJECTED',
-                 rejection_reason = ?,
-                 can_reapply = ?,
-                 reviewed_by_super_admin_id = ?,
-                 review_notes = ?,
+                 rejection_reason = $1,
+                 can_reapply = $2,
+                 reviewed_by_super_admin_id = $3,
+                 review_notes = $4,
                  reviewed_at = NOW()
-             WHERE id = ?`,
+             WHERE id = $5`,
             [finalReason, allowReapply, req.user.id, cleanNotes, applicationId]
         );
 
         await connection.query(
             `UPDATE users
              SET status = 'REJECTED',
-                 suspension_reason = ?
-             WHERE id = ?`,
+                 suspension_reason = $1
+             WHERE id = $2`,
             [finalReason, app.user_id]
         );
 
         await connection.query(
-            `INSERT INTO account_actions_log (
-                target_user_id, target_role, action_type, reason, performed_by_user_id, performed_by_role
-             ) VALUES (?, 'AREA_ADMIN', 'WARNING', ?, ?, 'SUPER_ADMIN')`,
-            [app.user_id, `Area Admin application #${applicationId} rejected: ${finalReason}`, req.user.id]
-        ).catch(() => {});
+            `INSERT INTO dispute_audit_logs (
+                target_user_id, action_type, performed_by_user_id, performed_by_role, details
+             ) VALUES ($1, 'USER_WARNING_ISSUED', $2, 'SUPER_ADMIN', $3)`,
+            [app.user_id, req.user.id, `Area Admin application #${applicationId} rejected: ${finalReason}`]
+        );
 
-        await connection.commit();
-        connection.release();
+        await connection.query("COMMIT");
 
         sendAreaAdminApplicationRejectedEmail({
             applicantEmail: app.email,
@@ -1087,16 +1079,17 @@ export const rejectAreaAdminApplication = async (req, res) => {
         });
     } catch (error) {
         try {
-            await connection.rollback();
+            await connection.query("ROLLBACK");
         } catch {
             // ignore
         }
-        connection.release();
         console.error("rejectAreaAdminApplication error:", error.message || error);
         return res.status(500).json({
             success: false,
             message: "Failed to reject Area Admin application"
         });
+    } finally {
+        connection.release();
     }
 };
 
@@ -1106,23 +1099,23 @@ export const rejectAreaAdminApplication = async (req, res) => {
  */
 export const getDriverServiceOverview = async (req, res) => {
     try {
-        const [eqStats] = await pool.query(
-            `SELECT COUNT(*) AS equipment_with_driver,
-                    COALESCE(SUM(driver_count), 0) AS configured_driver_slots
+        const { rows: eqStats } = await pool.query(
+            `SELECT COUNT(*)::int AS equipment_with_driver,
+                    COALESCE(SUM(driver_count), 0)::int AS configured_driver_slots
              FROM equipment
-             WHERE driver_service_available = 1`
+             WHERE driver_service_available = TRUE`
         );
-        const [bkStats] = await pool.query(
-            `SELECT COUNT(*) AS total_driver_bookings,
-                    SUM(status = 'PENDING') AS pending_driver_bookings,
-                    SUM(status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')) AS active_driver_bookings,
-                    SUM(status = 'COMPLETED') AS completed_driver_bookings,
-                    SUM(driver_assignment_status = 'UNAVAILABLE_AFTER_BOOKING') AS unavailable_incidents
+        const { rows: bkStats } = await pool.query(
+            `SELECT COUNT(*)::int AS total_driver_bookings,
+                    COALESCE(SUM(CASE WHEN status = 'PENDING' THEN 1 ELSE 0 END), 0)::int AS pending_driver_bookings,
+                    COALESCE(SUM(CASE WHEN status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS') THEN 1 ELSE 0 END), 0)::int AS active_driver_bookings,
+                    COALESCE(SUM(CASE WHEN status = 'COMPLETED' THEN 1 ELSE 0 END), 0)::int AS completed_driver_bookings,
+                    COALESCE(SUM(CASE WHEN driver_assignment_status = 'UNAVAILABLE_AFTER_BOOKING' THEN 1 ELSE 0 END), 0)::int AS unavailable_incidents
              FROM bookings
              WHERE booking_type = 'EQUIPMENT_WITH_DRIVER'`
         );
-        const [poolCount] = await pool.query(
-            `SELECT COUNT(*) AS active_pool_drivers FROM owner_drivers WHERE is_active = 1`
+        const { rows: poolCount } = await pool.query(
+            `SELECT COUNT(*)::int AS active_pool_drivers FROM owner_drivers WHERE is_active = TRUE`
         );
 
         return res.status(200).json({
