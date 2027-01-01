@@ -18,6 +18,7 @@ import SpeakButton from '../../components/common/SpeakButton'
 import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
 import PickupLocationPicker from '../../components/owner/PickupLocationPicker'
+import DriverServiceFields from '../../components/owner/DriverServiceFields'
 
 export default function AddEquipment() {
   const { user } = useAuth()
@@ -46,6 +47,13 @@ export default function AddEquipment() {
     pickup_latitude: '',
     pickup_longitude: '',
     pickup_location_source: 'MANUAL',
+    driver_service_available: false,
+    driver_charge: '',
+    driver_charge_type: 'PER_DAY',
+    driver_count: 1,
+    driver_available_schedule: '',
+    driver_details: '',
+    driver_unavailable_dates: [],
   })
 
   // Selected media files to upload after creation
@@ -230,6 +238,13 @@ export default function AddEquipment() {
           : 'Please upload at least one photo or video of your equipment before submitting.'
     }
 
+    if (formData.driver_service_available) {
+      const dc = Number(formData.driver_charge)
+      if (!formData.driver_charge || isNaN(dc) || dc <= 0) {
+        newErrors.driver_charge = 'Please enter a valid driver charge greater than 0'
+      }
+    }
+
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -279,6 +294,22 @@ export default function AddEquipment() {
       if (String(formData.pickup_latitude).trim() !== '' && String(formData.pickup_longitude).trim() !== '') {
         submitForm.append('pickup_latitude', String(Number(formData.pickup_latitude)))
         submitForm.append('pickup_longitude', String(Number(formData.pickup_longitude)))
+      }
+
+      submitForm.append('driver_service_available', formData.driver_service_available ? 'true' : 'false')
+      if (formData.driver_service_available) {
+        submitForm.append('driver_charge', String(Number(formData.driver_charge)))
+        submitForm.append('driver_charge_type', formData.driver_charge_type || 'PER_DAY')
+        submitForm.append('driver_count', String(Math.max(1, parseInt(formData.driver_count, 10) || 1)))
+        if (formData.driver_available_schedule.trim()) {
+          submitForm.append('driver_available_schedule', formData.driver_available_schedule.trim())
+        }
+        if (formData.driver_details.trim()) {
+          submitForm.append('driver_details', formData.driver_details.trim())
+        }
+        if (Array.isArray(formData.driver_unavailable_dates) && formData.driver_unavailable_dates.length > 0) {
+          submitForm.append('driver_unavailable_dates', JSON.stringify(formData.driver_unavailable_dates))
+        }
       }
 
       for (const file of selectedFiles) {
@@ -532,7 +563,7 @@ export default function AddEquipment() {
                 placeholder={
                   language === 'te'
                     ? 'హార్స్‌పవర్, డ్రైవర్ అందుబాటులో ఉన్నారా, ఇతర వివరాలు...'
-                    : 'Horsepower, attachments, driver availability...'
+                    : 'Horsepower, attachments, fuel policy...'
                 }
                 value={formData.description}
                 onChange={(e) => setFormData({ ...formData, description: e.target.value })}
@@ -540,6 +571,13 @@ export default function AddEquipment() {
               />
             </div>
           </div>
+
+          {/* Optional Step: Owner-Provided Driver Service */}
+          <DriverServiceFields
+            values={formData}
+            onChange={(next) => setFormData(next)}
+            errors={errors}
+          />
 
           {/* Step 5: Mandatory Media Upload Section */}
           <div className={`p-4 rounded-2xl border space-y-3 ${errors.media ? 'bg-red-50/50 border-red-300' : 'bg-slate-50/70 border-slate-200'}`}>

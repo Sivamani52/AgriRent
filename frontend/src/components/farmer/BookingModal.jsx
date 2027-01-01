@@ -7,12 +7,12 @@ import {
   Loader2,
   Tractor,
   Clock,
-  ShieldCheck,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useLanguage from '../../hooks/useLanguage'
 import bookingService from '../../services/bookingService'
 import BookingProgressSteps from './BookingProgressSteps'
+import BookingDriverSelector from './BookingDriverSelector'
 
 export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) {
   const { language, t } = useLanguage()
@@ -36,6 +36,8 @@ export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) 
 
   const [startDate, setStartDate] = useState(tomorrowStr)
   const [endDate, setEndDate] = useState('')
+  const [bookingType, setBookingType] = useState('EQUIPMENT_ONLY')
+  const [availabilitySnapshot, setAvailabilitySnapshot] = useState(null)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState(null)
   const [bookingSuccessData, setBookingSuccessData] = useState(null)
@@ -97,6 +99,7 @@ export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) 
         equipment_id: equipment.id,
         start_date: startDate,
         end_date: endDate,
+        booking_type: bookingType,
       })
 
       if (res.success && res.data) {
@@ -165,9 +168,25 @@ export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) 
 
             <div className="p-4 bg-[#f0fdf4] rounded-2xl border border-green-200 text-left space-y-2 text-sm">
               <div className="flex justify-between">
+                <span className="text-slate-600">Booking Type:</span>
+                <span className="font-bold text-[#166534]">
+                  {bookingSuccessData.bookingType === 'EQUIPMENT_WITH_DRIVER'
+                    ? 'Equipment with Driver'
+                    : 'Equipment Only'}
+                </span>
+              </div>
+              <div className="flex justify-between">
                 <span className="text-slate-600">{language === 'te' ? 'మొత్తం రోజులు' : 'Total Days'}:</span>
                 <span className="font-bold text-slate-900">{bookingSuccessData.rentalDays || rentalCalculation?.days}</span>
               </div>
+              {Number(bookingSuccessData.driverChargeAmount || 0) > 0 && (
+                <div className="flex justify-between">
+                  <span className="text-slate-600">Driver Charge:</span>
+                  <span className="font-bold text-slate-900">
+                    + ₹{Number(bookingSuccessData.driverChargeAmount).toLocaleString('en-IN')}
+                  </span>
+                </div>
+              )}
               <div className="flex justify-between">
                 <span className="text-slate-600">{t('booking.modal.totalPrice')}:</span>
                 <span className="font-bold text-slate-900">₹{Number(bookingSuccessData.totalAmount || rentalCalculation?.totalAmount).toLocaleString('en-IN')}</span>
@@ -238,29 +257,14 @@ export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) 
             </div>
 
             {rentalCalculation && (
-              <div className="p-4 bg-[#f0fdf4] border border-green-200 rounded-2xl space-y-2.5 text-sm">
-                <div className="flex justify-between text-slate-700">
-                  <span>{language === 'te' ? 'అద్దె రోజులు' : 'Rental Days'}:</span>
-                  <span className="font-bold text-slate-900">{rentalCalculation.days}</span>
-                </div>
-                <div className="flex justify-between text-slate-900 pt-2 border-t border-green-200">
-                  <span className="font-bold">{t('booking.modal.totalPrice')}:</span>
-                  <span className="font-black text-lg">
-                    ₹{rentalCalculation.totalAmount.toLocaleString('en-IN')}
-                  </span>
-                </div>
-                <div className="flex justify-between text-[#14532d] font-bold bg-green-100/80 p-3 rounded-xl">
-                  <span className="flex items-center gap-1.5 text-xs sm:text-sm">
-                    <ShieldCheck className="w-4 h-4 text-[#166534] shrink-0" />
-                    <span>{t('booking.modal.advance20')}:</span>
-                  </span>
-                  <span className="shrink-0 ml-2">₹{rentalCalculation.advanceAmount.toLocaleString('en-IN')}</span>
-                </div>
-                <div className="flex justify-between text-xs text-slate-600">
-                  <span>{t('booking.modal.remaining80')}:</span>
-                  <span className="font-semibold">₹{rentalCalculation.remainingAmount.toLocaleString('en-IN')}</span>
-                </div>
-              </div>
+              <BookingDriverSelector
+                equipmentId={equipment.id}
+                startDate={startDate}
+                endDate={endDate}
+                selectedType={bookingType}
+                onSelectType={setBookingType}
+                onAvailabilityChange={setAvailabilitySnapshot}
+              />
             )}
 
             <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 flex items-start space-x-2">
@@ -284,7 +288,11 @@ export default function BookingModal({ equipment, isOpen, onClose, onSuccess }) 
 
               <button
                 type="submit"
-                disabled={isSubmitting || !rentalCalculation}
+                disabled={
+                  isSubmitting ||
+                  !rentalCalculation ||
+                  (availabilitySnapshot && !availabilitySnapshot.equipmentAvailable)
+                }
                 className="px-6 py-3 bg-[#166534] hover:bg-[#14532d] text-white rounded-xl text-sm font-extrabold transition-all shadow-xs flex items-center space-x-2 disabled:bg-slate-300 disabled:cursor-not-allowed min-h-[46px] cursor-pointer"
               >
                 {isSubmitting ? (

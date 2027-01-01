@@ -113,6 +113,9 @@ export default function FarmerDashboard() {
       collections: bookings.filter((b) => b.status === 'CONFIRMED').length,
       inUse: bookings.filter((b) => b.status === 'IN_PROGRESS').length,
       returnPending: bookings.filter((b) => b.status === 'IN_PROGRESS').length,
+      completedRentals: bookings.filter((b) => b.status === 'COMPLETED').length,
+      pendingPayments: bookings.filter((b) => b.status === 'ACCEPTED').length,
+      driverBookings: bookings.filter((b) => b.booking_type === 'EQUIPMENT_WITH_DRIVER').length,
     }
   }, [bookings])
 
@@ -204,6 +207,9 @@ export default function FarmerDashboard() {
     { label: t('farmer.summary.collections'), count: summary.collections, to: '/farmer/inspections', tone: 'bg-emerald-50 border-emerald-200 text-emerald-900' },
     { label: t('farmer.summary.inUse'), count: summary.inUse, to: '/farmer/bookings?status=active', tone: 'bg-green-50 border-green-300 text-[#14532d]' },
     { label: t('farmer.summary.returnPending'), count: summary.returnPending, to: '/farmer/inspections', tone: 'bg-purple-50 border-purple-200 text-purple-900' },
+    { label: language === 'te' ? 'డ్రైవర్ బుకింగ్‌లు' : 'Driver Bookings', count: summary.driverBookings, to: '/farmer/bookings', tone: 'bg-sky-50 border-sky-200 text-sky-900' },
+    { label: language === 'te' ? 'పూర్తయిన అద్దెలు' : 'Completed Rentals', count: summary.completedRentals, to: '/farmer/bookings?status=completed', tone: 'bg-slate-50 border-slate-200 text-slate-800' },
+    { label: language === 'te' ? 'పెండింగ్ చెల్లింపులు' : 'Pending Payments', count: summary.pendingPayments, to: '/farmer/payments', tone: 'bg-rose-50 border-rose-200 text-rose-900' },
   ]
 
   const acceptedBookings = useMemo(
@@ -239,6 +245,20 @@ export default function FarmerDashboard() {
 
   const farmerActionAlerts = useMemo(() => {
     const alerts = []
+    const driverUnavailableBks = bookings.filter(
+      (b) => b.driver_assignment_status === 'UNAVAILABLE_AFTER_BOOKING'
+    )
+    if (driverUnavailableBks.length > 0) {
+      alerts.push({
+        id: 'driver-unavail-action',
+        priority: 'HIGH',
+        title: `Driver Unavailable Action Required (#BK-${driverUnavailableBks[0].booking_id || driverUnavailableBks[0].id})`,
+        message:
+          'Owner reported the assigned driver became unavailable. Choose Equipment Only (without driver fee) or Cancel Booking.',
+        to: '/farmer/bookings',
+        ctaLabel: 'Choose Option',
+      })
+    }
     const payDue = bookings.filter((b) => b.status === 'ACCEPTED' && b.latest_payment_status !== 'PAYMENT_PENDING')
     if (payDue.length > 0) {
       alerts.push({

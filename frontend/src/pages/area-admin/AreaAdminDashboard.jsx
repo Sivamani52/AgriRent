@@ -150,6 +150,7 @@ export default function AreaAdminDashboard() {
       assistedRejectedCount: bookings.filter(
         (b) => (b.booking_source === 'AREA_ADMIN_ASSISTED' || Boolean(b.assisted_by_user_id)) && b.status === 'REJECTED'
       ).length,
+      driverBookingsCount: bookings.filter((b) => b.booking_type === 'EQUIPMENT_WITH_DRIVER').length,
       pendingRequests,
       activeRentals,
       completedRentals,
@@ -272,6 +273,18 @@ export default function AreaAdminDashboard() {
                   message: 'Review booking evidence and notes or escalate unresolved issues.',
                   to: '/area-admin/complaints',
                   ctaLabel: 'Review Problems',
+                },
+              ]
+            : []),
+          ...(metrics.driverBookingsCount > 0
+            ? [
+                {
+                  id: 'aa-driver-bookings',
+                  priority: 'INFO',
+                  title: `Local Driver-Assisted Bookings (${metrics.driverBookingsCount})`,
+                  message: 'Monitor Equipment + Driver bookings within your authorized jurisdiction.',
+                  to: '/area-admin/bookings',
+                  ctaLabel: 'Monitor Bookings',
                 },
               ]
             : []),

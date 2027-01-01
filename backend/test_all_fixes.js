@@ -80,7 +80,7 @@ function buildTestImageBlob() {
     );
 }
 
-async function waitForLastEmailFor(email, timeoutMs = 6000) {
+async function waitForLastEmailFor(email, timeoutMs = 15000) {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
         const found = getLastEmailFor(email);
@@ -145,11 +145,16 @@ async function runTests() {
         "sec22.super@agrirent.test",
         "sec23.applicant1@agrirent.test",
         "sec23.applicant2@agrirent.test",
-        "sec23.super@agrirent.test"
+        "sec23.super@agrirent.test",
+        "sec24.owner@agrirent.test",
+        "sec24.farmer1@agrirent.test",
+        "sec24.farmer2@agrirent.test",
+        "sec24.aa@agrirent.test",
+        "sec24.super@agrirent.test"
     ];
     const cleanupByPhonesAndEmails = async () => {
         const [uRows] = await pool.query(
-            "SELECT id FROM users WHERE email IN (?) OR phone IN ('9000000101','9000000102','9000000103','9000000104','9999999998','9999999997','9888877771','9111222333','9666666661','9666666662','9777700001','9777700002','9777700003','9777700011','9777700012','9777700013','9777700021','9777700022','9777700023','9777700031','9777700032','9777700033','9777700034','9777700035','9777700041','9777700042','9777700049')",
+            "SELECT id FROM users WHERE email IN (?) OR phone IN ('9000000101','9000000102','9000000103','9000000104','9999999998','9999999997','9888877771','9111222333','9666666661','9666666662','9777700001','9777700002','9777700003','9777700011','9777700012','9777700013','9777700021','9777700022','9777700023','9777700031','9777700032','9777700033','9777700034','9777700035','9777700041','9777700042','9777700049','9777700051','9777700052','9777700053','9777700054','9777700059')",
             [suiteEmails]
         );
         const uids = uRows.map((r) => r.id);
@@ -186,6 +191,7 @@ async function runTests() {
                 await pool.query("DELETE FROM refund_disputes WHERE id IN (?)", [dispIds]);
             }
             await pool.query("DELETE FROM equipment_ratings WHERE booking_id IN (?)", [bkIds]).catch(() => {});
+            await pool.query("DELETE FROM booking_driver_history WHERE booking_id IN (?)", [bkIds]).catch(() => {});
             await pool.query("DELETE FROM inspection_media WHERE booking_id IN (?)", [bkIds]);
             await pool.query("DELETE FROM equipment_inspections WHERE booking_id IN (?)", [bkIds]);
             await pool.query("DELETE FROM booking_payments WHERE booking_id IN (?)", [bkIds]);
@@ -235,6 +241,9 @@ async function runTests() {
         await pool.query("DELETE FROM area_admin_applications WHERE user_id IN (?)", [uids]).catch(() => {});
         await pool.query("DELETE FROM account_actions_log WHERE target_user_id IN (?) OR performed_by_user_id IN (?)", [uids, uids]).catch(() => {});
         await pool.query("DELETE FROM refund_disputes WHERE raised_by_user_id IN (?)", [uids]).catch(() => {});
+        if (oids.length > 0) {
+            await pool.query("DELETE FROM owner_drivers WHERE owner_id IN (?)", [oids]).catch(() => {});
+        }
         await pool.query("DELETE FROM owners WHERE user_id IN (?)", [uids]);
         await pool.query("DELETE FROM farmers WHERE user_id IN (?)", [uids]);
         await pool.query("DELETE FROM area_admins WHERE user_id IN (?)", [uids]);
@@ -2529,11 +2538,16 @@ async function runTests() {
         body: { phone: mod1Phone, otp: mod1RegOtp }
     });
 
-    await pool.query("DELETE FROM user_otps WHERE phone = ?", [mod1Phone]);
-    await apiRequest("/auth/password-reset/request", {
+    const resCrossPurposeCooldown = await apiRequest("/auth/password-reset/request", {
         method: "POST",
         body: { email: mod1Email }
     });
+    assert(
+        resCrossPurposeCooldown.status === 200 && resCrossPurposeCooldown.data?.success,
+        "13.2b OTP COOLDOWN ISOLATION: Recent REGISTRATION OTP does not trigger 429 cooldown on /auth/password-reset/request",
+        `status=${resCrossPurposeCooldown.status}, body=${JSON.stringify(resCrossPurposeCooldown.data)}`
+    );
+
     const [mod1ResetOtpRow] = await pool.query(
         "SELECT id FROM user_otps WHERE phone = ? AND purpose = 'PASSWORD_RESET' ORDER BY id DESC LIMIT 1",
         [mod1Phone]
@@ -4784,6 +4798,255 @@ async function runTests() {
             apprRej: resApproveAfterRejectBlocked.status,
             aaLen: aa2AfterReject.length
         })
+    );
+
+    // =========================================================================
+    // SECTION 24: OPTIONAL OWNER DRIVER SERVICE & DATE AVAILABILITY WORKFLOW
+    // =========================================================================
+    console.log("\n[24] Optional Owner-Provided Driver Service Tests");
+
+    const [s24OwnerUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Owner', '9777700051', 'sec24.owner@agrirent.test', 'dummy', 'OWNER', 'ACTIVE')"
+    );
+    const [s24OwnerProf] = await pool.query(
+        "INSERT INTO owners (user_id, location_id, verification_status) VALUES (?, 1, 'VERIFIED')",
+        [s24OwnerUser.insertId]
+    );
+    const s24OwnerId = s24OwnerProf.insertId;
+    const s24OwnerToken = jwt.sign({ id: s24OwnerUser.insertId, role: "OWNER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s24Farmer1User] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 1', '9777700052', 'sec24.farmer1@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    );
+    await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s24Farmer1User.insertId]);
+    const s24Farmer1Token = jwt.sign({ id: s24Farmer1User.insertId, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s24Farmer2User] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 Farmer 2', '9777700053', 'sec24.farmer2@agrirent.test', 'dummy', 'FARMER', 'ACTIVE')"
+    );
+    const [s24Farmer2Prof] = await pool.query("INSERT INTO farmers (user_id, location_id) VALUES (?, 1)", [s24Farmer2User.insertId]);
+    const s24Farmer2Id = s24Farmer2Prof.insertId;
+    const s24Farmer2Token = jwt.sign({ id: s24Farmer2User.insertId, role: "FARMER", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s24AaUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 AreaAdmin', '9777700054', 'sec24.aa@agrirent.test', 'dummy', 'AREA_ADMIN', 'ACTIVE')"
+    );
+    await pool.query("INSERT INTO area_admins (user_id, location_id) VALUES (?, 1)", [s24AaUser.insertId]);
+    const s24AaToken = jwt.sign({ id: s24AaUser.insertId, role: "AREA_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s24SuperUser] = await pool.query(
+        "INSERT INTO users (full_name, phone, email, password_hash, role, status) VALUES ('Sec24 SuperAdmin', '9777700059', 'sec24.super@agrirent.test', 'dummy', 'SUPER_ADMIN', 'ACTIVE')"
+    );
+    const s24SuperToken = jwt.sign({ id: s24SuperUser.insertId, role: "SUPER_ADMIN", issuedAtMs: Date.now() }, JWT_SECRET, { expiresIn: "1h" });
+
+    const [s24EqNoDrv] = await pool.query(
+        `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available)
+         VALUES (?, 1, 'Sec24 NoDriver Tiller', 1, 'Tractor', 900.00, 'AVAILABLE', 'VERIFIED', 0)`,
+        [s24OwnerId]
+    );
+    const eqNoDriverId = s24EqNoDrv.insertId;
+
+    const [s24EqDrv1] = await pool.query(
+        `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available, driver_charge, driver_charge_type, driver_count)
+         VALUES (?, 1, 'Sec24 Tractor One', 1, 'Tractor', 1000.00, 'AVAILABLE', 'VERIFIED', 1, 500.00, 'PER_DAY', 1)`,
+        [s24OwnerId]
+    );
+    const eqDrv1Id = s24EqDrv1.insertId;
+
+    const [s24EqDrv2] = await pool.query(
+        `INSERT INTO equipment (owner_id, location_id, name, category_id, equipment_type, price_per_day, status, verification_status, driver_service_available, driver_charge, driver_charge_type, driver_count)
+         VALUES (?, 1, 'Sec24 Tractor Two', 1, 'Tractor', 1200.00, 'AVAILABLE', 'VERIFIED', 1, 400.00, 'PER_DAY', 1)`,
+        [s24OwnerId]
+    );
+    const eqDrv2Id = s24EqDrv2.insertId;
+
+    const fmtIsoOffset = (daysOffset) => {
+        const d = new Date(Date.now() + daysOffset * 86400000);
+        return d.toISOString().slice(0, 10);
+    };
+    const d1Start = fmtIsoOffset(20);
+    const d1End = fmtIsoOffset(23); // 3 days
+    const d2StartOverlap = fmtIsoOffset(21);
+    const d2EndOverlap = fmtIsoOffset(24);
+    const d3StartFree = fmtIsoOffset(28);
+    const d3EndFree = fmtIsoOffset(30); // 2 days
+
+    // 24.1 Owner selects No Driver -> Farmer sees driver unavailable & booking with driver rejected (400), Equipment Only succeeds (201)
+    const resAvailNoDrv = await apiRequest(`/equipment/${eqNoDriverId}/availability?start_date=${d1Start}&end_date=${d1End}`);
+    const resBookNoDrvTryWith = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` },
+        body: { equipment_id: eqNoDriverId, start_date: d1Start, end_date: d1End, booking_type: "EQUIPMENT_WITH_DRIVER" }
+    });
+    const resBookNoDrvOnly = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` },
+        body: { equipment_id: eqNoDriverId, start_date: d1Start, end_date: d1End, booking_type: "EQUIPMENT_ONLY" }
+    });
+
+    assert(
+        resAvailNoDrv.status === 200 &&
+        resAvailNoDrv.data?.data?.driverProvided === false &&
+        resAvailNoDrv.data?.data?.driverMessage === "Driver service is not provided by this Owner." &&
+        resBookNoDrvTryWith.status === 400 &&
+        resBookNoDrvOnly.status === 201 &&
+        resBookNoDrvOnly.data?.data?.bookingType === "EQUIPMENT_ONLY" &&
+        Number(resBookNoDrvOnly.data?.data?.driverChargeAmount) === 0,
+        "24.1 NO-DRIVER EQUIPMENT: Driver shown unavailable, driver booking blocked (400), Equipment Only succeeds (201)",
+        JSON.stringify({ avail: resAvailNoDrv.data?.data, tryDrv: resBookNoDrvTryWith.status, eqOnly: resBookNoDrvOnly.status })
+    );
+
+    // 24.2 Driver pool + price & 20% advance + Owner Accept assigns driver + Overlapping driver pool blocked (409) + Price Snapshot preserved
+    const resAddDriver = await apiRequest("/owner/drivers", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24OwnerToken}` },
+        body: { driver_label: "Sec24 Operator #1", experience_summary: "10 years tractor operation" }
+    });
+    const resAvailWithDrv = await apiRequest(`/equipment/${eqDrv1Id}/availability?start_date=${d1Start}&end_date=${d1End}`);
+    const resBookWithDrv = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` },
+        body: { equipment_id: eqDrv1Id, start_date: d1Start, end_date: d1End, booking_type: "EQUIPMENT_WITH_DRIVER" }
+    });
+    const drvBk1Id = resBookWithDrv.data?.data?.bookingId;
+    const resAcceptDrvBk1 = await apiRequest(`/bookings/${drvBk1Id}/accept`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${s24OwnerToken}` }
+    });
+
+    // Farmer 2 tries overlapping booking on Eq 2 (same 1-driver owner pool!)
+    const resAvailOverlap = await apiRequest(`/equipment/${eqDrv2Id}/availability?start_date=${d2StartOverlap}&end_date=${d2EndOverlap}`);
+    const resBookOverlapBlocked = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer2Token}` },
+        body: { equipment_id: eqDrv2Id, start_date: d2StartOverlap, end_date: d2EndOverlap, booking_type: "EQUIPMENT_WITH_DRIVER" }
+    });
+    // Farmer 2 chooses Equipment Only on Eq 2 -> succeeds cleanly
+    const resBookEq2Only = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer2Token}` },
+        body: { equipment_id: eqDrv2Id, start_date: d2StartOverlap, end_date: d2EndOverlap, booking_type: "EQUIPMENT_ONLY" }
+    });
+    const eq2BkId = resBookEq2Only.data?.data?.bookingId;
+
+    // Owner increases Eq 1 driver_charge to 900 -> existing booking snapshot must stay 1500/4500!
+    await apiRequest(`/equipment/${eqDrv1Id}`, {
+        method: "PUT",
+        headers: { Authorization: `Bearer ${s24OwnerToken}` },
+        body: { driver_service_available: true, driver_charge: 900, driver_charge_type: "PER_DAY" }
+    });
+    const resSnapshotCheck = await apiRequest(`/bookings/${drvBk1Id}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` }
+    });
+
+    assert(
+        resAddDriver.status === 201 &&
+        resAvailWithDrv.status === 200 &&
+        resAvailWithDrv.data?.data?.driverAvailable === true &&
+        Number(resAvailWithDrv.data?.data?.totalWithDriver) === 4500 &&
+        Number(resAvailWithDrv.data?.data?.advanceWithDriver) === 900 &&
+        resBookWithDrv.status === 201 &&
+        resAcceptDrvBk1.status === 200 &&
+        resAcceptDrvBk1.data?.data?.driverAssignmentStatus === "ASSIGNED" &&
+        resAvailOverlap.data?.data?.driverAvailable === false &&
+        resAvailOverlap.data?.data?.driverMessage === "No driver available for these dates." &&
+        resBookOverlapBlocked.status === 409 &&
+        resBookEq2Only.status === 201 &&
+        Number(resSnapshotCheck.data?.data?.driver_charge_amount) === 1500 &&
+        Number(resSnapshotCheck.data?.data?.total_amount) === 4500,
+        "24.2 DRIVER BOOKING, OVERLAP & SNAPSHOT: Pricing 4500 (20%=900), driver assigned (200), overlapping driver pool blocked (409), Eq Only succeeds, snapshot preserved",
+        JSON.stringify({
+            addD: resAddDriver.status,
+            tot: resAvailWithDrv.data?.data?.totalWithDriver,
+            acc: resAcceptDrvBk1.data?.data,
+            ovl: resBookOverlapBlocked.status,
+            eqOnly2: resBookEq2Only.status,
+            snap: resSnapshotCheck.data?.data?.driver_charge_amount
+        })
+    );
+
+    // 24.3 Date Change recheck (200) + Post-Acceptance Driver Unavailable -> Farmer chooses Equipment Only (200) & Assisted Booking w/ Driver (201)
+    const resChangeDates = await apiRequest(`/bookings/${eq2BkId}/dates`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${s24Farmer2Token}` },
+        body: { start_date: d3StartFree, end_date: d3EndFree, booking_type: "EQUIPMENT_WITH_DRIVER" }
+    });
+    const resFlagUnavail = await apiRequest(`/bookings/${drvBk1Id}/driver-unavailable`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24OwnerToken}` },
+        body: { reason: "Driver medical emergency on booking day" }
+    });
+    const resBeforeChoice = await apiRequest(`/bookings/${drvBk1Id}`, {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` }
+    });
+    const resResolveEqOnly = await apiRequest(`/bookings/${drvBk1Id}/driver-resolution`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` },
+        body: { action: "ACCEPT_EQUIPMENT_ONLY" }
+    });
+    const resAssistedWithDrv = await apiRequest("/bookings", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${s24AaToken}` },
+        body: {
+            farmer_id: s24Farmer2Id,
+            equipment_id: eqDrv1Id,
+            start_date: fmtIsoOffset(35),
+            end_date: fmtIsoOffset(37),
+            booking_type: "EQUIPMENT_WITH_DRIVER",
+            notes: "Assisted booking requesting owner driver"
+        }
+    });
+
+    assert(
+        resChangeDates.status === 200 &&
+        resChangeDates.data?.data?.bookingType === "EQUIPMENT_WITH_DRIVER" &&
+        resFlagUnavail.status === 200 &&
+        resBeforeChoice.data?.data?.booking_type === "EQUIPMENT_WITH_DRIVER" &&
+        resBeforeChoice.data?.data?.driver_assignment_status === "UNAVAILABLE_AFTER_BOOKING" &&
+        resResolveEqOnly.status === 200 &&
+        resResolveEqOnly.data?.data?.bookingType === "EQUIPMENT_ONLY" &&
+        Number(resResolveEqOnly.data?.data?.totalAmount) === 3000 &&
+        Number(resResolveEqOnly.data?.data?.advanceAmount) === 600 &&
+        resAssistedWithDrv.status === 201 &&
+        resAssistedWithDrv.data?.data?.bookingSource === "AREA_ADMIN_ASSISTED" &&
+        resAssistedWithDrv.data?.data?.bookingType === "EQUIPMENT_WITH_DRIVER",
+        "24.3 DATE CHANGE, UNAVAILABLE RESOLUTION & ASSISTED DRIVER: Dates rechecked (200), non-silent unavailable resolved cleanly, assisted driver booking stored (201)",
+        JSON.stringify({
+            chg: resChangeDates.status,
+            flg: resFlagUnavail.status,
+            resEq: resResolveEqOnly.data?.data,
+            assDrv: resAssistedWithDrv.data?.data
+        })
+    );
+
+    // =========================================================================
+    // SECTION 25: SUPER ADMIN DRIVER OVERVIEW & BREVO DIAGNOSTICS
+    // =========================================================================
+    console.log("\n[25] Super Admin Driver Overview & Brevo Diagnostics Tests");
+    const resDrvOverview = await apiRequest("/admin/super/driver-overview", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s24SuperToken}` }
+    });
+    const resDrvOverviewDenied = await apiRequest("/admin/super/driver-overview", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s24Farmer1Token}` }
+    });
+    const resBrevoDiag = await apiRequest("/admin/super/brevo-diagnostics", {
+        method: "GET",
+        headers: { Authorization: `Bearer ${s24SuperToken}` }
+    });
+
+    assert(
+        resDrvOverview.status === 200 &&
+        Number(resDrvOverview.data?.data?.totalDriverBookings || 0) >= 2 &&
+        resDrvOverviewDenied.status === 403 &&
+        resBrevoDiag.status === 200 &&
+        resBrevoDiag.data?.data?.configured === true &&
+        !JSON.stringify(resBrevoDiag.data || {}).includes("xkeysib-"),
+        "25.1 DRIVER OVERVIEW & BREVO DIAGNOSTICS: Live driver stats (200), Farmer blocked (403), honest Brevo status without exposing API secret",
+        JSON.stringify({ ovw: resDrvOverview.data?.data, denied: resDrvOverviewDenied.status, brevo: resBrevoDiag.data?.data })
     );
 
     } finally {

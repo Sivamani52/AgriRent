@@ -11,7 +11,12 @@ import {
     searchEquipment,
     getEquipmentByOwner,
     getPendingVerificationEquipment,
-    getEquipmentLocationHistory
+    getEquipmentLocationHistory,
+    checkEquipmentAvailability,
+    getOwnerDrivers,
+    createOwnerDriver,
+    updateOwnerDriver,
+    deleteOwnerDriver
 } from "../controllers/equipmentController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
 import { uploadMedia } from "../middleware/uploadMiddleware.js";
@@ -45,10 +50,42 @@ router.get(
     getEquipmentByOwner
 );
 
+// Public route: Date-based equipment + optional driver availability check
+router.get(
+    "/equipment/:equipmentId/availability",
+    checkEquipmentAvailability
+);
+
 // Public route: Single equipment details by ID
 router.get(
     "/equipment/:equipmentId",
     getEquipmentById
+);
+
+// Owner Driver Pool Management Routes
+router.get(
+    "/owner/drivers",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    getOwnerDrivers
+);
+router.post(
+    "/owner/drivers",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    createOwnerDriver
+);
+router.put(
+    "/owner/drivers/:driverId",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    updateOwnerDriver
+);
+router.delete(
+    "/owner/drivers/:driverId",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    deleteOwnerDriver
 );
 
 // Protected routes: Equipment registration, modification, deletion

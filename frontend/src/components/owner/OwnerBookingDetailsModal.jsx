@@ -1,3 +1,4 @@
+import { useState, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 import {
   X,
@@ -8,7 +9,11 @@ import {
   CheckCircle2,
   AlertCircle,
   ClipboardCheck,
+  Users,
 } from 'lucide-react'
+import toast from 'react-hot-toast'
+import bookingService from '../../services/bookingService'
+import equipmentService from '../../services/equipmentService'
 
 export default function OwnerBookingDetailsModal({
   booking,
@@ -17,7 +22,65 @@ export default function OwnerBookingDetailsModal({
   onAcceptClick,
   onRejectClick,
 }) {
+  const [drivers, setDrivers] = useState([])
+  const [selectedDriverId, setSelectedDriverId] = useState('')
+  const [unavailReason, setUnavailReason] = useState('')
+  const [showUnavailBox, setShowUnavailBox] = useState(false)
+  const [busyAction, setBusyAction] = useState(false)
+
+  const bookingId = booking?.booking_id || booking?.id
+
+  useEffect(() => {
+    let isMounted = true
+    if (isOpen && booking?.booking_type === 'EQUIPMENT_WITH_DRIVER') {
+      equipmentService
+        .getOwnerDrivers()
+        .then((res) => {
+          if (isMounted && res?.success && Array.isArray(res.data)) {
+            setDrivers(res.data)
+            setSelectedDriverId(booking.assigned_driver_id ? String(booking.assigned_driver_id) : '')
+          }
+        })
+        .catch(() => {})
+    }
+    return () => {
+      isMounted = false
+    }
+  }, [isOpen, booking?.booking_type, booking?.assigned_driver_id])
+
   if (!isOpen || !booking) return null
+
+  const handleAssignDriver = async () => {
+    if (!selectedDriverId || busyAction) return
+    try {
+      setBusyAction(true)
+      const res = await bookingService.assignBookingDriver(bookingId, selectedDriverId)
+      toast.success(res?.message || 'Driver updated cleanly')
+      onClose()
+    } catch (err) {
+      toast.error(err?.message || 'Failed to assign driver')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleFlagUnavailable = async () => {
+    if (!unavailReason.trim() || busyAction) {
+      toast.error('Please enter why the driver became unavailable')
+      return
+    }
+    try {
+      setBusyAction(true)
+      const res = await bookingService.reportDriverUnavailable(bookingId, unavailReason.trim())
+      toast.success(res?.message || 'Farmer notified about driver availability')
+      setShowUnavailBox(false)
+      onClose()
+    } catch (err) {
+      toast.error(err?.message || 'Failed to report driver unavailability')
+    } finally {
+      setBusyAction(false)
+    }
+  }
 
   const getStatusBadge = (status) => {
     switch (status) {
@@ -69,7 +132,6 @@ export default function OwnerBookingDetailsModal({
 
   const badgeMeta = getStatusBadge(booking.status)
   const isPending = booking.status === 'PENDING'
-  const bookingId = booking.booking_id || booking.id
 
   const formatDate = (dateStr) => {
     if (!dateStr) return 'N/A'
@@ -177,11 +239,27 @@ export default function OwnerBookingDetailsModal({
           {/* Financial Breakdown */}
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
             <div className="flex justify-between text-slate-600">
+              <span>Booking Type:</span>
+              <span className="font-bold text-[#166534]">
+                {booking.booking_type === 'EQUIPMENT_WITH_DRIVER'
+                  ? 'Equipment with Driver'
+                  : 'Equipment Only'}
+              </span>
+            </div>
+            <div className="flex justify-between text-slate-600">
               <span>Daily Rental Rate:</span>
               <span className="font-semibold text-slate-900">
                 ₹{Number(booking.price_per_day || 0).toLocaleString('en-IN')} / day
               </span>
             </div>
+            {Number(booking.driver_charge_amount || 0) > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>Driver Service Charge:</span>
+                <span className="font-semibold text-[#166534]">
+                  + ₹{Number(booking.driver_charge_amount).toLocaleString('en-IN')}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-slate-600">
               <span>Total Rental Amount:</span>
               <span className="font-bold text-slate-900">
@@ -193,6 +271,88 @@ export default function OwnerBookingDetailsModal({
               <span>₹{Number(booking.advance_amount || 0).toLocaleString('en-IN')}</span>
             </div>
           </div>
+
+          {/* Driver Management for Accepted/Confirmed Driver Bookings */}
+          {booking.booking_type === 'EQUIPMENT_WITH_DRIVER' && (
+            <div className="p-3.5 rounded-2xl bg-[#f0fdf4] border border-green-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-[#166534] flex items-center gap-1.5">
+                  <Users className="w-4 h-4" />
+                  Driver Assignment Status
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-white text-[#166534] border border-green-200 font-bold text-[10px]">
+                  {booking.driver_assigned_label || booking.driver_assignment_status || 'PENDING_ASSIGNMENT'}
+                </span>
+              </div>
+
+              {['ACCEPTED', 'CONFIRMED'].includes(booking.status) &&
+                booking.driver_assignment_status !== 'UNAVAILABLE_AFTER_BOOKING' && (
+                  <div className="space-y-2 pt-1">
+                    {drivers.length > 0 && (
+                      <div className="flex items-center gap-2">
+                        <select
+                          value={selectedDriverId}
+                          onChange={(e) => setSelectedDriverId(e.target.value)}
+                          className="flex-1 px-2.5 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+                        >
+                          <option value="">Select Driver from Pool</option>
+                          {drivers.map((d) => (
+                            <option key={d.id} value={String(d.id)}>
+                              {d.driver_label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={busyAction || !selectedDriverId}
+                          onClick={handleAssignDriver}
+                          className="px-3 py-1.5 rounded-xl bg-[#166534] text-white text-xs font-bold"
+                        >
+                          Update Driver
+                        </button>
+                      </div>
+                    )}
+
+                    {!showUnavailBox ? (
+                      <button
+                        type="button"
+                        onClick={() => setShowUnavailBox(true)}
+                        className="text-xs font-bold text-red-700 hover:underline cursor-pointer"
+                      >
+                        Report Driver Unavailable (Notify Farmer)
+                      </button>
+                    ) : (
+                      <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 space-y-2">
+                        <input
+                          type="text"
+                          value={unavailReason}
+                          onChange={(e) => setUnavailReason(e.target.value)}
+                          placeholder="Reason driver became unavailable..."
+                          className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-red-300 bg-white"
+                        />
+                        <div className="flex justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => setShowUnavailBox(false)}
+                            className="px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-xs"
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyAction}
+                            onClick={handleFlagUnavailable}
+                            className="px-3 py-1 rounded-lg bg-red-600 text-white text-xs font-bold"
+                          >
+                            Confirm &amp; Notify Farmer
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
+            </div>
+          )}
 
           {/* Cancellation or rejection note */}
           {booking.cancellation_reason && (

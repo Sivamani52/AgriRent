@@ -23,6 +23,7 @@ import areaAdminService from '../../services/areaAdminService'
 import equipmentService from '../../services/equipmentService'
 import LoadingSpinner from '../../components/common/LoadingSpinner'
 import { StarRatingDisplay } from '../../components/common/StarRating'
+import BookingDriverSelector from '../../components/farmer/BookingDriverSelector'
 
 const DELIVERY_PREFS = [
   { value: 'SELF_PICKUP', label: 'Farmer Picks Up from Equipment Location' },
@@ -60,6 +61,8 @@ export default function AssistedBookings() {
   const minDate = useMemo(() => new Date().toISOString().split('T')[0], [])
   const [startDate, setStartDate] = useState('')
   const [endDate, setEndDate] = useState('')
+  const [bookingType, setBookingType] = useState('EQUIPMENT_ONLY')
+  const [availabilitySnapshot, setAvailabilitySnapshot] = useState(null)
   const [deliveryPreference, setDeliveryPreference] = useState('SELF_PICKUP')
   const [notes, setNotes] = useState('')
 
@@ -183,25 +186,69 @@ export default function AssistedBookings() {
 
   const calculations = useMemo(() => {
     if (!startDate || !endDate || !selectedEquipment) {
-      return { rentalDays: 0, totalAmount: 0, advanceAmount: 0, remainingAmount: 0 }
+      return {
+        rentalDays: 0,
+        equipmentRentalAmount: 0,
+        driverChargeAmount: 0,
+        totalAmount: 0,
+        advanceAmount: 0,
+        remainingAmount: 0,
+      }
     }
     const start = new Date(startDate)
     const end = new Date(endDate)
     if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end <= start) {
       return {
         rentalDays: 0,
+        equipmentRentalAmount: 0,
+        driverChargeAmount: 0,
         totalAmount: 0,
         advanceAmount: 0,
         remainingAmount: 0,
         error: 'End date must be after start date',
       }
     }
+    if (availabilitySnapshot && availabilitySnapshot.equipmentId === Number(selectedEquipment.id)) {
+      const includeDrv =
+        bookingType === 'EQUIPMENT_WITH_DRIVER' && availabilitySnapshot.driverAvailable
+      const eqRent = Number(availabilitySnapshot.equipmentRentalAmount || 0)
+      const drvFee = includeDrv ? Number(availabilitySnapshot.driverChargeAmount || 0) : 0
+      const total = includeDrv
+        ? Number(availabilitySnapshot.totalWithDriver || eqRent + drvFee)
+        : Number(availabilitySnapshot.totalWithEquipmentOnly || eqRent)
+      const advance = includeDrv
+        ? Number(availabilitySnapshot.advanceWithDriver || total * 0.2)
+        : Number(availabilitySnapshot.advanceWithEquipmentOnly || total * 0.2)
+      const remaining = Number((total - advance).toFixed(2))
+      return {
+        rentalDays: availabilitySnapshot.rentalDays,
+        equipmentRentalAmount: eqRent,
+        driverChargeAmount: drvFee,
+        totalAmount: total,
+        advanceAmount: advance,
+        remainingAmount: remaining,
+      }
+    }
     const diffDays = Math.ceil((end.getTime() - start.getTime()) / (1000 * 60 * 60 * 24))
-    const total = Number((diffDays * Number(selectedEquipment.price_per_day || 0)).toFixed(2))
+    const eqRent = Number((diffDays * Number(selectedEquipment.price_per_day || 0)).toFixed(2))
+    const drvFee =
+      bookingType === 'EQUIPMENT_WITH_DRIVER' && selectedEquipment.driver_service_available
+        ? selectedEquipment.driver_charge_type === 'PER_BOOKING'
+          ? Number(selectedEquipment.driver_charge || 0)
+          : Number((diffDays * Number(selectedEquipment.driver_charge || 0)).toFixed(2))
+        : 0
+    const total = Number((eqRent + drvFee).toFixed(2))
     const advance = Number((total * 0.2).toFixed(2))
     const remaining = Number((total - advance).toFixed(2))
-    return { rentalDays: diffDays, totalAmount: total, advanceAmount: advance, remainingAmount: remaining }
-  }, [startDate, endDate, selectedEquipment])
+    return {
+      rentalDays: diffDays,
+      equipmentRentalAmount: eqRent,
+      driverChargeAmount: drvFee,
+      totalAmount: total,
+      advanceAmount: advance,
+      remainingAmount: remaining,
+    }
+  }, [startDate, endDate, selectedEquipment, bookingType, availabilitySnapshot])
 
   const handleConfirmBooking = async () => {
     if (!selectedFarmerId || !selectedEquipmentId || !startDate || !endDate || calculations.error) {
@@ -215,6 +262,7 @@ export default function AssistedBookings() {
         farmer_id: selectedFarmerId,
         start_date: startDate,
         end_date: endDate,
+        booking_type: bookingType,
         delivery_preference: deliveryPreference,
         notes: notes.trim() || undefined,
       })
@@ -666,31 +714,17 @@ export default function AssistedBookings() {
             </p>
           )}
 
-          {/* Auto-calculated Breakdown */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 p-4 rounded-2xl bg-[#f0fdf4] border border-green-200">
-            <div>
-              <span className="text-xs text-slate-600 block">Rental Duration</span>
-              <span className="text-lg font-black text-slate-900">{calculations.rentalDays} days</span>
-            </div>
-            <div>
-              <span className="text-xs text-slate-600 block">Total Rental Amount</span>
-              <span className="text-lg font-black text-slate-900">
-                ₹{calculations.totalAmount.toLocaleString('en-IN')}
-              </span>
-            </div>
-            <div>
-              <span className="text-xs font-bold text-[#166534] block">20% Advance Payable</span>
-              <span className="text-lg font-black text-[#166534]">
-                ₹{calculations.advanceAmount.toLocaleString('en-IN')}
-              </span>
-            </div>
-            <div>
-              <span className="text-xs text-slate-600 block">Remaining 80% Balance</span>
-              <span className="text-lg font-black text-slate-800">
-                ₹{calculations.remainingAmount.toLocaleString('en-IN')}
-              </span>
-            </div>
-          </div>
+          {/* Optional Owner-Provided Driver Choice & Live Availability */}
+          {selectedEquipment && startDate && endDate && !calculations.error && (
+            <BookingDriverSelector
+              equipmentId={selectedEquipment.id}
+              startDate={startDate}
+              endDate={endDate}
+              selectedType={bookingType}
+              onSelectType={setBookingType}
+              onAvailabilityChange={setAvailabilitySnapshot}
+            />
+          )}
 
           <div className="flex justify-between pt-2">
             <button
@@ -770,7 +804,18 @@ export default function AssistedBookings() {
             </div>
           </div>
 
-          <div className="p-4 rounded-2xl bg-slate-900 text-white grid grid-cols-1 sm:grid-cols-3 gap-4 items-center">
+          <div className="p-4 rounded-2xl bg-slate-900 text-white grid grid-cols-1 sm:grid-cols-4 gap-4 items-center">
+            <div>
+              <span className="text-xs text-slate-300 block">Booking Type</span>
+              <span className="text-sm font-black text-green-300">
+                {bookingType === 'EQUIPMENT_WITH_DRIVER' ? 'Equipment + Driver' : 'Equipment Only'}
+              </span>
+              {calculations.driverChargeAmount > 0 && (
+                <span className="text-[11px] text-slate-300 block">
+                  Driver Fee: +₹{calculations.driverChargeAmount.toLocaleString('en-IN')}
+                </span>
+              )}
+            </div>
             <div>
               <span className="text-xs text-slate-300 block">Total Rental Amount</span>
               <span className="text-xl font-black">₹{calculations.totalAmount.toLocaleString('en-IN')}</span>

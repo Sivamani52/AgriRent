@@ -15,10 +15,13 @@ import {
   ExternalLink,
   CheckCircle2,
   ShieldCheck,
+  Users,
+  Edit3,
 } from 'lucide-react'
 import toast from 'react-hot-toast'
 import useLanguage from '../../hooks/useLanguage'
 import bookingService from '../../services/bookingService'
+import BookingDriverSelector from './BookingDriverSelector'
 import { BookingRatingWidget } from '../common/StarRating'
 
 export default function BookingDetailsModal({ booking, isOpen, onClose, onBookingUpdated }) {
@@ -28,6 +31,14 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
   const [showCancelPrompt, setShowCancelPrompt] = useState(false)
   const [cancelReason, setCancelReason] = useState('')
   const [confirmingPickup, setConfirmingPickup] = useState(false)
+  const [resolvingDriver, setResolvingDriver] = useState(false)
+
+  // Change dates + driver option inline editor
+  const [showDateChange, setShowDateChange] = useState(false)
+  const [editStartDate, setEditStartDate] = useState('')
+  const [editEndDate, setEditEndDate] = useState('')
+  const [editBookingType, setEditBookingType] = useState('EQUIPMENT_ONLY')
+  const [savingDates, setSavingDates] = useState(false)
 
   if (!isOpen || !booking) return null
 
@@ -172,6 +183,81 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
     }
   }
 
+  const handleOpenDateChange = () => {
+    const s = booking.start_date ? String(booking.start_date).slice(0, 10) : ''
+    const e = booking.end_date ? String(booking.end_date).slice(0, 10) : ''
+    setEditStartDate(s)
+    setEditEndDate(e)
+    setEditBookingType(booking.booking_type || 'EQUIPMENT_ONLY')
+    setShowDateChange((prev) => !prev)
+  }
+
+  const handleSaveDateChange = async () => {
+    const id = booking.booking_id || booking.id
+    try {
+      setSavingDates(true)
+      const res = await bookingService.updateBookingDates(id, {
+        start_date: editStartDate,
+        end_date: editEndDate,
+        booking_type: editBookingType,
+      })
+      if (res?.success) {
+        toast.success('Booking dates & pricing updated!')
+        setShowDateChange(false)
+        onBookingUpdated?.(id, booking.status, {
+          start_date: editStartDate,
+          end_date: editEndDate,
+          booking_type: res.data.bookingType,
+          equipment_rental_amount: res.data.equipmentRentalAmount,
+          driver_charge_amount: res.data.driverChargeAmount,
+          total_amount: res.data.totalAmount,
+          advance_amount: res.data.advanceAmount,
+          driver_assignment_status: res.data.driverAssignmentStatus,
+          driver_assigned_label: res.data.driverAssignedLabel,
+        })
+      } else {
+        toast.error(res?.message || 'Failed to update dates')
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Could not update booking dates')
+    } finally {
+      setSavingDates(false)
+    }
+  }
+
+  const handleDriverResolution = async (action) => {
+    const id = booking.booking_id || booking.id
+    try {
+      setResolvingDriver(true)
+      const res = await bookingService.resolveDriverUnavailability(id, action)
+      if (res?.success) {
+        toast.success(res.message || 'Booking updated')
+        if (action === 'CANCEL_BOOKING') {
+          onBookingUpdated?.(id, 'CANCELLED', { driver_assignment_status: 'CANCELLED' })
+        } else {
+          onBookingUpdated?.(id, booking.status, {
+            booking_type: 'EQUIPMENT_ONLY',
+            driver_charge_amount: 0,
+            total_amount: res.data.totalAmount,
+            advance_amount: res.data.advanceAmount,
+            driver_assignment_status: 'CANCELLED',
+            driver_assigned_label: null,
+          })
+        }
+      } else {
+        toast.error(res?.message || 'Action failed')
+      }
+    } catch (err) {
+      toast.error(err?.message || 'Failed to update booking')
+    } finally {
+      setResolvingDriver(false)
+    }
+  }
+
+  const canChangeDates =
+    ['PENDING', 'ACCEPTED'].includes(booking.status) &&
+    !['PAYMENT_PENDING', 'PAYMENT_VERIFIED'].includes(booking.latest_payment_status)
+
   return (
     <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
       <div className="bg-white rounded-3xl max-w-lg w-full p-6 shadow-2xl border border-slate-200 relative my-8 animate-in fade-in zoom-in-95 duration-150">
@@ -239,6 +325,41 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
               </div>
             )}
           </div>
+
+          {/* Post-Acceptance Driver Unavailability Action Prompt */}
+          {booking.driver_assignment_status === 'UNAVAILABLE_AFTER_BOOKING' && (
+            <div className="p-4 rounded-2xl bg-red-50 border-2 border-red-300 space-y-2.5 text-red-950">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-5 h-5 text-red-600 shrink-0 mt-0.5" />
+                <div>
+                  <p className="text-sm font-black">Driver Became Unavailable</p>
+                  <p className="text-xs text-red-900 mt-0.5">
+                    {booking.driver_status_notes || 'Owner reported the assigned driver is unavailable.'}{' '}
+                    Choose whether to continue with Equipment Only (removing the ₹
+                    {Number(booking.driver_charge_amount || 0).toLocaleString('en-IN')} driver charge) or cancel your booking cleanly.
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  disabled={resolvingDriver}
+                  onClick={() => handleDriverResolution('ACCEPT_EQUIPMENT_ONLY')}
+                  className="px-3.5 py-2 rounded-xl bg-[#166534] hover:bg-[#14532d] text-white text-xs font-bold cursor-pointer"
+                >
+                  Accept Equipment Only
+                </button>
+                <button
+                  type="button"
+                  disabled={resolvingDriver}
+                  onClick={() => handleDriverResolution('CANCEL_BOOKING')}
+                  className="px-3.5 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer"
+                >
+                  Cancel Booking
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Pickup Location Card (Shown ONLY after owner accepts booking) */}
           {canSeePickup ? (
@@ -404,6 +525,87 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
             </div>
           </div>
 
+          {/* Driver Service Summary */}
+          <div className="p-3.5 bg-white rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#166534]" />
+              <div>
+                <span className="text-[11px] text-slate-500 block">Booking Type</span>
+                <span className="text-xs font-extrabold text-slate-900">
+                  {booking.booking_type === 'EQUIPMENT_WITH_DRIVER'
+                    ? 'Equipment with Driver'
+                    : 'Equipment Only'}
+                </span>
+              </div>
+            </div>
+            {booking.booking_type === 'EQUIPMENT_WITH_DRIVER' && (
+              <div className="text-right">
+                <span className="text-[11px] text-slate-500 block">Driver Assignment</span>
+                <span className="text-xs font-bold text-[#166534]">
+                  {booking.driver_assigned_label || booking.driver_assignment_status || 'PENDING_ASSIGNMENT'}
+                </span>
+              </div>
+            )}
+          </div>
+
+          {/* Inline Change Dates & Driver Recheck */}
+          {canChangeDates && !showDateChange && (
+            <button
+              type="button"
+              onClick={handleOpenDateChange}
+              className="inline-flex items-center gap-1.5 text-xs font-bold text-[#166534] hover:underline cursor-pointer"
+            >
+              <Edit3 className="w-3.5 h-3.5" />
+              <span>Change Booking Dates or Driver Option</span>
+            </button>
+          )}
+
+          {showDateChange && (
+            <div className="p-4 rounded-2xl bg-slate-50 border border-slate-300 space-y-3">
+              <p className="text-xs font-extrabold text-slate-900">Update Dates &amp; Recheck Availability</p>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={editStartDate}
+                  onChange={(e) => setEditStartDate(e.target.value)}
+                  className="px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+                />
+                <input
+                  type="date"
+                  min={editStartDate}
+                  value={editEndDate}
+                  onChange={(e) => setEditEndDate(e.target.value)}
+                  className="px-2.5 py-2 text-xs rounded-xl border border-slate-300 bg-white"
+                />
+              </div>
+              <BookingDriverSelector
+                equipmentId={booking.equipment_id}
+                startDate={editStartDate}
+                endDate={editEndDate}
+                excludeBookingId={booking.booking_id || booking.id}
+                selectedType={editBookingType}
+                onSelectType={setEditBookingType}
+              />
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowDateChange(false)}
+                  className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 text-xs font-semibold text-slate-700"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={savingDates}
+                  onClick={handleSaveDateChange}
+                  className="px-4 py-1.5 rounded-xl bg-[#166534] text-white text-xs font-bold"
+                >
+                  {savingDates ? 'Updating...' : 'Confirm Date Change'}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Financial Breakdown */}
           <div className="p-4 bg-slate-50 rounded-2xl border border-slate-200 space-y-2">
             <div className="flex justify-between text-slate-600">
@@ -412,8 +614,24 @@ export default function BookingDetailsModal({ booking, isOpen, onClose, onBookin
                 ₹{Number(booking.price_per_day || 0).toLocaleString('en-IN')} / day
               </span>
             </div>
+            {booking.equipment_rental_amount != null && (
+              <div className="flex justify-between text-slate-600">
+                <span>Equipment Rental:</span>
+                <span className="font-semibold text-slate-900">
+                  ₹{Number(booking.equipment_rental_amount).toLocaleString('en-IN')}
+                </span>
+              </div>
+            )}
+            {Number(booking.driver_charge_amount || 0) > 0 && (
+              <div className="flex justify-between text-slate-600">
+                <span>Driver Charge:</span>
+                <span className="font-semibold text-[#166534]">
+                  + ₹{Number(booking.driver_charge_amount).toLocaleString('en-IN')}
+                </span>
+              </div>
+            )}
             <div className="flex justify-between text-slate-600">
-              <span>Total Estimated Amount:</span>
+              <span>Total Rental Amount:</span>
               <span className="font-bold text-slate-900">
                 ₹{Number(booking.total_amount || 0).toLocaleString('en-IN')}
               </span>

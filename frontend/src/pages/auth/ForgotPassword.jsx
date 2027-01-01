@@ -1,29 +1,46 @@
 import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
-import { Mail, ArrowLeft, AlertCircle, CheckCircle2, KeyRound } from 'lucide-react'
+import { UserCheck, ArrowLeft, AlertCircle, CheckCircle2, KeyRound } from 'lucide-react'
 import { toast } from 'react-hot-toast'
 import authService from '../../services/authService'
 import Button from '../../components/common/Button'
 import Input from '../../components/common/Input'
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const PHONE_REGEX = /^[6-9]\d{9}$/
+
+function normalizeResetIdentifier(raw) {
+  const trimmed = String(raw || '').trim()
+  if (EMAIL_REGEX.test(trimmed)) {
+    return { valid: true, isEmail: true, value: trimmed.toLowerCase() }
+  }
+  const digits = trimmed.replace(/\D/g, '')
+  const tenDigit = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits
+  if (PHONE_REGEX.test(tenDigit)) {
+    return { valid: true, isEmail: false, value: tenDigit }
+  }
+  return { valid: false, isEmail: false, value: trimmed }
+}
+
 function ForgotPassword() {
-  const [email, setEmail] = useState('')
+  const [identifier, setIdentifier] = useState('')
   const [error, setError] = useState('')
   const [backendMessage, setBackendMessage] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
   const navigate = useNavigate()
 
   const validate = () => {
-    const trimmed = email.trim()
+    const trimmed = identifier.trim()
     if (!trimmed) {
-      setError('Please enter your registered email address.')
-      return false
+      setError('Please enter your registered email address or 10-digit mobile number.')
+      return null
     }
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setError('Please enter a valid email address.')
-      return false
+    const parsed = normalizeResetIdentifier(trimmed)
+    if (!parsed.valid) {
+      setError('Enter a valid email address (e.g. farmer@example.com) or 10-digit mobile number.')
+      return null
     }
-    return true
+    return parsed
   }
 
   const handleSubmit = async (e) => {
@@ -31,29 +48,46 @@ function ForgotPassword() {
     setError('')
     setBackendMessage('')
 
-    if (!validate() || isSubmitting) return
+    if (isSubmitting) return
+    const parsed = validate()
+    if (!parsed) return
 
     setIsSubmitting(true)
     try {
-      const res = await authService.requestPasswordReset({
-        email: email.trim().toLowerCase(),
-      })
+      const payload = {
+        identifier: parsed.value,
+        ...(parsed.isEmail ? { email: parsed.value } : { phone: parsed.value }),
+      }
+      const res = await authService.requestPasswordReset(payload)
 
       // Generic response from backend prevents user enumeration
-      const msg = res.message || 'If this account is registered, a password reset OTP has been sent.'
+      const msg =
+        res.message ||
+        'If your account is registered, a 6-digit password reset code has been sent.'
       setBackendMessage(msg)
       toast.success(msg)
 
-      // Short delay before guiding user to reset password page with email param
+      // Short delay before guiding user to reset password page with identifier param
       setTimeout(() => {
-        navigate(`/reset-password?email=${encodeURIComponent(email.trim().toLowerCase())}`)
-      }, 1800)
+        navigate(`/reset-password?identifier=${encodeURIComponent(parsed.value)}`)
+      }, 1500)
     } catch (err) {
       setError(err.message || 'Failed to submit password reset request. Please try again.')
     } finally {
       setIsSubmitting(false)
     }
   }
+
+  const parsedPreview = normalizeResetIdentifier(identifier)
+
+  const activeStep = backendMessage ? 2 : 1
+  const steps = [
+    { num: 1, label: 'Account' },
+    { num: 2, label: 'Get OTP' },
+    { num: 3, label: 'Verify' },
+    { num: 4, label: 'Password' },
+    { num: 5, label: 'Done' },
+  ]
 
   return (
     <div className="space-y-6">
@@ -63,8 +97,27 @@ function ForgotPassword() {
           Forgot Password?
         </h1>
         <p className="text-xs sm:text-sm text-[#64748b]">
-          Enter your registered email address and we will send you a 6-digit password reset code.
+          Enter your registered email address or 10-digit mobile number to receive a 6-digit reset code.
         </p>
+      </div>
+
+      {/* 5-Step Progress Indicator */}
+      <div className="grid grid-cols-5 gap-1.5 text-[11px] font-bold text-center" aria-label="Password reset progress">
+        {steps.map((s) => (
+          <div
+            key={s.num}
+            className={`py-2 px-1 rounded-xl border transition-colors ${
+              s.num === activeStep
+                ? 'bg-[#f0fdf4] border-green-400 text-[#166534]'
+                : s.num < activeStep
+                  ? 'bg-[#166534] border-[#166534] text-white'
+                  : 'bg-white border-slate-200 text-[#64748b]'
+            }`}
+          >
+            <div className="leading-none mb-0.5">{s.num < activeStep ? '✓' : s.num}</div>
+            <div className="truncate">{s.label}</div>
+          </div>
+        ))}
       </div>
 
       {/* Backend Confirmation Alert */}
@@ -75,7 +128,7 @@ function ForgotPassword() {
             <p className="font-semibold leading-relaxed">{backendMessage}</p>
           </div>
           <p className="text-xs text-green-800 pl-7">
-            Redirecting to reset verification screen...
+            Check your registered Gmail inbox (or Spam folder) and continue to enter your 6-digit code.
           </p>
         </div>
       )}
@@ -91,20 +144,20 @@ function ForgotPassword() {
       {/* Form */}
       <form onSubmit={handleSubmit} className="space-y-4" noValidate>
         <Input
-          label="Registered Email Address"
-          type="email"
-          name="email"
-          value={email}
+          label="Registered Email or Mobile Number"
+          type="text"
+          name="identifier"
+          value={identifier}
           onChange={(e) => {
-            setEmail(e.target.value)
+            setIdentifier(e.target.value)
             if (error) setError('')
           }}
-          placeholder="e.g. farmer@example.com"
+          placeholder="farmer@example.com or 9876543210"
           required
-          autoComplete="email"
-          icon={Mail}
+          autoComplete="username"
+          icon={UserCheck}
           error={error}
-          helperText="We will send a 6-digit reset code to this email."
+          helperText="We will send a 6-digit reset code to your account email."
         />
 
         <Button
@@ -125,7 +178,7 @@ function ForgotPassword() {
         <div>
           <span>Already have your 6-digit code? </span>
           <Link
-            to={`/reset-password${email ? `?email=${encodeURIComponent(email)}` : ''}`}
+            to={`/reset-password${parsedPreview.valid ? `?identifier=${encodeURIComponent(parsedPreview.value)}` : ''}`}
             className="font-bold text-[#166534] hover:underline"
           >
             Enter Code & Reset &rarr;

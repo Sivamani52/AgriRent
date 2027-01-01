@@ -8,6 +8,7 @@ import {
 import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
 import { extractClientIp, logSecurityEvent, monitorBookingBurst } from "../services/securityAuditService.js";
 import { applyBookingPickupPrivacy } from "../utils/pickupLocationHelper.js";
+import { checkDriverAvailabilityForDates, calculateBookingPriceBreakdown } from "../utils/driverAvailabilityHelper.js";
 
 function maskBankAccount(acc) {
     if (!acc) return null;
@@ -72,6 +73,7 @@ export const createBooking = async (req, res) => {
             farmer_id,
             start_date,
             end_date,
+            booking_type,
             notes,
             assistance_notes,
             delivery_preference
@@ -215,6 +217,11 @@ export const createBooking = async (req, res) => {
                     e.verification_status,
                     e.location_id,
                     e.owner_id,
+                    e.driver_service_available,
+                    e.driver_charge,
+                    e.driver_charge_type,
+                    e.driver_count,
+                    e.driver_unavailable_dates,
                     ou.id AS owner_user_id,
                     ou.email AS owner_email,
                     ou.phone AS owner_phone,
@@ -293,16 +300,17 @@ export const createBooking = async (req, res) => {
                 });
             }
 
-            const millisecondsPerDay = 1000 * 60 * 60 * 24;
+            const rawBookingType = String(booking_type || "EQUIPMENT_ONLY").trim().toUpperCase();
+            if (!["EQUIPMENT_ONLY", "EQUIPMENT_WITH_DRIVER"].includes(rawBookingType)) {
+                await connection.rollback();
+                return res.status(400).json({
+                    success: false,
+                    message: "booking_type must be EQUIPMENT_ONLY or EQUIPMENT_WITH_DRIVER"
+                });
+            }
+            const includeDriver = rawBookingType === "EQUIPMENT_WITH_DRIVER";
 
-            const rentalDays = Math.ceil(
-                (endDate - startDate) / millisecondsPerDay
-            );
-
-            const pricePerDay = Number(
-                selectedEquipment.price_per_day
-            );
-
+            const pricePerDay = Number(selectedEquipment.price_per_day);
             if (!pricePerDay || pricePerDay <= 0) {
                 await connection.rollback();
                 return res.status(400).json({
@@ -311,9 +319,45 @@ export const createBooking = async (req, res) => {
                 });
             }
 
-            const totalAmount = Number((rentalDays * pricePerDay).toFixed(2));
+            if (includeDriver) {
+                const driverCheck = await checkDriverAvailabilityForDates({
+                    equipmentRow: selectedEquipment,
+                    startDate: start_date,
+                    endDate: end_date,
+                    connection,
+                    forUpdate: true
+                });
+                if (!driverCheck.provided) {
+                    await connection.rollback();
+                    return res.status(400).json({
+                        success: false,
+                        message: "Driver service is not provided by this Owner."
+                    });
+                }
+                if (!driverCheck.available) {
+                    await connection.rollback();
+                    return res.status(409).json({
+                        success: false,
+                        message: driverCheck.message || "No driver available for these dates."
+                    });
+                }
+            }
 
-            const advanceAmount = Number((totalAmount * 0.20).toFixed(2));
+            const pricing = calculateBookingPriceBreakdown({
+                pricePerDay,
+                startDate: start_date,
+                endDate: end_date,
+                includeDriver,
+                driverCharge: selectedEquipment.driver_charge,
+                driverChargeType: selectedEquipment.driver_charge_type
+            });
+
+            const rentalDays = pricing.rentalDays;
+            const equipmentRentalAmount = pricing.equipmentRentalAmount;
+            const driverChargeAmount = pricing.driverChargeAmount;
+            const totalAmount = pricing.totalAmount;
+            const advanceAmount = pricing.advanceAmount;
+            const driverAssignmentStatus = includeDriver ? "PENDING_ASSIGNMENT" : "NOT_REQUIRED";
 
             const bookingSource = assistedByUserId ? "AREA_ADMIN_ASSISTED" : "SELF";
             const ALLOWED_DELIVERY_PREFS = ["SELF_PICKUP", "OWNER_DELIVERY", "AREA_HUB_PICKUP"];
@@ -328,6 +372,11 @@ export const createBooking = async (req, res) => {
                     farmer_id,
                     assisted_by_user_id,
                     booking_source,
+                    booking_type,
+                    equipment_rental_amount,
+                    driver_charge_amount,
+                    driver_charge_type,
+                    driver_assignment_status,
                     delivery_preference,
                     assistance_notes,
                     start_date,
@@ -337,12 +386,17 @@ export const createBooking = async (req, res) => {
                     advance_amount,
                     status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
                 [
                     equipment_id,
                     effectiveFarmerId,
                     assistedByUserId,
                     bookingSource,
+                    rawBookingType,
+                    equipmentRentalAmount,
+                    driverChargeAmount,
+                    includeDriver ? pricing.driverChargeType : null,
+                    driverAssignmentStatus,
                     normalizedDeliveryPref,
                     normalizedNotes,
                     start_date,
@@ -352,6 +406,18 @@ export const createBooking = async (req, res) => {
                     advanceAmount
                 ]
             );
+
+            if (includeDriver) {
+                await connection.query(
+                    `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+                     VALUES (?, 'DRIVER_REQUESTED', ?, ?)`,
+                    [
+                        result.insertId,
+                        req.user.id,
+                        `Driver service requested (${pricing.driverChargeType}, ₹${driverChargeAmount})`
+                    ]
+                );
+            }
 
             await connection.commit();
 
@@ -393,19 +459,22 @@ export const createBooking = async (req, res) => {
             }
 
             if (selectedEquipment.owner_user_id) {
+                const driverReqText = includeDriver ? ` + Driver Service (₹${driverChargeAmount})` : "";
                 notifTasks.push(createNotification({
                     userId: selectedEquipment.owner_user_id,
-                    title: isAssisted
-                        ? `New Assisted Booking Request (#${result.insertId})`
-                        : `New Booking Request (#${result.insertId})`,
+                    title: includeDriver
+                        ? `New Driver + Equipment Request (#${result.insertId})`
+                        : isAssisted
+                            ? `New Assisted Booking Request (#${result.insertId})`
+                            : `New Booking Request (#${result.insertId})`,
                     titleTe: `కొత్త బుకింగ్ అభ్యర్థన (#${result.insertId})`,
                     message: isAssisted
-                        ? `Booking created with Area Admin assistance for ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`
-                        : `A farmer requested ${selectedEquipment.name} (${start_date} to ${end_date}). Please accept or reject.`,
+                        ? `Booking created with Area Admin assistance for ${selectedEquipment.name}${driverReqText} (${start_date} to ${end_date}). Please accept or reject.`
+                        : `A farmer requested ${selectedEquipment.name}${driverReqText} (${start_date} to ${end_date}). Please accept or reject.`,
                     messageTe: isAssisted
-                        ? `ఏరియా అడ్మిన్ సహాయంతో ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అభ్యర్థన పంపబడింది. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`
+                        ? `ఏరియా అడ్మిన్ సహాయంతో ${selectedEquipment.name} బుకింగ్ అభ్యర్థన పంపబడింది. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`
                         : `ఒక రైతు ${selectedEquipment.name} (${start_date} నుండి ${end_date} వరకు) బుకింగ్ అడిగారు. దయచేసి ఆమోదించండి లేదా తిరస్కరించండి.`,
-                    notificationType: "BOOKING_REQUEST_RECEIVED",
+                    notificationType: includeDriver ? "DRIVER_BOOKING_REQUEST" : "BOOKING_REQUEST_RECEIVED",
                     category: "BOOKING",
                     priority: "ACTION",
                     relatedEntityType: "BOOKING",
@@ -449,6 +518,11 @@ export const createBooking = async (req, res) => {
                     farmerId: Number(effectiveFarmerId),
                     assistedByUserId: assistedByUserId ? Number(assistedByUserId) : null,
                     bookingSource,
+                    bookingType: rawBookingType,
+                    equipmentRentalAmount,
+                    driverChargeAmount,
+                    driverChargeType: includeDriver ? pricing.driverChargeType : null,
+                    driverAssignmentStatus,
                     deliveryPreference: normalizedDeliveryPref,
                     assistanceNotes: normalizedNotes,
                     startDate: start_date,
@@ -511,12 +585,21 @@ export const acceptBooking = async (req, res) => {
                 b.id,
                 b.equipment_id,
                 b.status,
+                b.booking_type,
+                b.start_date,
+                b.end_date,
+                b.driver_charge_amount,
                 b.advance_amount,
                 b.created_at,
                 (b.created_at <= DATE_SUB(NOW(), INTERVAL 4 HOUR)) AS is_expired,
                 e.status AS equipment_status,
                 e.name AS equipment_name,
                 e.owner_id,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_count,
+                e.driver_unavailable_dates,
                 e.pickup_address,
                 e.pickup_village,
                 e.pickup_mandal,
@@ -616,6 +699,42 @@ export const acceptBooking = async (req, res) => {
                 : null
         );
 
+        let assignedDriverId = null;
+        let assignedDriverLabel = null;
+        let nextDriverStatus = "NOT_REQUIRED";
+
+        if (booking.booking_type === "EQUIPMENT_WITH_DRIVER") {
+            const driverCheck = await checkDriverAvailabilityForDates({
+                equipmentRow: booking,
+                startDate: booking.start_date,
+                endDate: booking.end_date,
+                excludeBookingId: booking.id,
+                connection,
+                forUpdate: true
+            });
+            if (!driverCheck.available) {
+                await connection.rollback();
+                return res.status(409).json({
+                    success: false,
+                    message: "Cannot accept driver booking: No driver available for these dates."
+                });
+            }
+
+            if (driverCheck.candidateDriver) {
+                assignedDriverId = driverCheck.candidateDriver.id;
+                assignedDriverLabel = driverCheck.candidateDriver.driver_label;
+            } else {
+                const [insVirtual] = await connection.query(
+                    `INSERT INTO owner_drivers (owner_id, driver_label, experience_summary, is_active)
+                     VALUES (?, 'Assigned Operator #1', 'Owner-provided equipment operator', 1)`,
+                    [booking.owner_id]
+                );
+                assignedDriverId = insVirtual.insertId;
+                assignedDriverLabel = "Assigned Operator #1";
+            }
+            nextDriverStatus = "ASSIGNED";
+        }
+
         await connection.query(
             `UPDATE bookings
             SET status = 'ACCEPTED',
@@ -627,7 +746,11 @@ export const acceptBooking = async (req, res) => {
                 pickup_pin_code = ?,
                 pickup_latitude = ?,
                 pickup_longitude = ?,
-                pickup_change_pending = 0
+                pickup_change_pending = 0,
+                assigned_driver_id = ?,
+                driver_assigned_label = ?,
+                driver_assignment_status = ?,
+                driver_updated_at = NOW()
             WHERE id = ?`,
             [
                 paymentDeadline,
@@ -638,9 +761,20 @@ export const acceptBooking = async (req, res) => {
                 snapPin,
                 snapLat,
                 snapLng,
+                assignedDriverId,
+                assignedDriverLabel,
+                nextDriverStatus,
                 bookingId
             ]
         );
+
+        if (nextDriverStatus === "ASSIGNED") {
+            await connection.query(
+                `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+                 VALUES (?, 'DRIVER_ASSIGNED', ?, ?)`,
+                [bookingId, req.user.id, `Driver "${assignedDriverLabel}" assigned on booking acceptance`]
+            );
+        }
 
         await connection.commit();
 
@@ -655,11 +789,15 @@ export const acceptBooking = async (req, res) => {
         if (booking.farmer_user_id) {
             await createNotification({
                 userId: booking.farmer_user_id,
-                title: `Booking Accepted — Pickup Location Ready (#${bookingId})`,
+                title: nextDriverStatus === "ASSIGNED"
+                    ? `Booking & Driver Confirmed — Pickup Ready (#${bookingId})`
+                    : `Booking Accepted — Pickup Location Ready (#${bookingId})`,
                 titleTe: `బుకింగ్ ఆమోదించబడింది — యంత్రం తీసుకునే చిరునామా (#${bookingId})`,
-                message: `Your booking has been accepted. You can now view the equipment pickup location.`,
+                message: nextDriverStatus === "ASSIGNED"
+                    ? `Your booking with driver (${assignedDriverLabel}) has been accepted! Pay the 20% advance and view pickup location.`
+                    : `Your booking has been accepted. You can now view the equipment pickup location.`,
                 messageTe: `మీ బుకింగ్ ఆమోదించబడింది. ఇప్పుడు మీరు యంత్రం తీసుకునే చిరునామాను చూడవచ్చు.`,
-                notificationType: "BOOKING_ACCEPTED",
+                notificationType: nextDriverStatus === "ASSIGNED" ? "DRIVER_BOOKING_CONFIRMED" : "BOOKING_ACCEPTED",
                 category: "BOOKING",
                 priority: "ACTION",
                 relatedEntityType: "BOOKING",
@@ -669,23 +807,16 @@ export const acceptBooking = async (req, res) => {
             });
         }
 
-        await logSecurityEvent({
-            userId: req.user.id,
-            actorRole: req.user.role,
-            eventType: "BOOKING_STATUS_CHANGED",
-            severity: "INFO",
-            entityType: "BOOKING",
-            entityId: Number(bookingId),
-            ipAddress: extractClientIp(req),
-            details: `Booking #${bookingId} accepted by owner`
-        });
-
         return res.status(200).json({
             success: true,
             message: "Booking accepted successfully",
             data: {
                 bookingId: Number(bookingId),
-                status: "ACCEPTED"
+                status: "ACCEPTED",
+                bookingType: booking.booking_type,
+                assignedDriverId,
+                driverAssignedLabel: assignedDriverLabel,
+                driverAssignmentStatus: nextDriverStatus
             }
         });
 
@@ -1077,6 +1208,15 @@ export const getBookingById = async (req, res) => {
                 b.payment_deadline,
                 b.assisted_by_user_id,
                 b.booking_source,
+                b.booking_type,
+                b.equipment_rental_amount,
+                b.driver_charge_amount,
+                b.driver_charge_type,
+                b.assigned_driver_id,
+                b.driver_assignment_status,
+                b.driver_assigned_label,
+                b.driver_status_notes,
+                b.driver_updated_at,
                 b.delivery_preference,
                 b.assistance_notes,
                 COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
@@ -1212,9 +1352,21 @@ export const getBookingById = async (req, res) => {
             ...bookingData
         } = booking;
 
+        const [driverHistory] = await pool.query(
+            `SELECT id, action_type, actor_user_id, details, created_at
+             FROM booking_driver_history
+             WHERE booking_id = ?
+             ORDER BY created_at DESC, id DESC`,
+            [bookingId]
+        );
+
+        const scoped = applyBookingPickupPrivacy(applyOwnerPayoutScoping(bookingData, role), role);
         return res.status(200).json({
             success: true,
-            data: applyBookingPickupPrivacy(applyOwnerPayoutScoping(bookingData, role), role)
+            data: {
+                ...scoped,
+                driver_history: driverHistory
+            }
         });
 
     } catch (error) {
@@ -1316,6 +1468,15 @@ export const getFarmerBookings = async (req, res) => {
                 er.review_text AS farmer_review_text,
                 b.assisted_by_user_id,
                 b.booking_source,
+                b.booking_type,
+                b.equipment_rental_amount,
+                b.driver_charge_amount,
+                b.driver_charge_type,
+                b.assigned_driver_id,
+                b.driver_assignment_status,
+                b.driver_assigned_label,
+                b.driver_status_notes,
+                b.driver_updated_at,
                 b.delivery_preference,
                 b.assistance_notes,
                 COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
@@ -1459,6 +1620,15 @@ export const getOwnerBookings = async (req, res) => {
                 e.equipment_type,
                 b.assisted_by_user_id,
                 b.booking_source,
+                b.booking_type,
+                b.equipment_rental_amount,
+                b.driver_charge_amount,
+                b.driver_charge_type,
+                b.assigned_driver_id,
+                b.driver_assignment_status,
+                b.driver_assigned_label,
+                b.driver_status_notes,
+                b.driver_updated_at,
                 b.delivery_preference,
                 b.assistance_notes,
                 COALESCE(aa_assist.public_name, au.full_name) AS assisted_by_name,
@@ -1624,6 +1794,15 @@ export const getAllBookings = async (req, res) => {
                 b.return_completed_at,
                 b.assisted_by_user_id,
                 b.booking_source,
+                b.booking_type,
+                b.equipment_rental_amount,
+                b.driver_charge_amount,
+                b.driver_charge_type,
+                b.assigned_driver_id,
+                b.driver_assignment_status,
+                b.driver_assigned_label,
+                b.driver_status_notes,
+                b.driver_updated_at,
                 b.delivery_preference,
                 b.assistance_notes,
                 b.created_at,
@@ -1812,6 +1991,591 @@ export const confirmBookingPickupLocation = async (req, res) => {
             success: false,
             message: "Failed to confirm pickup location"
         });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * Farmer updates booking dates (rechecks equipment + driver availability and recalculates pricing & 20% advance).
+ * PATCH /api/bookings/:bookingId/dates
+ */
+export const updateBookingDates = async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        const { bookingId } = req.params;
+        const { start_date, end_date, booking_type } = req.body || {};
+
+        if (!start_date || !end_date) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "start_date and end_date are required" });
+        }
+
+        const startDate = new Date(start_date);
+        const endDate = new Date(end_date);
+        if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "End date must be after start date" });
+        }
+
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        if (startDate < today) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "Start date cannot be in the past" });
+        }
+
+        await connection.beginTransaction();
+
+        const [rows] = await connection.query(
+            `SELECT b.*, f.user_id AS farmer_user_id,
+                    e.owner_id, e.name AS equipment_name, e.price_per_day AS current_price_per_day,
+                    e.driver_service_available, e.driver_charge, e.driver_charge_type,
+                    e.driver_count, e.driver_unavailable_dates,
+                    ou.id AS owner_user_id
+             FROM bookings b
+             JOIN farmers f ON b.farmer_id = f.id
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             JOIN users ou ON o.user_id = ou.id
+             WHERE b.id = ?
+             FOR UPDATE`,
+            [bookingId]
+        );
+        if (rows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+        const bk = rows[0];
+
+        if (req.user.role === "FARMER" && bk.farmer_user_id !== req.user.id) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: "Not authorized to modify this booking" });
+        }
+        if (!["PENDING", "ACCEPTED"].includes(bk.status)) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "Booking dates can only be changed while PENDING or ACCEPTED before payment verification"
+            });
+        }
+
+        const [verifiedPay] = await connection.query(
+            `SELECT id FROM booking_payments WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
+            [bookingId]
+        );
+        if (verifiedPay.length > 0) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "Cannot change booking dates after payment has been submitted"
+            });
+        }
+
+        const [eqOverlap] = await connection.query(
+            `SELECT id FROM bookings
+             WHERE equipment_id = ?
+               AND id != ?
+               AND status IN ('PENDING', 'ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+               AND start_date < ? AND end_date > ?
+             FOR UPDATE`,
+            [bk.equipment_id, bookingId, end_date, start_date]
+        );
+        if (eqOverlap.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: "Equipment is already booked for those updated dates"
+            });
+        }
+
+        const requestedType = booking_type ? String(booking_type).trim().toUpperCase() : bk.booking_type;
+        if (!["EQUIPMENT_ONLY", "EQUIPMENT_WITH_DRIVER"].includes(requestedType)) {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "Invalid booking_type" });
+        }
+        const includeDriver = requestedType === "EQUIPMENT_WITH_DRIVER";
+
+        let assignedDriverId = bk.assigned_driver_id;
+        let assignedLabel = bk.driver_assigned_label;
+        let nextDriverStatus = includeDriver ? "PENDING_ASSIGNMENT" : "NOT_REQUIRED";
+
+        if (includeDriver) {
+            const driverCheck = await checkDriverAvailabilityForDates({
+                equipmentRow: bk,
+                startDate: start_date,
+                endDate: end_date,
+                excludeBookingId: Number(bookingId),
+                connection,
+                forUpdate: true
+            });
+            if (!driverCheck.provided) {
+                await connection.rollback();
+                return res.status(400).json({ success: false, message: "Driver service is not provided by this Owner." });
+            }
+            if (!driverCheck.available) {
+                await connection.rollback();
+                return res.status(409).json({ success: false, message: "No driver available for these dates." });
+            }
+            if (bk.status === "ACCEPTED" && driverCheck.candidateDriver) {
+                assignedDriverId = driverCheck.candidateDriver.id;
+                assignedLabel = driverCheck.candidateDriver.driver_label;
+                nextDriverStatus = "ASSIGNED";
+            } else if (bk.status === "PENDING") {
+                assignedDriverId = null;
+                assignedLabel = null;
+                nextDriverStatus = "PENDING_ASSIGNMENT";
+            }
+        } else {
+            assignedDriverId = null;
+            assignedLabel = null;
+        }
+
+        const pricing = calculateBookingPriceBreakdown({
+            pricePerDay: Number(bk.price_per_day || bk.current_price_per_day),
+            startDate: start_date,
+            endDate: end_date,
+            includeDriver,
+            driverCharge: bk.driver_charge,
+            driverChargeType: bk.driver_charge_type
+        });
+
+        await connection.query(
+            `UPDATE bookings
+             SET start_date = ?,
+                 end_date = ?,
+                 booking_type = ?,
+                 equipment_rental_amount = ?,
+                 driver_charge_amount = ?,
+                 driver_charge_type = ?,
+                 total_amount = ?,
+                 advance_amount = ?,
+                 assigned_driver_id = ?,
+                 driver_assigned_label = ?,
+                 driver_assignment_status = ?,
+                 driver_updated_at = NOW()
+             WHERE id = ?`,
+            [
+                start_date,
+                end_date,
+                requestedType,
+                pricing.equipmentRentalAmount,
+                pricing.driverChargeAmount,
+                includeDriver ? pricing.driverChargeType : null,
+                pricing.totalAmount,
+                pricing.advanceAmount,
+                assignedDriverId,
+                assignedLabel,
+                nextDriverStatus,
+                bookingId
+            ]
+        );
+
+        await connection.query(
+            `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+             VALUES (?, 'DATES_CHANGED_RECHECKED', ?, ?)`,
+            [bookingId, req.user.id, `Dates updated to ${start_date} -> ${end_date} (${requestedType}, Total ₹${pricing.totalAmount})`]
+        );
+
+        await connection.commit();
+
+        if (bk.owner_user_id) {
+            await createNotification({
+                userId: bk.owner_user_id,
+                title: `Booking Dates Updated (#${bookingId})`,
+                message: `Farmer updated Booking #${bookingId} (${bk.equipment_name}) dates to ${start_date} – ${end_date} (${requestedType}, Total ₹${pricing.totalAmount}).`,
+                notificationType: "BOOKING_DATES_UPDATED",
+                category: "BOOKING",
+                priority: "ACTION",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/owner/bookings",
+                dedupKey: `bk-dt-${bookingId}-${Date.now()}`
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Booking dates and pricing updated successfully",
+            data: {
+                bookingId: Number(bookingId),
+                bookingType: requestedType,
+                startDate: start_date,
+                endDate: end_date,
+                ...pricing,
+                driverAssignmentStatus: nextDriverStatus,
+                driverAssignedLabel: assignedLabel
+            }
+        });
+    } catch (error) {
+        try { await connection.rollback(); } catch { /* ignore */ }
+        console.error("updateBookingDates error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to update booking dates" });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * Owner reports that assigned driver became unavailable AFTER accepting a driver booking.
+ * Does NOT silently convert to EQUIPMENT_ONLY; prompts Farmer to Accept Equipment Only or Cancel.
+ * POST /api/bookings/:bookingId/driver-unavailable
+ */
+export const reportDriverUnavailable = async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        const { bookingId } = req.params;
+        const reason = String(req.body?.reason || "Assigned driver became unexpectedly unavailable").trim().slice(0, 500);
+
+        await connection.beginTransaction();
+
+        const [rows] = await connection.query(
+            `SELECT b.*, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id, f.user_id AS farmer_user_id
+             FROM bookings b
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             JOIN farmers f ON b.farmer_id = f.id
+             WHERE b.id = ?
+             FOR UPDATE`,
+            [bookingId]
+        );
+        if (rows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+        const bk = rows[0];
+        if (bk.owner_user_id !== req.user.id) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+        if (bk.booking_type !== "EQUIPMENT_WITH_DRIVER") {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "This booking does not include a driver" });
+        }
+        if (!["ACCEPTED", "CONFIRMED"].includes(bk.status)) {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "Driver unavailability can only be flagged for ACCEPTED or CONFIRMED bookings"
+            });
+        }
+
+        await connection.query(
+            `UPDATE bookings
+             SET driver_assignment_status = 'UNAVAILABLE_AFTER_BOOKING',
+                 driver_status_notes = ?,
+                 driver_updated_at = NOW()
+             WHERE id = ?`,
+            [reason, bookingId]
+        );
+
+        await connection.query(
+            `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+             VALUES (?, 'DRIVER_UNAVAILABLE', ?, ?)`,
+            [bookingId, req.user.id, reason]
+        );
+
+        await connection.commit();
+
+        if (bk.farmer_user_id) {
+            await createNotification({
+                userId: bk.farmer_user_id,
+                title: `Action Needed: Driver Unavailable for Booking #${bookingId}`,
+                titleTe: `చర్య అవసరం: బుకింగ్ #${bookingId} డ్రైవర్ అందుబాటులో లేరు`,
+                message: `Owner reported driver is unavailable for ${bk.equipment_name} (${reason}). Choose to proceed with Equipment Only (removing ₹${bk.driver_charge_amount} driver fee) or Cancel Booking.`,
+                messageTe: `${bk.equipment_name} కోసం డ్రైవర్ అందుబాటులో లేరని యజమాని తెలిపారు (${reason}). డ్రైవర్ లేకుండా యంత్రం మాత్రమే తీసుకోండి లేదా బుకింగ్ రద్దు చేయండి.`,
+                notificationType: "DRIVER_UNAVAILABLE_ACTION",
+                category: "BOOKING",
+                priority: "WARNING",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: `/farmer/bookings?booking_id=${bookingId}`,
+                dedupKey: `bk-drv-unavail-${bookingId}-${Date.now()}`
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Driver unavailability recorded and farmer notified to choose Equipment Only or Cancel",
+            data: {
+                bookingId: Number(bookingId),
+                driverAssignmentStatus: "UNAVAILABLE_AFTER_BOOKING",
+                reason
+            }
+        });
+    } catch (error) {
+        try { await connection.rollback(); } catch { /* ignore */ }
+        console.error("reportDriverUnavailable error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to record driver unavailability" });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * Farmer resolves post-acceptance driver unavailability by choosing ACCEPT_EQUIPMENT_ONLY or CANCEL_BOOKING.
+ * POST /api/bookings/:bookingId/driver-resolution
+ */
+export const resolveDriverUnavailability = async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        const { bookingId } = req.params;
+        const action = String(req.body?.action || "").trim().toUpperCase();
+        if (!["ACCEPT_EQUIPMENT_ONLY", "CANCEL_BOOKING"].includes(action)) {
+            connection.release();
+            return res.status(400).json({
+                success: false,
+                message: "action must be ACCEPT_EQUIPMENT_ONLY or CANCEL_BOOKING"
+            });
+        }
+
+        await connection.beginTransaction();
+
+        const [rows] = await connection.query(
+            `SELECT b.*, f.user_id AS farmer_user_id, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id
+             FROM bookings b
+             JOIN farmers f ON b.farmer_id = f.id
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             WHERE b.id = ?
+             FOR UPDATE`,
+            [bookingId]
+        );
+        if (rows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+        const bk = rows[0];
+        if (bk.farmer_user_id !== req.user.id) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+        if (bk.driver_assignment_status !== "UNAVAILABLE_AFTER_BOOKING") {
+            await connection.rollback();
+            return res.status(400).json({
+                success: false,
+                message: "No pending driver unavailability resolution on this booking"
+            });
+        }
+
+        if (action === "ACCEPT_EQUIPMENT_ONLY") {
+            const eqRental = Number(bk.equipment_rental_amount || (Number(bk.total_amount) - Number(bk.driver_charge_amount || 0)));
+            const newAdvance = Number((eqRental * 0.2).toFixed(2));
+
+            await connection.query(
+                `UPDATE bookings
+                 SET booking_type = 'EQUIPMENT_ONLY',
+                     driver_charge_amount = 0.00,
+                     driver_charge_type = NULL,
+                     total_amount = ?,
+                     advance_amount = ?,
+                     assigned_driver_id = NULL,
+                     driver_assigned_label = NULL,
+                     driver_assignment_status = 'CANCELLED',
+                     driver_updated_at = NOW()
+                 WHERE id = ?`,
+                [eqRental, newAdvance, bookingId]
+            );
+            await connection.query(
+                `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+                 VALUES (?, 'FARMER_ACCEPTED_EQUIPMENT_ONLY', ?, ?)`,
+                [bookingId, req.user.id, `Farmer agreed to Equipment Only (New total ₹${eqRental})`]
+            );
+            await connection.commit();
+
+            if (bk.owner_user_id) {
+                await createNotification({
+                    userId: bk.owner_user_id,
+                    title: `Farmer Switched Booking #${bookingId} to Equipment Only`,
+                    message: `Farmer accepted Equipment Only for ${bk.equipment_name}. Driver charge removed (New Total ₹${eqRental}).`,
+                    notificationType: "DRIVER_RESOLUTION_EQ_ONLY",
+                    category: "BOOKING",
+                    priority: "INFO",
+                    relatedEntityType: "BOOKING",
+                    relatedEntityId: Number(bookingId),
+                    actionUrl: "/owner/bookings",
+                    dedupKey: `bk-res-eq-${bookingId}-${Date.now()}`
+                });
+            }
+
+            return res.status(200).json({
+                success: true,
+                message: "Booking updated to Equipment Only successfully",
+                data: {
+                    bookingId: Number(bookingId),
+                    action,
+                    bookingType: "EQUIPMENT_ONLY",
+                    totalAmount: eqRental,
+                    advanceAmount: newAdvance
+                }
+            });
+        }
+
+        // CANCEL_BOOKING path
+        await connection.query(
+            `UPDATE bookings
+             SET status = 'CANCELLED',
+                 driver_assignment_status = 'CANCELLED',
+                 cancellation_reason = 'Cancelled by farmer after driver became unavailable',
+                 cancelled_at = NOW(),
+                 driver_updated_at = NOW()
+             WHERE id = ?`,
+            [bookingId]
+        );
+        await connection.query(
+            `UPDATE booking_payments
+             SET refund_status = 'REFUND_REQUIRED',
+                 refund_required_at = NOW(),
+                 refund_deadline = DATE_ADD(NOW(), INTERVAL 24 HOUR)
+             WHERE booking_id = ? AND status IN ('PAYMENT_PENDING', 'PAYMENT_VERIFIED')`,
+            [bookingId]
+        );
+        await connection.query(
+            `UPDATE equipment SET status = 'AVAILABLE' WHERE id = ? AND status = 'BOOKED'`,
+            [bk.equipment_id]
+        );
+        await connection.query(
+            `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+             VALUES (?, 'FARMER_CANCELLED_NO_DRIVER', ?, 'Farmer cancelled booking because driver became unavailable')`,
+            [bookingId, req.user.id]
+        );
+        await connection.commit();
+
+        if (bk.owner_user_id) {
+            await createNotification({
+                userId: bk.owner_user_id,
+                title: `Booking #${bookingId} Cancelled After Driver Unavailability`,
+                message: `Farmer chose to cancel ${bk.equipment_name} because driver was unavailable. Process refund if advance was paid.`,
+                notificationType: "DRIVER_RESOLUTION_CANCELLED",
+                category: "REFUND",
+                priority: "WARNING",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: "/owner/refunds",
+                dedupKey: `bk-res-can-${bookingId}-${Date.now()}`
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: "Booking cancelled cleanly and any paid advance marked for refund",
+            data: { bookingId: Number(bookingId), action, status: "CANCELLED" }
+        });
+    } catch (error) {
+        try { await connection.rollback(); } catch { /* ignore */ }
+        console.error("resolveDriverUnavailability error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to process driver resolution" });
+    } finally {
+        connection.release();
+    }
+};
+
+/**
+ * Owner assigns or reassigns a specific driver from their pool to a driver booking
+ * PATCH /api/bookings/:bookingId/assign-driver
+ */
+export const assignBookingDriver = async (req, res) => {
+    const connection = await pool.getConnection();
+    try {
+        const { bookingId } = req.params;
+        const { driver_id } = req.body || {};
+        if (!driver_id) {
+            connection.release();
+            return res.status(400).json({ success: false, message: "driver_id is required" });
+        }
+
+        await connection.beginTransaction();
+
+        const [bkRows] = await connection.query(
+            `SELECT b.*, e.owner_id, e.name AS equipment_name, o.user_id AS owner_user_id, f.user_id AS farmer_user_id
+             FROM bookings b
+             JOIN equipment e ON b.equipment_id = e.id
+             JOIN owners o ON e.owner_id = o.id
+             JOIN farmers f ON b.farmer_id = f.id
+             WHERE b.id = ? FOR UPDATE`,
+            [bookingId]
+        );
+        if (bkRows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Booking not found" });
+        }
+        const bk = bkRows[0];
+        if (bk.owner_user_id !== req.user.id) {
+            await connection.rollback();
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+        if (bk.booking_type !== "EQUIPMENT_WITH_DRIVER") {
+            await connection.rollback();
+            return res.status(400).json({ success: false, message: "Driver assignment applies only to driver bookings" });
+        }
+
+        const [drvRows] = await connection.query(
+            `SELECT * FROM owner_drivers WHERE id = ? AND owner_id = ? AND is_active = 1 FOR UPDATE`,
+            [driver_id, bk.owner_id]
+        );
+        if (drvRows.length === 0) {
+            await connection.rollback();
+            return res.status(404).json({ success: false, message: "Active driver not found in your pool" });
+        }
+        const drv = drvRows[0];
+
+        const [drvOverlap] = await connection.query(
+            `SELECT id FROM bookings
+             WHERE assigned_driver_id = ? AND id != ?
+               AND status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+               AND start_date < ? AND end_date > ?
+             FOR UPDATE`,
+            [drv.id, bookingId, bk.end_date, bk.start_date]
+        );
+        if (drvOverlap.length > 0) {
+            await connection.rollback();
+            return res.status(409).json({
+                success: false,
+                message: `Driver "${drv.driver_label}" is already assigned to an overlapping booking`
+            });
+        }
+
+        await connection.query(
+            `UPDATE bookings
+             SET assigned_driver_id = ?,
+                 driver_assigned_label = ?,
+                 driver_assignment_status = 'ASSIGNED',
+                 driver_status_notes = NULL,
+                 driver_updated_at = NOW()
+             WHERE id = ?`,
+            [drv.id, drv.driver_label, bookingId]
+        );
+        await connection.query(
+            `INSERT INTO booking_driver_history (booking_id, action_type, actor_user_id, details)
+             VALUES (?, 'DRIVER_ASSIGNED', ?, ?)`,
+            [bookingId, req.user.id, `Driver updated to "${drv.driver_label}"`]
+        );
+        await connection.commit();
+
+        if (bk.farmer_user_id) {
+            await createNotification({
+                userId: bk.farmer_user_id,
+                title: `Driver Updated for Booking #${bookingId}`,
+                message: `Operator "${drv.driver_label}" is now assigned to your ${bk.equipment_name} booking.`,
+                notificationType: "DRIVER_ASSIGNMENT_UPDATED",
+                category: "BOOKING",
+                priority: "INFO",
+                relatedEntityType: "BOOKING",
+                relatedEntityId: Number(bookingId),
+                actionUrl: `/farmer/bookings?booking_id=${bookingId}`,
+                dedupKey: `bk-drv-upd-${bookingId}-${drv.id}-${Date.now()}`
+            });
+        }
+
+        return res.status(200).json({
+            success: true,
+            message: `Driver "${drv.driver_label}" assigned successfully`,
+            data: { bookingId: Number(bookingId), assignedDriverId: drv.id, driverAssignedLabel: drv.driver_label }
+        });
+    } catch (error) {
+        try { await connection.rollback(); } catch { /* ignore */ }
+        console.error("assignBookingDriver error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to assign driver" });
     } finally {
         connection.release();
     }

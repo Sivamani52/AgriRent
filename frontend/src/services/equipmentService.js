@@ -36,6 +36,42 @@ export const equipmentService = {
   },
 
   /**
+   * Check equipment and optional owner-provided driver availability for dates
+   * GET /api/equipment/:equipmentId/availability
+   */
+  async checkAvailability(equipmentId, { start_date, end_date, exclude_booking_id } = {}) {
+    if (!equipmentId || !start_date || !end_date) return null
+    const response = await api.get(`/equipment/${equipmentId}/availability`, {
+      params: {
+        start_date,
+        end_date,
+        ...(exclude_booking_id ? { exclude_booking_id } : {}),
+      },
+    })
+    return response.data
+  },
+
+  async getOwnerDrivers() {
+    const response = await api.get('/owner/drivers')
+    return response.data
+  },
+
+  async createOwnerDriver(payload) {
+    const response = await api.post('/owner/drivers', payload)
+    return response.data
+  },
+
+  async updateOwnerDriver(driverId, payload) {
+    const response = await api.put(`/owner/drivers/${driverId}`, payload)
+    return response.data
+  },
+
+  async deleteOwnerDriver(driverId) {
+    const response = await api.delete(`/owner/drivers/${driverId}`)
+    return response.data
+  },
+
+  /**
    * Get active equipment categories
    * GET /api/equipment-categories
    */

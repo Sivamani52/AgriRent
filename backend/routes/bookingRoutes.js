@@ -9,7 +9,11 @@ import {
     acceptBooking,
     rejectBooking,
     cancelBooking,
-    confirmBookingPickupLocation
+    confirmBookingPickupLocation,
+    updateBookingDates,
+    reportDriverUnavailable,
+    resolveDriverUnavailability,
+    assignBookingDriver
 } from "../controllers/bookingController.js";
 import { authenticateUser, authorizeRoles } from "../middleware/authMiddleware.js";
 
@@ -55,6 +59,34 @@ router.patch(
     authenticateUser,
     authorizeRoles("FARMER"),
     confirmBookingPickupLocation
+);
+
+router.patch(
+    "/bookings/:bookingId/dates",
+    authenticateUser,
+    authorizeRoles("FARMER", "AREA_ADMIN"),
+    updateBookingDates
+);
+
+router.post(
+    "/bookings/:bookingId/driver-unavailable",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    reportDriverUnavailable
+);
+
+router.post(
+    "/bookings/:bookingId/driver-resolution",
+    authenticateUser,
+    authorizeRoles("FARMER"),
+    resolveDriverUnavailability
+);
+
+router.patch(
+    "/bookings/:bookingId/assign-driver",
+    authenticateUser,
+    authorizeRoles("OWNER"),
+    assignBookingDriver
 );
 
 router.get(

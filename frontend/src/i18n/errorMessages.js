@@ -8,7 +8,36 @@ export function getFriendlyErrorMessage(rawMessage, statusCode = 500, lang = 'en
 
   const pick = (enText, teText) => (lang === 'te' ? teText : enText)
 
-  if (statusCode === 401 || lower.includes('token') || lower.includes('session expired')) {
+  if (lower.includes('invalid phone number or password') || lower.includes('invalid email or password')) {
+    return pick(
+      'Invalid email/mobile number or password. Please check and try again.',
+      'తప్పు ఇమెయిల్/మొబైల్ నంబర్ లేదా పాస్‌వర్డ్. దయచేసి మళ్లీ ప్రయత్నించండి.'
+    )
+  }
+
+  if (
+    lower.includes('pending email otp') ||
+    lower.includes('permanently blocked') ||
+    lower.includes('temporarily suspended') ||
+    lower.includes('pending_approval') ||
+    lower.includes('awaiting super admin')
+  ) {
+    return msg
+  }
+
+  if (lower.includes('mobile number or email') || lower.includes('mobile/email')) {
+    return pick(
+      'Please enter a valid registered email address or 10-digit mobile number.',
+      'దయచేసి సరైన ఇమెయిల్ చిరునామా లేదా 10 అంకెల మొబైల్ నంబర్ నమోదు చేయండి.'
+    )
+  }
+
+  if (
+    (statusCode === 401 && !lower.includes('password')) ||
+    lower.includes('session expired') ||
+    lower.includes('session ended') ||
+    lower.includes('authentication required')
+  ) {
     return pick(
       'Your session ended. Please sign in again.',
       'మీ సెషన్ ముగిసింది. దయచేసి మళ్లీ లాగిన్ చేయండి.'

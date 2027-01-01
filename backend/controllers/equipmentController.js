@@ -5,6 +5,94 @@ import { sendEquipmentStatusEmail, sendEquipmentLocationChangedEmail } from "../
 import { createNotification, notifyLocationAreaAdmins } from "../services/inAppNotificationService.js";
 import { validateAndNormalizePickupInput, hasPickupLocationChanged } from "../utils/pickupLocationHelper.js";
 import { parsePositiveInt } from "../utils/responseHelper.js";
+import {
+    normalizeUnavailableDates,
+    checkDriverAvailabilityForDates,
+    calculateBookingPriceBreakdown
+} from "../utils/driverAvailabilityHelper.js";
+
+function parseDriverBoolean(val) {
+    if (val === true || val === 1 || val === "1" || String(val).toLowerCase() === "true" || String(val).toLowerCase() === "yes") {
+        return true;
+    }
+    return false;
+}
+
+function validateAndNormalizeDriverInput(body = {}, existingEq = null) {
+    const hasAnyDriverField = [
+        "driver_service_available",
+        "driver_charge",
+        "driver_charge_type",
+        "driver_details",
+        "driver_count",
+        "driver_available_schedule",
+        "driver_unavailable_dates"
+    ].some((k) => body[k] !== undefined);
+
+    if (!hasAnyDriverField) {
+        return { provided: false, data: null };
+    }
+
+    const enabled = body.driver_service_available !== undefined
+        ? parseDriverBoolean(body.driver_service_available)
+        : Boolean(existingEq?.driver_service_available);
+
+    if (!enabled) {
+        return {
+            provided: true,
+            data: {
+                driver_service_available: 0,
+                driver_charge: 0,
+                driver_charge_type: "PER_DAY",
+                driver_details: null,
+                driver_count: 1,
+                driver_available_schedule: null,
+                driver_unavailable_dates: JSON.stringify([])
+            }
+        };
+    }
+
+    const rawCharge = body.driver_charge !== undefined ? body.driver_charge : existingEq?.driver_charge;
+    const charge = Number(rawCharge);
+    if (!Number.isFinite(charge) || charge <= 0) {
+        return { error: "Please enter a valid positive driver charge greater than 0 when driver service is enabled" };
+    }
+
+    const rawType = String(
+        body.driver_charge_type !== undefined ? body.driver_charge_type : (existingEq?.driver_charge_type || "PER_DAY")
+    ).trim().toUpperCase();
+    if (!["PER_DAY", "PER_BOOKING"].includes(rawType)) {
+        return { error: "Driver charge type must be PER_DAY or PER_BOOKING" };
+    }
+
+    const rawCount = body.driver_count !== undefined ? body.driver_count : (existingEq?.driver_count ?? 1);
+    const driverCount = Math.max(1, Math.min(20, parseInt(rawCount, 10) || 1));
+
+    const details = body.driver_details !== undefined
+        ? (body.driver_details ? String(body.driver_details).trim().slice(0, 500) : null)
+        : (existingEq?.driver_details || null);
+
+    const schedule = body.driver_available_schedule !== undefined
+        ? (body.driver_available_schedule ? String(body.driver_available_schedule).trim().slice(0, 300) : null)
+        : (existingEq?.driver_available_schedule || null);
+
+    const unavailableDates = body.driver_unavailable_dates !== undefined
+        ? normalizeUnavailableDates(body.driver_unavailable_dates)
+        : normalizeUnavailableDates(existingEq?.driver_unavailable_dates);
+
+    return {
+        provided: true,
+        data: {
+            driver_service_available: 1,
+            driver_charge: Number(charge.toFixed(2)),
+            driver_charge_type: rawType,
+            driver_details: details,
+            driver_count: driverCount,
+            driver_available_schedule: schedule,
+            driver_unavailable_dates: JSON.stringify(unavailableDates)
+        }
+    };
+}
 
 const uploadBufferToCloudinary = (fileBuffer, resourceType) => {
     return new Promise((resolve, reject) => {
@@ -342,6 +430,13 @@ export const getEquipmentById = async (req, res) => {
                 e.price_per_day,
                 e.status,
                 e.verification_status,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_details,
+                e.driver_count,
+                e.driver_available_schedule,
+                e.driver_unavailable_dates,
                 e.owner_id,
                 ou.full_name AS owner_name,
                 ou.phone AS owner_phone,
@@ -361,6 +456,13 @@ export const getEquipmentById = async (req, res) => {
                 e.pickup_latitude,
                 e.pickup_longitude,
                 e.pickup_location_source,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_details,
+                e.driver_count,
+                e.driver_available_schedule,
+                e.driver_unavailable_dates,
                 o.user_id AS owner_user_id,
                 e.verified_by,
                 e.verified_at,
@@ -468,6 +570,13 @@ export const getAvailableEquipment = async (req, res) => {
                 e.price_per_day,
                 e.status,
                 e.verification_status,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_details,
+                e.driver_count,
+                e.driver_available_schedule,
+                e.driver_unavailable_dates,
                 e.owner_id,
                 e.location_id,
                 l.district,
@@ -797,6 +906,23 @@ export const createEquipment = async (req, res) => {
         }
         const pickupData = pickupCheck.data;
 
+        const driverCheck = validateAndNormalizeDriverInput(req.body, null);
+        if (driverCheck.error) {
+            return res.status(400).json({
+                success: false,
+                message: driverCheck.error
+            });
+        }
+        const driverData = driverCheck.data || {
+            driver_service_available: 0,
+            driver_charge: 0,
+            driver_charge_type: "PER_DAY",
+            driver_details: null,
+            driver_count: 1,
+            driver_available_schedule: null,
+            driver_unavailable_dates: JSON.stringify([])
+        };
+
         const [category] = await connection.query(
             "SELECT id, name FROM equipment_categories WHERE id = ? AND status = 'ACTIVE'",
             [category_id]
@@ -848,10 +974,17 @@ export const createEquipment = async (req, res) => {
                     description,
                     price_per_hour,
                     price_per_day,
+                    driver_service_available,
+                    driver_charge,
+                    driver_charge_type,
+                    driver_details,
+                    driver_count,
+                    driver_available_schedule,
+                    driver_unavailable_dates,
                     status,
                     verification_status
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNDER_INSPECTION', 'PENDING')`,
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'UNDER_INSPECTION', 'PENDING')`,
             [
                 effectiveOwnerId,
                 effectiveLocationId,
@@ -868,7 +1001,14 @@ export const createEquipment = async (req, res) => {
                 resolvedEquipmentType,
                 description ? String(description).trim() : null,
                 numPricePerHour,
-                numPricePerDay
+                numPricePerDay,
+                driverData.driver_service_available,
+                driverData.driver_charge,
+                driverData.driver_charge_type,
+                driverData.driver_details,
+                driverData.driver_count,
+                driverData.driver_available_schedule,
+                driverData.driver_unavailable_dates
             ]
         );
 
@@ -930,6 +1070,9 @@ export const createEquipment = async (req, res) => {
                 equipmentType: resolvedEquipmentType,
                 pricePerDay: numPricePerDay,
                 pricePerHour: numPricePerHour,
+                driverServiceAvailable: Boolean(driverData.driver_service_available),
+                driverCharge: driverData.driver_charge,
+                driverChargeType: driverData.driver_charge_type,
                 status: "UNDER_INSPECTION",
                 verificationStatus: "PENDING",
                 mediaCount: createdMediaRows.length,
@@ -998,7 +1141,9 @@ export const updateEquipment = async (req, res) => {
         const [equipment] = await pool.query(
             `SELECT id, owner_id, location_id, name, category_id, equipment_type,
                     pickup_address, pickup_village, pickup_mandal, pickup_district,
-                    pickup_pin_code, pickup_latitude, pickup_longitude, pickup_location_source
+                    pickup_pin_code, pickup_latitude, pickup_longitude, pickup_location_source,
+                    driver_service_available, driver_charge, driver_charge_type,
+                    driver_details, driver_count, driver_available_schedule, driver_unavailable_dates
              FROM equipment WHERE id = ?`,
             [equipmentId]
         );
@@ -1021,6 +1166,14 @@ export const updateEquipment = async (req, res) => {
             });
         }
 
+        const driverCheck = validateAndNormalizeDriverInput(req.body, eq);
+        if (driverCheck.error) {
+            return res.status(400).json({
+                success: false,
+                message: driverCheck.error
+            });
+        }
+
         if (
             location_id === undefined &&
             category_id === undefined &&
@@ -1029,7 +1182,8 @@ export const updateEquipment = async (req, res) => {
             description === undefined &&
             price_per_hour === undefined &&
             price_per_day === undefined &&
-            !hasPickupFields
+            !hasPickupFields &&
+            !driverCheck.provided
         ) {
             return res.status(400).json({
                 success: false,
@@ -1159,6 +1313,28 @@ export const updateEquipment = async (req, res) => {
                 fields.push("price_per_hour = ?");
                 values.push(numHour);
             }
+        }
+
+        if (driverCheck.provided && driverCheck.data) {
+            const dd = driverCheck.data;
+            fields.push(
+                "driver_service_available = ?",
+                "driver_charge = ?",
+                "driver_charge_type = ?",
+                "driver_details = ?",
+                "driver_count = ?",
+                "driver_available_schedule = ?",
+                "driver_unavailable_dates = ?"
+            );
+            values.push(
+                dd.driver_service_available,
+                dd.driver_charge,
+                dd.driver_charge_type,
+                dd.driver_details,
+                dd.driver_count,
+                dd.driver_available_schedule,
+                dd.driver_unavailable_dates
+            );
         }
 
         values.push(equipmentId);
@@ -1578,6 +1754,13 @@ export const searchEquipment = async (req, res) => {
                 e.price_per_day,
                 e.status,
                 e.verification_status,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_details,
+                e.driver_count,
+                e.driver_available_schedule,
+                e.driver_unavailable_dates,
                 l.district,
                 l.state,
                 l.mandal,
@@ -1703,6 +1886,13 @@ export const getEquipmentByOwner = async (req, res) => {
                 e.price_per_day,
                 e.status,
                 e.verification_status,
+                e.driver_service_available,
+                e.driver_charge,
+                e.driver_charge_type,
+                e.driver_details,
+                e.driver_count,
+                e.driver_available_schedule,
+                e.driver_unavailable_dates,
                 e.verified_by,
                 e.verified_at,
                 e.verification_remarks,
@@ -1870,6 +2060,308 @@ export const getEquipmentLocationHistory = async (req, res) => {
     }
 };
 
+export const checkEquipmentAvailability = async (req, res) => {
+    try {
+        const eqId = parsePositiveInt(req.params.equipmentId);
+        if (!eqId) {
+            return res.status(400).json({ success: false, message: "Invalid equipmentId" });
+        }
+
+        const { start_date, end_date, exclude_booking_id } = req.query;
+        if (!start_date || !end_date) {
+            return res.status(400).json({
+                success: false,
+                message: "start_date and end_date are required"
+            });
+        }
+
+        const startDate = new Date(start_date);
+        const endDate = new Date(end_date);
+        if (Number.isNaN(startDate.getTime()) || Number.isNaN(endDate.getTime()) || endDate <= startDate) {
+            return res.status(400).json({
+                success: false,
+                message: "End date must be after start date"
+            });
+        }
+
+        const [eqRows] = await pool.query(
+            `SELECT id, owner_id, name, price_per_day, status, verification_status,
+                    driver_service_available, driver_charge, driver_charge_type,
+                    driver_details, driver_count, driver_available_schedule, driver_unavailable_dates
+             FROM equipment
+             WHERE id = ? LIMIT 1`,
+            [eqId]
+        );
+        if (eqRows.length === 0) {
+            return res.status(404).json({ success: false, message: "Equipment not found" });
+        }
+        const eq = eqRows[0];
+
+        const excludeId = exclude_booking_id ? parsePositiveInt(exclude_booking_id) : null;
+        const overlapParams = [eqId, end_date, start_date];
+        let excludeSql = "";
+        if (excludeId) {
+            excludeSql = " AND id != ?";
+            overlapParams.push(excludeId);
+        }
+
+        const [eqOverlaps] = await pool.query(
+            `SELECT id FROM bookings
+             WHERE equipment_id = ?
+               AND status IN ('PENDING', 'ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')
+               AND start_date < ?
+               AND end_date > ?${excludeSql}`,
+            overlapParams
+        );
+
+        const equipmentAvailable =
+            eq.verification_status === "VERIFIED" &&
+            eq.status === "AVAILABLE" &&
+            eqOverlaps.length === 0;
+
+        let equipmentConflictReason = null;
+        if (eq.verification_status !== "VERIFIED") {
+            equipmentConflictReason = "Equipment is not verified yet.";
+        } else if (eq.status !== "AVAILABLE") {
+            equipmentConflictReason = `Equipment is currently ${eq.status.toLowerCase()}.`;
+        } else if (eqOverlaps.length > 0) {
+            equipmentConflictReason = "Equipment is already booked for the selected dates.";
+        }
+
+        const driverCheck = await checkDriverAvailabilityForDates({
+            equipmentRow: eq,
+            startDate: start_date,
+            endDate: end_date,
+            excludeBookingId: excludeId
+        });
+
+        const eqOnlyPricing = calculateBookingPriceBreakdown({
+            pricePerDay: eq.price_per_day,
+            startDate: start_date,
+            endDate: end_date,
+            includeDriver: false
+        });
+
+        const withDriverPricing = calculateBookingPriceBreakdown({
+            pricePerDay: eq.price_per_day,
+            startDate: start_date,
+            endDate: end_date,
+            includeDriver: driverCheck.available,
+            driverCharge: eq.driver_charge,
+            driverChargeType: eq.driver_charge_type
+        });
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                equipmentId: eqId,
+                equipmentAvailable,
+                equipmentConflictReason,
+                driverProvided: driverCheck.provided,
+                driverAvailable: driverCheck.available,
+                driverReasonCode: driverCheck.reasonCode,
+                driverMessage: driverCheck.message,
+                availableDriversCount: driverCheck.availableDriversCount,
+                driverDetails: eq.driver_details || null,
+                driverSchedule: eq.driver_available_schedule || null,
+                driverChargeRate: driverCheck.driverChargeRate,
+                driverChargeType: driverCheck.driverChargeType,
+                driverChargeAmount: driverCheck.available ? withDriverPricing.driverChargeAmount : 0,
+                rentalDays: eqOnlyPricing.rentalDays,
+                pricePerDay: eqOnlyPricing.pricePerDay,
+                equipmentRentalAmount: eqOnlyPricing.equipmentRentalAmount,
+                totalWithEquipmentOnly: eqOnlyPricing.totalAmount,
+                advanceWithEquipmentOnly: eqOnlyPricing.advanceAmount,
+                remainingWithEquipmentOnly: eqOnlyPricing.remainingAmount,
+                totalWithDriver: withDriverPricing.totalAmount,
+                advanceWithDriver: withDriverPricing.advanceAmount,
+                remainingWithDriver: withDriverPricing.remainingAmount
+            }
+        });
+    } catch (error) {
+        console.error("checkEquipmentAvailability error:", error.message || error);
+        return res.status(500).json({
+            success: false,
+            message: "Failed to check equipment and driver availability"
+        });
+    }
+};
+
+/**
+ * Owner: List own non-sensitive drivers & availability schedule
+ * GET /api/owner/drivers
+ */
+export const getOwnerDrivers = async (req, res) => {
+    try {
+        const ownerId = req.user.owner_id;
+        if (!ownerId) {
+            return res.status(403).json({ success: false, message: "Owner profile required" });
+        }
+        const [rows] = await pool.query(
+            `SELECT id, owner_id, driver_label, experience_summary, driver_phone_masked,
+                    is_active, unavailable_dates, created_at, updated_at
+             FROM owner_drivers
+             WHERE owner_id = ?
+             ORDER BY is_active DESC, id ASC`,
+            [ownerId]
+        );
+        return res.status(200).json({
+            success: true,
+            count: rows.length,
+            data: rows.map((r) => ({
+                ...r,
+                unavailable_dates: normalizeUnavailableDates(r.unavailable_dates)
+            }))
+        });
+    } catch (error) {
+        console.error("getOwnerDrivers error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to load owner drivers" });
+    }
+};
+
+/**
+ * Owner: Add a driver/operator slot (no sensitive ID numbers required)
+ * POST /api/owner/drivers
+ */
+export const createOwnerDriver = async (req, res) => {
+    try {
+        const ownerId = req.user.owner_id;
+        if (!ownerId) {
+            return res.status(403).json({ success: false, message: "Owner profile required" });
+        }
+        const { driver_label, experience_summary, driver_phone_masked, unavailable_dates } = req.body || {};
+        const cleanLabel = String(driver_label || "").trim();
+        if (cleanLabel.length < 2 || cleanLabel.length > 100) {
+            return res.status(400).json({
+                success: false,
+                message: "Driver label must be between 2 and 100 characters"
+            });
+        }
+        const cleanExp = experience_summary ? String(experience_summary).trim().slice(0, 200) : null;
+        const cleanPhone = driver_phone_masked ? String(driver_phone_masked).trim().slice(0, 20) : null;
+        const cleanDates = JSON.stringify(normalizeUnavailableDates(unavailable_dates));
+
+        const [ins] = await pool.query(
+            `INSERT INTO owner_drivers (owner_id, driver_label, experience_summary, driver_phone_masked, is_active, unavailable_dates)
+             VALUES (?, ?, ?, ?, 1, ?)`,
+            [ownerId, cleanLabel, cleanExp, cleanPhone, cleanDates]
+        );
+
+        return res.status(201).json({
+            success: true,
+            message: "Driver added to your equipment service pool",
+            data: {
+                id: ins.insertId,
+                owner_id: ownerId,
+                driver_label: cleanLabel,
+                experience_summary: cleanExp,
+                driver_phone_masked: cleanPhone,
+                is_active: 1,
+                unavailable_dates: normalizeUnavailableDates(cleanDates)
+            }
+        });
+    } catch (error) {
+        console.error("createOwnerDriver error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to add driver" });
+    }
+};
+
+/**
+ * Owner: Update driver label, availability toggle, or unavailable dates
+ * PUT /api/owner/drivers/:driverId
+ */
+export const updateOwnerDriver = async (req, res) => {
+    try {
+        const ownerId = req.user.owner_id;
+        const driverId = parsePositiveInt(req.params.driverId);
+        if (!ownerId || !driverId) {
+            return res.status(400).json({ success: false, message: "Invalid driver request" });
+        }
+        const [rows] = await pool.query("SELECT * FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+        if (rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Driver not found" });
+        }
+        if (Number(rows[0].owner_id) !== Number(ownerId)) {
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+
+        const { driver_label, experience_summary, driver_phone_masked, is_active, unavailable_dates } = req.body || {};
+        const fields = [];
+        const vals = [];
+
+        if (driver_label !== undefined) {
+            const lbl = String(driver_label).trim();
+            if (lbl.length < 2 || lbl.length > 100) {
+                return res.status(400).json({ success: false, message: "Driver label must be 2–100 characters" });
+            }
+            fields.push("driver_label = ?");
+            vals.push(lbl);
+        }
+        if (experience_summary !== undefined) {
+            fields.push("experience_summary = ?");
+            vals.push(experience_summary ? String(experience_summary).trim().slice(0, 200) : null);
+        }
+        if (driver_phone_masked !== undefined) {
+            fields.push("driver_phone_masked = ?");
+            vals.push(driver_phone_masked ? String(driver_phone_masked).trim().slice(0, 20) : null);
+        }
+        if (is_active !== undefined) {
+            fields.push("is_active = ?");
+            vals.push(parseDriverBoolean(is_active) ? 1 : 0);
+        }
+        if (unavailable_dates !== undefined) {
+            fields.push("unavailable_dates = ?");
+            vals.push(JSON.stringify(normalizeUnavailableDates(unavailable_dates)));
+        }
+
+        if (fields.length === 0) {
+            return res.status(400).json({ success: false, message: "No fields provided to update" });
+        }
+
+        vals.push(driverId);
+        await pool.query(`UPDATE owner_drivers SET ${fields.join(", ")} WHERE id = ?`, vals);
+        const [updated] = await pool.query("SELECT * FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+
+        return res.status(200).json({
+            success: true,
+            message: "Driver updated successfully",
+            data: {
+                ...updated[0],
+                unavailable_dates: normalizeUnavailableDates(updated[0].unavailable_dates)
+            }
+        });
+    } catch (error) {
+        console.error("updateOwnerDriver error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to update driver" });
+    }
+};
+
+/**
+ * Owner: Remove an unused driver slot
+ * DELETE /api/owner/drivers/:driverId
+ */
+export const deleteOwnerDriver = async (req, res) => {
+    try {
+        const ownerId = req.user.owner_id;
+        const driverId = parsePositiveInt(req.params.driverId);
+        if (!ownerId || !driverId) {
+            return res.status(400).json({ success: false, message: "Invalid driverId" });
+        }
+        const [rows] = await pool.query("SELECT owner_id FROM owner_drivers WHERE id = ? LIMIT 1", [driverId]);
+        if (rows.length === 0) {
+            return res.status(404).json({ success: false, message: "Driver not found" });
+        }
+        if (Number(rows[0].owner_id) !== Number(ownerId)) {
+            return res.status(403).json({ success: false, message: "Access denied" });
+        }
+        await pool.query("DELETE FROM owner_drivers WHERE id = ?", [driverId]);
+        return res.status(200).json({ success: true, message: "Driver removed" });
+    } catch (error) {
+        console.error("deleteOwnerDriver error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to delete driver" });
+    }
+};
+
 export default {
     updateEquipmentStatus,
     getEquipmentById,
@@ -1882,5 +2374,10 @@ export default {
     searchEquipment,
     getEquipmentByOwner,
     getPendingVerificationEquipment,
-    getEquipmentLocationHistory
+    getEquipmentLocationHistory,
+    checkEquipmentAvailability,
+    getOwnerDrivers,
+    createOwnerDriver,
+    updateOwnerDriver,
+    deleteOwnerDriver
 };

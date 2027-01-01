@@ -1,8 +1,8 @@
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import {
   Lock,
-  Mail,
+  UserCheck,
   KeyRound,
   Eye,
   EyeOff,
@@ -17,16 +17,34 @@ import authService from '../../services/authService'
 import Button from '../../components/common/Button'
 import Input from '../../components/common/Input'
 
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
+const PHONE_REGEX = /^[6-9]\d{9}$/
+
+function normalizeResetIdentifier(raw) {
+  const trimmed = String(raw || '').trim()
+  if (EMAIL_REGEX.test(trimmed)) {
+    return { valid: true, isEmail: true, value: trimmed.toLowerCase() }
+  }
+  const digits = trimmed.replace(/\D/g, '')
+  const tenDigit = digits.length === 12 && digits.startsWith('91') ? digits.slice(2) : digits
+  if (PHONE_REGEX.test(tenDigit)) {
+    return { valid: true, isEmail: false, value: tenDigit }
+  }
+  return { valid: false, isEmail: false, value: trimmed }
+}
+
 function ResetPassword() {
   const [searchParams] = useSearchParams()
-  const initialEmail = searchParams.get('email') || ''
+  const initialIdentifier = searchParams.get('identifier') || searchParams.get('email') || ''
 
-  // Step 1: OTP verification -> produces resetToken
-  // Step 2: Set new password with resetToken
-  const [step, setStep] = useState(1) // 1: Verify OTP, 2: New Password
-  const [email, setEmail] = useState(initialEmail)
+  // Step 1: Verify OTP (Stage 3) -> produces resetToken
+  // Step 2: Set new password with resetToken (Stage 4)
+  // Step 3: Password Reset Successful (Stage 5)
+  const [step, setStep] = useState(1) // 1: Verify OTP, 2: New Password, 3: Success
+  const [identifier, setIdentifier] = useState(initialIdentifier)
   const [otp, setOtp] = useState('')
   const [resetToken, setResetToken] = useState('')
+  const [successMessage, setSuccessMessage] = useState('')
 
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -36,7 +54,38 @@ function ResetPassword() {
   const [errors, setErrors] = useState({})
   const [backendError, setBackendError] = useState('')
   const [isSubmitting, setIsSubmitting] = useState(false)
+  const [resendCooldown, setResendCooldown] = useState(0)
+  const [isResending, setIsResending] = useState(false)
   const navigate = useNavigate()
+
+  useEffect(() => {
+    if (resendCooldown <= 0) return undefined
+    const timer = setTimeout(() => setResendCooldown((c) => Math.max(0, c - 1)), 1000)
+    return () => clearTimeout(timer)
+  }, [resendCooldown])
+
+  const handleResendResetOTP = async () => {
+    const parsed = normalizeResetIdentifier(identifier)
+    if (!parsed.valid || resendCooldown > 0 || isResending) {
+      if (!parsed.valid) {
+        toast.error('Please enter your registered email address or 10-digit mobile number first.')
+      }
+      return
+    }
+    try {
+      setIsResending(true)
+      const res = await authService.requestPasswordReset({
+        identifier: parsed.value,
+        ...(parsed.isEmail ? { email: parsed.value } : { phone: parsed.value }),
+      })
+      toast.success(res.message || 'Reset code re-sent to your account email.')
+      setResendCooldown(60)
+    } catch (err) {
+      toast.error(err.message || 'Please wait before requesting another code.')
+    } finally {
+      setIsResending(false)
+    }
+  }
 
   // Strong password checker (backend requirement: uppercase, lowercase, number, special character)
   const getPasswordStrength = () => {
@@ -59,9 +108,13 @@ function ResetPassword() {
     setBackendError('')
     const newErrors = {}
 
-    if (!email.trim()) {
-      newErrors.email = 'Please enter your registered email address.'
+    const parsed = normalizeResetIdentifier(identifier)
+    if (!identifier.trim()) {
+      newErrors.identifier = 'Please enter your registered email address or 10-digit mobile number.'
+    } else if (!parsed.valid) {
+      newErrors.identifier = 'Enter a valid email address or 10-digit mobile number.'
     }
+
     const cleanOtp = otp.trim()
     if (!cleanOtp) {
       newErrors.otp = 'Please enter the 6-digit reset code.'
@@ -77,7 +130,8 @@ function ResetPassword() {
     setIsSubmitting(true)
     try {
       const res = await authService.verifyPasswordResetOTP({
-        email: email.trim().toLowerCase(),
+        identifier: parsed.value,
+        ...(parsed.isEmail ? { email: parsed.value } : { phone: parsed.value }),
         otp: cleanOtp,
       })
 
@@ -133,8 +187,12 @@ function ResetPassword() {
         confirm_password: confirmPassword,
       })
 
-      toast.success(res.message || 'Password reset successfully! Please sign in.')
-      navigate('/login', { replace: true })
+      const okMsg =
+        res.message ||
+        'Your password has been reset successfully. You can now log in with your new password.'
+      setSuccessMessage(okMsg)
+      setStep(3)
+      toast.success(okMsg)
     } catch (err) {
       setBackendError(err.message || 'Failed to reset password. Please try again.')
     } finally {
@@ -143,41 +201,48 @@ function ResetPassword() {
   }
 
   const pwdStrength = getPasswordStrength()
+  const activeVisualStep = step === 1 ? 3 : step === 2 ? 4 : 5
+  const progressSteps = [
+    { num: 1, label: 'Account' },
+    { num: 2, label: 'Get OTP' },
+    { num: 3, label: 'Verify' },
+    { num: 4, label: 'Password' },
+    { num: 5, label: 'Done' },
+  ]
 
   return (
     <div className="space-y-6">
       {/* Title */}
       <div className="space-y-1.5 text-left">
         <h1 className="text-2xl sm:text-3xl font-black text-[#1e293b] tracking-tight">
-          Reset Password
+          {step === 3 ? 'Password Reset Successful' : 'Reset Password'}
         </h1>
         <p className="text-xs sm:text-sm text-[#64748b]">
           {step === 1
-            ? 'Enter your registered email and the 6-digit code received in your inbox.'
-            : 'Create a new strong password for your AgriRent account.'}
+            ? 'Enter your registered email or mobile number and the 6-digit reset code sent to your account.'
+            : step === 2
+              ? 'Create a new strong password for your AgriRent account.'
+              : 'Your account password has been updated securely.'}
         </p>
       </div>
 
-      {/* Step Progress Indicators */}
-      <div className="grid grid-cols-2 gap-2 text-xs font-bold text-center">
-        <div
-          className={`py-2 px-3 rounded-xl border ${
-            step === 1
-              ? 'bg-[#f0fdf4] border-green-300 text-[#166534]'
-              : 'bg-white border-slate-200 text-[#64748b]'
-          }`}
-        >
-          1. Verify Code
-        </div>
-        <div
-          className={`py-2 px-3 rounded-xl border ${
-            step === 2
-              ? 'bg-[#f0fdf4] border-green-300 text-[#166534]'
-              : 'bg-white border-slate-200 text-[#64748b]'
-          }`}
-        >
-          2. New Password
-        </div>
+      {/* 5-Step Progress Indicator */}
+      <div className="grid grid-cols-5 gap-1.5 text-[11px] font-bold text-center" aria-label="Password reset progress">
+        {progressSteps.map((s) => (
+          <div
+            key={s.num}
+            className={`py-2 px-1 rounded-xl border transition-colors ${
+              s.num === activeVisualStep
+                ? 'bg-[#f0fdf4] border-green-400 text-[#166534]'
+                : s.num < activeVisualStep
+                  ? 'bg-[#166534] border-[#166534] text-white'
+                  : 'bg-white border-slate-200 text-[#64748b]'
+            }`}
+          >
+            <div className="leading-none mb-0.5">{s.num < activeVisualStep ? '✓' : s.num}</div>
+            <div className="truncate">{s.label}</div>
+          </div>
+        ))}
       </div>
 
       {/* Backend Error Banner */}
@@ -192,17 +257,19 @@ function ResetPassword() {
       {step === 1 && (
         <form onSubmit={handleVerifyOTP} className="space-y-4" noValidate>
           <Input
-            label="Registered Email Address"
-            type="email"
-            value={email}
+            label="Registered Email or Mobile Number"
+            type="text"
+            name="identifier"
+            value={identifier}
             onChange={(e) => {
-              setEmail(e.target.value)
-              if (errors.email) setErrors((prev) => ({ ...prev, email: null }))
+              setIdentifier(e.target.value)
+              if (errors.identifier) setErrors((prev) => ({ ...prev, identifier: null }))
             }}
-            placeholder="e.g. farmer@example.com"
+            placeholder="farmer@example.com or 9876543210"
             required
-            icon={Mail}
-            error={errors.email}
+            autoComplete="username"
+            icon={UserCheck}
+            error={errors.identifier}
           />
 
           <Input
@@ -220,7 +287,7 @@ function ResetPassword() {
             required
             icon={KeyRound}
             error={errors.otp}
-            helperText="Check your email for the password reset code."
+            helperText="Check your registered Gmail inbox for the 6-digit reset code."
           />
 
           <Button
@@ -236,12 +303,24 @@ function ResetPassword() {
             Verify Code & Continue
           </Button>
 
-          <div className="text-center pt-2">
+          <div className="flex items-center justify-between pt-2 text-xs">
+            <button
+              type="button"
+              disabled={resendCooldown > 0 || isResending}
+              onClick={handleResendResetOTP}
+              className="font-bold text-[#166534] hover:underline disabled:text-slate-400 cursor-pointer"
+            >
+              {resendCooldown > 0
+                ? `Resend Code in ${resendCooldown}s`
+                : isResending
+                  ? 'Sending...'
+                  : 'Resend 6-Digit Code'}
+            </button>
             <Link
               to="/forgot-password"
-              className="text-xs font-bold text-[#166534] hover:underline"
+              className="font-bold text-[#64748b] hover:text-[#166534]"
             >
-              Need a new code? Request again
+              Change Email / Mobile
             </Link>
           </div>
         </form>
@@ -290,9 +369,9 @@ function ResetPassword() {
               </button>
             </div>
 
-            {/* Strength Meter */}
+            {/* Strength Meter & Checklist */}
             {newPassword && (
-              <div className="mt-2 space-y-1">
+              <div className="mt-2 space-y-1.5">
                 <div className="flex items-center justify-between text-[11px] text-[#64748b]">
                   <span>Password strength:</span>
                   <span className="font-bold">{pwdStrength.text}</span>
@@ -302,6 +381,20 @@ function ResetPassword() {
                     className={`h-full transition-all duration-300 ${pwdStrength.color}`}
                     style={{ width: `${(pwdStrength.score / 5) * 100}%` }}
                   />
+                </div>
+                <div className="grid grid-cols-2 gap-1 pt-0.5 text-[11px] text-[#64748b]">
+                  <span className={newPassword.length >= 8 ? 'text-[#166534] font-semibold' : ''}>
+                    • 8+ characters
+                  </span>
+                  <span className={/[A-Z]/.test(newPassword) ? 'text-[#166534] font-semibold' : ''}>
+                    • Uppercase (A-Z)
+                  </span>
+                  <span className={/[a-z]/.test(newPassword) ? 'text-[#166534] font-semibold' : ''}>
+                    • Lowercase (a-z)
+                  </span>
+                  <span className={/\d/.test(newPassword) && /[!@#$%^&*()_+\-=[\]{};':"\\|,.<>/?]/.test(newPassword) ? 'text-[#166534] font-semibold' : ''}>
+                    • Number & symbol
+                  </span>
                 </div>
               </div>
             )}
@@ -378,6 +471,35 @@ function ResetPassword() {
             Update Password
           </Button>
         </form>
+      )}
+
+      {/* Step 3 (Stage 5): Password Reset Successful */}
+      {step === 3 && (
+        <div className="space-y-4">
+          <div className="p-5 rounded-2xl bg-[#f0fdf4] border border-green-300 text-center space-y-2.5">
+            <div className="w-12 h-12 rounded-full bg-[#166534] text-white flex items-center justify-center mx-auto">
+              <CheckCircle2 className="w-6 h-6" />
+            </div>
+            <p className="text-sm sm:text-base font-bold text-[#166534]">
+              {successMessage ||
+                'Your password has been reset successfully. You can now log in with your new password.'}
+            </p>
+            <p className="text-xs text-green-800">
+              Previous active sessions have been signed out automatically for account security.
+            </p>
+          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            onClick={() => navigate('/login', { replace: true })}
+            className="w-full text-sm sm:text-base font-bold shadow-xs min-h-[48px]"
+            icon={ArrowRight}
+            iconPosition="right"
+          >
+            Continue to Sign In
+          </Button>
+        </div>
       )}
 
       {/* Return to Sign In */}

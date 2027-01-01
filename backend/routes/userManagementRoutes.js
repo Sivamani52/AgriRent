@@ -7,6 +7,9 @@ import {
     getAreaAdminApplicationDetails,
     approveAreaAdminApplication,
     rejectAreaAdminApplication,
+    getDriverServiceOverview,
+    getBrevoDiagnostics,
+    sendBrevoTestEmail,
     getUsersList,
     searchFarmers
 } from "../controllers/userManagementController.js";
@@ -63,6 +66,27 @@ router.post(
     authenticateUser,
     authorizeRoles("SUPER_ADMIN"),
     rejectAreaAdminApplication
+);
+
+router.get(
+    "/admin/super/driver-overview",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    getDriverServiceOverview
+);
+
+router.get(
+    "/admin/super/brevo-diagnostics",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    getBrevoDiagnostics
+);
+
+router.post(
+    "/admin/super/brevo-test-email",
+    authenticateUser,
+    authorizeRoles("SUPER_ADMIN"),
+    sendBrevoTestEmail
 );
 
 // Super Admin: Platform user monitoring

@@ -50,7 +50,10 @@ export default function SuperAdminDashboard() {
     unresolvedEscalations: 0,
     unassignedUsers: 0,
     pendingAreaAdminApps: 0,
+    rejectedAreaAdminApps: 0,
     totalAreaAdminApps: 0,
+    driverBookings: 0,
+    equipmentWithDriver: 0,
   })
 
   const [recentUsers, setRecentUsers] = useState([])
@@ -76,6 +79,7 @@ export default function SuperAdminDashboard() {
       superAdminService.getDisputesDashboard().catch(() => null),
       allocationService.getSuperAdminAllocationsOverview().catch(() => null),
       superAdminService.getAreaAdminApplications().catch(() => null),
+      superAdminService.getDriverServiceOverview().catch(() => null),
     ])
       .then(([
         usersRes,
@@ -92,6 +96,7 @@ export default function SuperAdminDashboard() {
         disputesRes,
         allocRes,
         aaAppsRes,
+        driverRes,
       ]) => {
         if (!isMounted) return
 
@@ -126,7 +131,10 @@ export default function SuperAdminDashboard() {
             ? allocRes.data.awaitingUsers.length
             : 0,
           pendingAreaAdminApps: aaAppsRes?.stats?.pending ?? 0,
+          rejectedAreaAdminApps: aaAppsRes?.stats?.rejected ?? 0,
           totalAreaAdminApps: aaAppsRes?.stats?.total ?? 0,
+          driverBookings: driverRes?.data?.totalDriverBookings ?? 0,
+          equipmentWithDriver: driverRes?.data?.equipmentWithDriver ?? 0,
         })
 
         setRecentUsers(usersList.slice(0, 5))
@@ -315,6 +323,27 @@ export default function SuperAdminDashboard() {
       icon: AlertTriangle,
       tone: 'bg-amber-50 text-amber-800 border-amber-200',
       to: '/super-admin/allocations',
+    },
+    {
+      label: 'Pending AA Applications',
+      value: stats.pendingAreaAdminApps,
+      icon: ShieldCheck,
+      tone: 'bg-emerald-50 text-[#166534] border-green-200',
+      to: '/super-admin/area-admin-applications',
+    },
+    {
+      label: 'Rejected AA Applications',
+      value: stats.rejectedAreaAdminApps,
+      icon: AlertCircle,
+      tone: 'bg-red-50 text-red-700 border-red-200',
+      to: '/super-admin/area-admin-applications',
+    },
+    {
+      label: 'Driver Service Overview',
+      value: stats.driverBookings,
+      icon: Tractor,
+      tone: 'bg-sky-50 text-sky-800 border-sky-200',
+      to: '/super-admin/bookings',
     },
   ]
 

@@ -1,6 +1,6 @@
 import bcrypt from "bcryptjs";
 import pool from "../db.js";
-import { isValidEmail } from "../services/emailService.js";
+import { isValidEmail, verifyBrevoConnection, sendEmail } from "../services/emailService.js";
 import {
     sendRegistrationConfirmationEmail,
     sendAreaAdminApplicationApprovedEmail,
@@ -1097,6 +1097,106 @@ export const rejectAreaAdminApplication = async (req, res) => {
             success: false,
             message: "Failed to reject Area Admin application"
         });
+    }
+};
+
+/**
+ * Super Admin: Platform-wide Driver Service Overview
+ * GET /api/admin/super/driver-overview
+ */
+export const getDriverServiceOverview = async (req, res) => {
+    try {
+        const [eqStats] = await pool.query(
+            `SELECT COUNT(*) AS equipment_with_driver,
+                    COALESCE(SUM(driver_count), 0) AS configured_driver_slots
+             FROM equipment
+             WHERE driver_service_available = 1`
+        );
+        const [bkStats] = await pool.query(
+            `SELECT COUNT(*) AS total_driver_bookings,
+                    SUM(status = 'PENDING') AS pending_driver_bookings,
+                    SUM(status IN ('ACCEPTED', 'CONFIRMED', 'IN_PROGRESS')) AS active_driver_bookings,
+                    SUM(status = 'COMPLETED') AS completed_driver_bookings,
+                    SUM(driver_assignment_status = 'UNAVAILABLE_AFTER_BOOKING') AS unavailable_incidents
+             FROM bookings
+             WHERE booking_type = 'EQUIPMENT_WITH_DRIVER'`
+        );
+        const [poolCount] = await pool.query(
+            `SELECT COUNT(*) AS active_pool_drivers FROM owner_drivers WHERE is_active = 1`
+        );
+
+        return res.status(200).json({
+            success: true,
+            data: {
+                equipmentWithDriver: Number(eqStats[0]?.equipment_with_driver || 0),
+                configuredDriverSlots: Number(eqStats[0]?.configured_driver_slots || 0),
+                activePoolDrivers: Number(poolCount[0]?.active_pool_drivers || 0),
+                totalDriverBookings: Number(bkStats[0]?.total_driver_bookings || 0),
+                pendingDriverBookings: Number(bkStats[0]?.pending_driver_bookings || 0),
+                activeDriverBookings: Number(bkStats[0]?.active_driver_bookings || 0),
+                completedDriverBookings: Number(bkStats[0]?.completed_driver_bookings || 0),
+                unavailableIncidents: Number(bkStats[0]?.unavailable_incidents || 0)
+            }
+        });
+    } catch (error) {
+        console.error("getDriverServiceOverview error:", error.message || error);
+        return res.status(500).json({ success: false, message: "Failed to load driver overview" });
+    }
+};
+
+/**
+ * Super Admin: Brevo API, Sender & Email Delivery Diagnostics
+ * GET /api/admin/super/brevo-diagnostics
+ */
+export const getBrevoDiagnostics = async (req, res) => {
+    try {
+        const diag = await verifyBrevoConnection();
+        return res.status(200).json({
+            success: true,
+            data: diag
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Failed to run Brevo diagnostics" });
+    }
+};
+
+/**
+ * Super Admin: Send an explicit test email to an authorized test Gmail / email address
+ * POST /api/admin/super/brevo-test-email
+ */
+export const sendBrevoTestEmail = async (req, res) => {
+    try {
+        const recipient = String(req.body?.email || "").trim().toLowerCase();
+        if (!isValidEmail(recipient)) {
+            return res.status(400).json({ success: false, message: "Valid email address is required" });
+        }
+        const dispatch = await sendEmail({
+            to: recipient,
+            toName: req.user.full_name || "AgriRent Tester",
+            subject: "AgriRent Brevo Test Delivery Verification",
+            template: "accountActionNotification.html",
+            templateData: {
+                title: "Brevo Email Verification",
+                badgeClass: "badge-success",
+                actionTitle: "AgriRent Email Connectivity Test",
+                actionMessage: "This test email verifies Brevo transactional email configuration for OTP and system notifications.",
+                accountStatus: "DIAGNOSTIC_TEST",
+                effectiveDate: new Date().toLocaleString(),
+                reason: "Super Admin Email Delivery Check",
+                alertBoxClass: "info-box",
+                actionGuidance: "If received in your inbox, Brevo API authentication, sender verification, and IP allowlist are active."
+            }
+        });
+
+        return res.status(dispatch.success ? 200 : 502).json({
+            success: dispatch.success,
+            message: dispatch.success
+                ? `Test email accepted by Brevo for ${recipient} (messageId: ${dispatch.messageId})`
+                : `Brevo rejected dispatch (HTTP ${dispatch.statusCode || "ERR"}): ${dispatch.error}`,
+            data: dispatch
+        });
+    } catch (error) {
+        return res.status(500).json({ success: false, message: "Failed to dispatch test email" });
     }
 };
 

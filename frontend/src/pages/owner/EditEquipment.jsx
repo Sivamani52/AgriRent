@@ -16,6 +16,7 @@ import equipmentService from '../../services/equipmentService'
 import locationService from '../../services/locationService'
 import EquipmentMediaModal from '../../components/owner/EquipmentMediaModal'
 import PickupLocationPicker from '../../components/owner/PickupLocationPicker'
+import DriverServiceFields from '../../components/owner/DriverServiceFields'
 
 export default function EditEquipment() {
   const { equipmentId } = useParams()
@@ -47,6 +48,13 @@ export default function EditEquipment() {
     pickup_latitude: '',
     pickup_longitude: '',
     pickup_location_source: 'MANUAL',
+    driver_service_available: false,
+    driver_charge: '',
+    driver_charge_type: 'PER_DAY',
+    driver_count: 1,
+    driver_available_schedule: '',
+    driver_details: '',
+    driver_unavailable_dates: [],
   })
 
   const ownerId = user?.owner_id || user?.ownerId
@@ -93,6 +101,13 @@ export default function EditEquipment() {
               pickup_latitude: eq.pickup_latitude != null ? String(eq.pickup_latitude) : '',
               pickup_longitude: eq.pickup_longitude != null ? String(eq.pickup_longitude) : '',
               pickup_location_source: eq.pickup_location_source || 'MANUAL',
+              driver_service_available: Boolean(eq.driver_service_available),
+              driver_charge: eq.driver_charge ? String(eq.driver_charge) : '',
+              driver_charge_type: eq.driver_charge_type || 'PER_DAY',
+              driver_count: eq.driver_count || 1,
+              driver_available_schedule: eq.driver_available_schedule || '',
+              driver_details: eq.driver_details || '',
+              driver_unavailable_dates: eq.driver_unavailable_dates || [],
             })
           } else {
             toast.error('Equipment not found')
@@ -163,6 +178,13 @@ export default function EditEquipment() {
       }
     }
 
+    if (formData.driver_service_available) {
+      const dc = Number(formData.driver_charge)
+      if (!formData.driver_charge || isNaN(dc) || dc <= 0) {
+        newErrors.driver_charge = 'Please enter a valid positive driver charge'
+      }
+    }
+
     setErrors(newErrors)
     return Object.keys(newErrors).length === 0
   }
@@ -194,6 +216,19 @@ export default function EditEquipment() {
         pickup_longitude:
           String(formData.pickup_longitude).trim() !== '' ? Number(formData.pickup_longitude) : null,
         pickup_location_source: formData.pickup_location_source || 'MANUAL',
+        driver_service_available: Boolean(formData.driver_service_available),
+        ...(formData.driver_service_available
+          ? {
+              driver_charge: Number(formData.driver_charge),
+              driver_charge_type: formData.driver_charge_type || 'PER_DAY',
+              driver_count: Math.max(1, parseInt(formData.driver_count, 10) || 1),
+              driver_available_schedule: formData.driver_available_schedule?.trim() || null,
+              driver_details: formData.driver_details?.trim() || null,
+              driver_unavailable_dates: Array.isArray(formData.driver_unavailable_dates)
+                ? formData.driver_unavailable_dates
+                : [],
+            }
+          : {}),
       }
 
       const res = await equipmentService.updateEquipment(equipmentId, payload)
@@ -442,6 +477,13 @@ export default function EditEquipment() {
               </div>
             )}
           </div>
+
+          {/* 4B. Optional Driver Service Settings */}
+          <DriverServiceFields
+            values={formData}
+            onChange={(next) => setFormData(next)}
+            errors={errors}
+          />
 
           {/* 5. Description */}
           <div className="space-y-1">

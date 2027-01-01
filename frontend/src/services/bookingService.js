@@ -10,7 +10,15 @@ export const bookingService = {
    * POST /api/bookings
    * Body: { equipment_id, start_date, end_date, farmer_id }
    */
-  async createBooking({ equipment_id, start_date, end_date, farmer_id }) {
+  async createBooking({
+    equipment_id,
+    start_date,
+    end_date,
+    farmer_id,
+    booking_type,
+    delivery_preference,
+    notes,
+  }) {
     const payload = {
       equipment_id: Number(equipment_id),
       start_date,
@@ -18,6 +26,15 @@ export const bookingService = {
     }
     if (farmer_id) {
       payload.farmer_id = Number(farmer_id)
+    }
+    if (booking_type) {
+      payload.booking_type = booking_type
+    }
+    if (delivery_preference) {
+      payload.delivery_preference = delivery_preference
+    }
+    if (notes) {
+      payload.notes = notes
     }
 
     const response = await api.post('/bookings', payload)
@@ -89,6 +106,32 @@ export const bookingService = {
    */
   async confirmPickupLocation(bookingId) {
     const response = await api.patch(`/bookings/${bookingId}/confirm-pickup-location`)
+    return response.data
+  },
+
+  async updateBookingDates(bookingId, { start_date, end_date, booking_type }) {
+    const response = await api.patch(`/bookings/${bookingId}/dates`, {
+      start_date,
+      end_date,
+      ...(booking_type ? { booking_type } : {}),
+    })
+    return response.data
+  },
+
+  async reportDriverUnavailable(bookingId, reason) {
+    const response = await api.post(`/bookings/${bookingId}/driver-unavailable`, { reason })
+    return response.data
+  },
+
+  async resolveDriverUnavailability(bookingId, action) {
+    const response = await api.post(`/bookings/${bookingId}/driver-resolution`, { action })
+    return response.data
+  },
+
+  async assignBookingDriver(bookingId, driverId) {
+    const response = await api.patch(`/bookings/${bookingId}/assign-driver`, {
+      driver_id: Number(driverId),
+    })
     return response.data
   },
 }

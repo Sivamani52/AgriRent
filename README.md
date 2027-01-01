@@ -104,9 +104,11 @@ Populate MySQL credentials, `JWT_SECRET`, Cloudinary keys, and Brevo keys in `ba
 ```bash
 cd backend
 npm install
-npm start
+npm run dev    # development (nodemon)
+# or: npm start  # production (node server.js)
 ```
 Health check: `GET http://localhost:5000/api/health` and `GET http://localhost:5000/api/db-check`.
+Pre-flight readiness check: `npm run deploy:check`.
 
 ### 4. Install & Start Frontend
 ```bash

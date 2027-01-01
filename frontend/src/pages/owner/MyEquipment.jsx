@@ -7,11 +7,13 @@ import {
   RotateCcw,
   AlertCircle,
   Tractor,
+  Users,
 } from 'lucide-react'
 import useAuth from '../../hooks/useAuth'
 import equipmentService from '../../services/equipmentService'
 import OwnerEquipmentCard from '../../components/owner/OwnerEquipmentCard'
 import EquipmentMediaModal from '../../components/owner/EquipmentMediaModal'
+import OwnerDriverPoolModal from '../../components/owner/OwnerDriverPoolModal'
 
 const TABS = [
   { key: 'all', label: 'All Machinery' },
@@ -36,6 +38,7 @@ export default function MyEquipment() {
   // Media Modal state
   const [mediaModalEquipment, setMediaModalEquipment] = useState(null)
   const [isMediaModalOpen, setIsMediaModalOpen] = useState(false)
+  const [isDriverPoolOpen, setIsDriverPoolOpen] = useState(false)
 
   const fetchEquipment = async () => {
     if (!ownerId) return
@@ -158,13 +161,23 @@ export default function MyEquipment() {
           </p>
         </div>
 
-        <Link
-          to="/owner/equipment/new"
-          className="inline-flex items-center justify-center px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors shrink-0"
-        >
-          <PlusCircle className="w-4 h-4 mr-2" />
-          <span>Add New Equipment</span>
-        </Link>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setIsDriverPoolOpen(true)}
+            className="inline-flex items-center justify-center px-4 py-2.5 bg-white border border-slate-300 hover:border-[#166534] text-slate-800 rounded-xl text-xs font-bold shadow-2xs transition-colors cursor-pointer"
+          >
+            <Users className="w-4 h-4 mr-2 text-[#166534]" />
+            <span>Manage My Drivers</span>
+          </button>
+          <Link
+            to="/owner/equipment/new"
+            className="inline-flex items-center justify-center px-4 py-2.5 bg-emerald-700 hover:bg-emerald-800 text-white rounded-xl text-xs font-bold shadow-xs transition-colors shrink-0"
+          >
+            <PlusCircle className="w-4 h-4 mr-2" />
+            <span>Add New Equipment</span>
+          </Link>
+        </div>
       </div>
 
       {/* Tabs and Search Controls */}
@@ -293,6 +306,12 @@ export default function MyEquipment() {
           onMediaChanged={fetchEquipment}
         />
       )}
+
+      {/* Owner Driver Pool Management Modal */}
+      <OwnerDriverPoolModal
+        isOpen={isDriverPoolOpen}
+        onClose={() => setIsDriverPoolOpen(false)}
+      />
     </div>
   )
 }

@@ -166,12 +166,6 @@ function Login() {
             >
               Password <span className="text-red-500">*</span>
             </label>
-            <Link
-              to="/forgot-password"
-              className="text-xs font-bold text-[#166534] hover:underline"
-            >
-              Forgot Password?
-            </Link>
           </div>
 
           <div className="relative rounded-xl w-full">
@@ -216,8 +210,8 @@ function Login() {
           )}
         </div>
 
-        {/* Remember Me Checkbox */}
-        <div className="flex items-center justify-between text-left">
+        {/* Remember Me & Forgot Password below Password Field */}
+        <div className="flex items-center justify-between gap-2 text-left">
           <label className="flex items-center gap-2 cursor-pointer select-none">
             <input
               type="checkbox"
@@ -230,6 +224,12 @@ function Login() {
               Remember this device
             </span>
           </label>
+          <Link
+            to="/forgot-password"
+            className="text-xs sm:text-sm font-bold text-[#166534] hover:underline"
+          >
+            Forgot Password?
+          </Link>
         </div>
 
         {/* Submit Button */}

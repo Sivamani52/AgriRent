@@ -47,6 +47,8 @@ export default function OwnerDashboard() {
   const [payments, setPayments] = useState([])
   const [ownerRatings, setOwnerRatings] = useState({ averageRating: 0, totalReviews: 0, reviews: [] })
   const [verifyingPaymentId, setVerifyingPaymentId] = useState(null)
+  const [rejectingPaymentId, setRejectingPaymentId] = useState(null)
+  const [rejectReasonDraft, setRejectReasonDraft] = useState('')
   const [paymentToast, setPaymentToast] = useState(null)
   const [loading, setLoading] = useState(Boolean(ownerId))
   const [error, setError] = useState(null)
@@ -165,6 +167,36 @@ export default function OwnerDashboard() {
     }
   }
 
+  const handleRejectPaymentInline = async (paymentId) => {
+    const reason = rejectReasonDraft.trim() || 'Transaction reference not found in statement'
+    if (!paymentId || verifyingPaymentId) return
+    setVerifyingPaymentId(paymentId)
+    setPaymentToast(null)
+    try {
+      const res = await paymentService.rejectPayment(paymentId, reason)
+      if (res?.success) {
+        setPaymentToast({
+          type: 'success',
+          message: 'Payment rejected cleanly and farmer notified.',
+        })
+        setRejectingPaymentId(null)
+        setRejectReasonDraft('')
+        const { eqRes, bkRes, payRes, ratRes } = await loadDashboardData()
+        if (eqRes?.success && Array.isArray(eqRes.data)) setEquipmentList(eqRes.data)
+        if (bkRes?.success && Array.isArray(bkRes.data)) setBookings(bkRes.data)
+        if (payRes?.success && Array.isArray(payRes.data)) setPayments(payRes.data)
+        if (ratRes?.success && ratRes.data) setOwnerRatings(ratRes.data)
+      }
+    } catch (err) {
+      setPaymentToast({
+        type: 'error',
+        message: err?.message || 'Failed to reject payment',
+      })
+    } finally {
+      setVerifyingPaymentId(null)
+    }
+  }
+
   // Derived metrics from actual backend data
   const metrics = useMemo(() => {
     const totalEquipment = equipmentList.length
@@ -172,6 +204,12 @@ export default function OwnerDashboard() {
     const bookedOrInUse = equipmentList.filter((e) => ['BOOKED', 'IN_USE'].includes(e.status)).length
     const pendingVerification = equipmentList.filter((e) => e.verification_status === 'PENDING').length
     const pendingRequests = bookings.filter((b) => b.status === 'PENDING').length
+    const driverRequests = bookings.filter(
+      (b) => b.booking_type === 'EQUIPMENT_WITH_DRIVER' && ['PENDING', 'ACCEPTED', 'CONFIRMED'].includes(b.status)
+    ).length
+    const acceptedBookingsCount = bookings.filter((b) => b.status === 'ACCEPTED').length
+    const completedBookingsCount = bookings.filter((b) => b.status === 'COMPLETED').length
+    const returnPendingCount = bookings.filter((b) => b.status === 'IN_PROGRESS').length
 
     return {
       totalEquipment,
@@ -179,6 +217,10 @@ export default function OwnerDashboard() {
       bookedOrInUse,
       pendingVerification,
       pendingRequests,
+      driverRequests,
+      acceptedBookingsCount,
+      completedBookingsCount,
+      returnPendingCount,
     }
   }, [equipmentList, bookings])
 
@@ -299,6 +341,16 @@ export default function OwnerDashboard() {
         ctaLabel: language === 'te' ? 'అభ్యర్థనలు చూడండి' : 'Review Requests',
       })
     }
+    if (metrics.driverRequests > 0) {
+      alerts.push({
+        id: 'owner-driver-reqs',
+        priority: 'ACTION',
+        title: `Driver Service Active / Requested (${metrics.driverRequests})`,
+        message: 'Check Equipment + Driver bookings and manage assigned operator schedule cleanly.',
+        to: '/owner/bookings',
+        ctaLabel: 'Manage Driver Bookings',
+      })
+    }
     const awaitingHandover = bookings.filter((b) => b.status === 'CONFIRMED')
     if (awaitingHandover.length > 0) {
       alerts.push({
@@ -317,7 +369,7 @@ export default function OwnerDashboard() {
       })
     }
     return alerts
-  }, [pendingPayments.length, metrics.pendingRequests, bookings, language])
+  }, [pendingPayments.length, metrics.pendingRequests, metrics.driverRequests, bookings, language])
 
   return (
     <div className="space-y-6 text-left animate-slide-up">
@@ -457,7 +509,7 @@ export default function OwnerDashboard() {
                       type="button"
                       disabled={isVerifying}
                       onClick={() => handleVerifyPayment(p.payment_id)}
-                      className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#166534] hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-black shadow-xs transition-colors"
+                      className="inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-[#166534] hover:bg-emerald-900 disabled:opacity-60 text-white text-sm font-black shadow-xs transition-colors cursor-pointer"
                     >
                       {isVerifying ? (
                         <Loader2 className="w-4 h-4 animate-spin" />
@@ -465,6 +517,19 @@ export default function OwnerDashboard() {
                         <ShieldCheck className="w-4 h-4" />
                       )}
                       <span>{language === 'te' ? 'చెల్లింపును ధృవీకరించండి' : 'Verify Payment'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isVerifying}
+                      onClick={() => {
+                        setRejectingPaymentId(
+                          rejectingPaymentId === p.payment_id ? null : p.payment_id
+                        )
+                        setRejectReasonDraft('')
+                      }}
+                      className="px-4 py-3 rounded-xl bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 text-xs sm:text-sm font-bold cursor-pointer"
+                    >
+                      {language === 'te' ? 'తిరస్కరించండి' : 'Reject'}
                     </button>
                     <Link
                       to={`/owner/payments`}
@@ -476,6 +541,29 @@ export default function OwnerDashboard() {
                 </div>
               )
             })}
+            {rejectingPaymentId && (
+              <div className="p-4 rounded-2xl bg-red-50 border border-red-200 space-y-2">
+                <p className="text-xs font-bold text-red-900">
+                  Reject Payment #{rejectingPaymentId} — Enter Reason:
+                </p>
+                <div className="flex flex-col sm:flex-row gap-2">
+                  <input
+                    type="text"
+                    value={rejectReasonDraft}
+                    onChange={(e) => setRejectReasonDraft(e.target.value)}
+                    placeholder="e.g. Transaction ID not matched in bank/UPI statement"
+                    className="flex-1 px-3 py-2 text-xs rounded-xl border border-red-300 bg-white"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleRejectPaymentInline(rejectingPaymentId)}
+                    className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold cursor-pointer"
+                  >
+                    Confirm Reject
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -581,6 +669,32 @@ export default function OwnerDashboard() {
             {loading ? '—' : metrics.pendingRequests}
           </p>
         </div>
+      </div>
+
+      {/* Additional Quick Operational Counts (Driver Requests, Accepted, Return Pending, Completed, Ratings) */}
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <Link to="/owner/bookings" className="p-3.5 rounded-2xl bg-sky-50/70 border border-sky-200 hover:border-sky-400 transition-colors">
+          <span className="text-xs font-bold text-sky-900 block">Driver Requests</span>
+          <span className="text-xl font-black text-sky-950">{loading ? '—' : metrics.driverRequests}</span>
+        </Link>
+        <Link to="/owner/bookings" className="p-3.5 rounded-2xl bg-emerald-50/70 border border-emerald-200 hover:border-emerald-400 transition-colors">
+          <span className="text-xs font-bold text-emerald-900 block">Accepted Bookings</span>
+          <span className="text-xl font-black text-emerald-950">{loading ? '—' : metrics.acceptedBookingsCount}</span>
+        </Link>
+        <Link to="/owner/inspections" className="p-3.5 rounded-2xl bg-purple-50/70 border border-purple-200 hover:border-purple-400 transition-colors">
+          <span className="text-xs font-bold text-purple-900 block">Return Pending</span>
+          <span className="text-xl font-black text-purple-950">{loading ? '—' : metrics.returnPendingCount}</span>
+        </Link>
+        <Link to="/owner/bookings?tab=completed" className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 hover:border-slate-400 transition-colors">
+          <span className="text-xs font-bold text-slate-700 block">Completed Bookings</span>
+          <span className="text-xl font-black text-slate-900">{loading ? '—' : metrics.completedBookingsCount}</span>
+        </Link>
+        <Link to="/owner/equipment" className="p-3.5 rounded-2xl bg-amber-50/70 border border-amber-200 hover:border-amber-400 transition-colors col-span-2 sm:col-span-1">
+          <span className="text-xs font-bold text-amber-900 block">Ratings &amp; Reviews</span>
+          <span className="text-xl font-black text-amber-950">
+            {loading ? '—' : `${Number(ownerRatings?.averageRating || 0).toFixed(1)}★ (${ownerRatings?.totalReviews || 0})`}
+          </span>
+        </Link>
       </div>
 
       {/* 3. Large Owner Action Cards (Section 6) */}

@@ -177,3 +177,10 @@ Run these checks immediately after deploying:
 | Refreshing `/farmer/bookings` gives `404` | Host lacks SPA rewrite rule | Deploy `frontend/vercel.json`, `frontend/public/_redirects`, or Nginx `try_files` |
 | Mixed-content error or failed API requests | `VITE_API_BASE_URL` missing or `http://` | Set `VITE_API_BASE_URL=https://...` and re-run `npm run build` |
 | Image/video upload fails with `400` or `500` | File > 50 MB, unsupported MIME type, or bad Cloudinary key | Verify image/video format <= 50 MB and `CLOUDINARY_*` env vars |
+
+---
+
+## 11. Included Deployment Blueprint & Pre-Flight Script
+
+- **Render Blueprint (`render.yaml`)**: Defines `agrirent-api` (Node web service in `backend/`, `healthCheckPath: /api/health`) and `agrirent-web` (Static Site in `frontend/`, SPA rewrite `/* -> /index.html`). Connect the repository in Render → **Blueprints** and fill the `sync: false` secrets.
+- **Automated Pre-Flight Check (`npm --prefix backend run deploy:check`)**: Verifies required environment variables, JWT secret length, `CORS_ORIGINS` policy, MySQL schema connectivity, live Cloudinary API ping, Brevo API/IP diagnostics, and presence of deployment files before deploying (`--prod` enforces strict production `NODE_ENV`/`CORS_ORIGINS` rules).

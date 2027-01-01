@@ -175,7 +175,15 @@ export default function DashboardImportantUpdates({
                   <Icon className={`w-5 h-5 shrink-0 mt-0.5 ${style.iconClass}`} />
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${style.badge}`}>
+                        {style.badgeLabel}
+                      </span>
                       <p className="text-sm font-extrabold text-slate-900">{item.title}</p>
+                      {item.relatedEntityType && item.relatedEntityId && (
+                        <span className="px-2 py-0.5 rounded-full bg-white border border-slate-200 text-slate-700 font-mono text-[10px] font-bold">
+                          {item.relatedEntityType} #{item.relatedEntityId}
+                        </span>
+                      )}
                       <span className="px-2 py-0.5 rounded-full bg-red-100 text-red-700 text-[10px] font-black uppercase">
                         {t('notif.unreadLabel')}
                       </span>

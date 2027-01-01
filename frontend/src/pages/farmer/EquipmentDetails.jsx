@@ -294,6 +294,28 @@ export default function EquipmentDetails() {
               )}
             </div>
 
+            <div className="p-3.5 rounded-2xl border border-slate-200 bg-slate-50 flex items-center justify-between gap-2 text-xs">
+              <div>
+                <span className="font-bold text-slate-700 block">Optional Owner Driver Service</span>
+                <span className="text-slate-600">
+                  {equipment.driver_service_available
+                    ? `Driver Available (+₹${Number(equipment.driver_charge || 0).toLocaleString('en-IN')} ${
+                        equipment.driver_charge_type === 'PER_BOOKING' ? 'per booking' : 'per day'
+                      })`
+                    : 'Driver service is not provided by this Owner (Equipment Only).'}
+                </span>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full font-bold text-[10px] shrink-0 ${
+                  equipment.driver_service_available
+                    ? 'bg-emerald-100 text-[#166534]'
+                    : 'bg-slate-200 text-slate-700'
+                }`}
+              >
+                {equipment.driver_service_available ? 'Driver Option' : 'Equipment Only'}
+              </span>
+            </div>
+
             <div className="space-y-2 pt-2 border-t border-slate-100">
               <span className="text-xs font-bold text-slate-500 uppercase tracking-wider block">
                 {language === 'te' ? 'యంత్రం ఉన్న ప్రాంతం' : 'Equipment Location'}

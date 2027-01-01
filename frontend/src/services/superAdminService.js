@@ -95,6 +95,16 @@ export const superAdminService = {
     return response.data
   },
 
+  async getDriverServiceOverview() {
+    const response = await api.get('/admin/super/driver-overview')
+    return response.data
+  },
+
+  async getBrevoDiagnostics() {
+    const response = await api.get('/admin/super/brevo-diagnostics')
+    return response.data
+  },
+
   // =========================================================================
   // EQUIPMENT & VERIFICATION
   // =========================================================================

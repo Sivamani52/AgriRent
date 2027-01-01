@@ -59,13 +59,15 @@ export const sendPasswordResetOTPEmail = async ({ email, name, otp }) => {
   return sendEmail({
     to: email,
     toName: name || "User",
-    subject: "AgriRent Password Reset OTP",
+    subject: "AgriRent – Password Reset Verification Code",
     template: "otpEmail.html",
     templateData: {
-      title: "Reset Your AgriRent Password",
-      purposeMessage: "We received a request to reset your AgriRent account password. Use the verification code below to verify your request.",
+      title: "AgriRent – Password Reset Verification Code",
+      purposeMessage:
+        "We received a request to reset your AgriRent account password. Your verification code is shown below. This OTP is valid for five minutes. Do not share this code with anyone.",
       otp
-    }
+    },
+    textContent: `Hello ${name || "User"},\n\nWe received a request to reset your AgriRent account password.\n\nYour verification code is:\n\n${otp}\n\nThis OTP is valid for five minutes.\nDo not share this code with anyone.\n\nIf you did not request a password reset, please ignore this email.\n\nThank you,\nAgriRent Team.`
   });
 };
 

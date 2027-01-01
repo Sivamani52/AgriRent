@@ -428,9 +428,23 @@ export const verifyOTP = async (req, res) => {
         );
 
         if (otpRows.length === 0) {
+            const [expiredRows] = await pool.query(
+                `SELECT id FROM user_otps
+                 WHERE (phone = ? OR email = ?)
+                   AND purpose = 'PASSWORD_RESET'
+                   AND is_verified = FALSE
+                   AND is_used = FALSE
+                   AND expires_at <= NOW()
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [target, target]
+            );
             return res.status(400).json({
                 success: false,
-                message: "Invalid or expired OTP. Please request a new OTP."
+                message:
+                    expiredRows.length > 0
+                        ? "Invalid or expired OTP: Your OTP has expired. Please request a new OTP."
+                        : "Invalid or expired OTP. Please request a new OTP."
             });
         }
 
@@ -1290,7 +1304,7 @@ export const requestPasswordResetOTP = async (req, res) => {
         // 1. Rate limit: check if an OTP was sent within the last 60 seconds
         const [recentOtps] = await pool.query(
             `SELECT id FROM user_otps
-             WHERE (phone = ? OR email = ?) AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
+             WHERE (phone = ? OR email = ?) AND purpose = 'PASSWORD_RESET' AND created_at > DATE_SUB(NOW(), INTERVAL 60 SECOND)
              LIMIT 1`,
             [target, target]
         );
@@ -1386,9 +1400,23 @@ export const verifyPasswordResetOTP = async (req, res) => {
         );
 
         if (otpRows.length === 0) {
+            const [expiredRows] = await pool.query(
+                `SELECT id FROM user_otps
+                 WHERE (phone = ? OR email = ?)
+                   AND purpose = 'PASSWORD_RESET'
+                   AND is_verified = FALSE
+                   AND is_used = FALSE
+                   AND expires_at <= NOW()
+                 ORDER BY created_at DESC
+                 LIMIT 1`,
+                [target, target]
+            );
             return res.status(400).json({
                 success: false,
-                message: "Invalid or expired OTP. Please request a new OTP."
+                message:
+                    expiredRows.length > 0
+                        ? "Invalid or expired OTP: Your OTP has expired. Please request a new OTP."
+                        : "Invalid or expired OTP. Please request a new OTP."
             });
         }
 
@@ -1414,7 +1442,7 @@ export const verifyPasswordResetOTP = async (req, res) => {
             return res.status(400).json({
                 success: false,
                 message: remaining > 0
-                    ? `Incorrect OTP. ${remaining} attempt(s) remaining.`
+                    ? `Incorrect OTP. Please try again. (${remaining} attempt(s) remaining)`
                     : "Maximum OTP attempts exceeded. Please request a new OTP."
             });
         }
@@ -1605,7 +1633,7 @@ export const resetPassword = async (req, res) => {
 
         return res.status(200).json({
             success: true,
-            message: "Password has been reset successfully. Please log in with your new password."
+            message: "Your password has been reset successfully. You can now log in with your new password."
         });
     } catch (error) {
         try {
