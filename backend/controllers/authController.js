@@ -1,6 +1,6 @@
 import crypto from "crypto";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
+import { signJwt, verifyJwt } from "../config/jwt.js";
 import pool from "../db.js";
 import {
     sendOTPEmail,
@@ -26,25 +26,12 @@ const STRONG_PASSWORD_REGEX = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[!@#$%^&*()_+
 const generateSecureOTP = () => crypto.randomInt(100000, 1000000).toString();
 
 const signAuthToken = (user, issuedAtMs = Date.now()) => {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) {
-        throw new Error("JWT_SECRET is not configured");
-    }
-    return jwt.sign(
-        { id: user.id, role: user.role, issuedAtMs },
-        secret,
-        { expiresIn: process.env.JWT_EXPIRES_IN || "7d" }
-    );
+    return signJwt({ id: user.id, role: user.role, issuedAtMs });
 };
 
 const signApplicantStatusToken = (user) => {
-    const secret = process.env.JWT_SECRET;
-    if (!secret) {
-        throw new Error("JWT_SECRET is not configured");
-    }
-    return jwt.sign(
+    return signJwt(
         { id: user.id, role: user.role, scope: "APPLICANT_STATUS", issuedAtMs: Date.now() },
-        secret,
         { expiresIn: "24h" }
     );
 };
@@ -1461,8 +1448,7 @@ export const verifyPasswordResetOTP = async (req, res) => {
 
         const user = users[0];
 
-        const secret = process.env.JWT_SECRET;
-        const resetToken = jwt.sign(
+        const resetToken = signJwt(
             {
                 userId: user.id,
                 phone: user.phone,
@@ -1470,7 +1456,6 @@ export const verifyPasswordResetOTP = async (req, res) => {
                 otpId: otpRecord.id,
                 purpose: "PASSWORD_RESET_AUTH"
             },
-            secret,
             { expiresIn: "15m" }
         );
 
@@ -1520,11 +1505,17 @@ export const resetPassword = async (req, res) => {
             });
         }
 
-        const secret = process.env.JWT_SECRET;
         let decoded;
         try {
-            decoded = jwt.verify(reset_token, secret);
-        } catch {
+            decoded = verifyJwt(reset_token);
+        } catch (err) {
+            if (err?.message === "JWT_SECRET is not configured") {
+                console.error("JWT_SECRET is not configured");
+                return res.status(500).json({
+                    success: false,
+                    message: "Authentication service is not configured"
+                });
+            }
             return res.status(400).json({
                 success: false,
                 message: "Invalid or expired reset authorization token. Please request a new OTP."

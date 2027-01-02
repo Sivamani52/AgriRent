@@ -1,4 +1,4 @@
-# Render Blueprint for AgriRent (Backend API + Frontend Static Site)
+# Render Blueprint for AgriRent (Backend API + Optional Static Site)
 # Docs: https://docs.render.com/blueprint-spec
 
 services:
@@ -16,26 +16,20 @@ services:
         value: production
       - key: PORT
         value: "5000"
-      - key: CORS_ORIGINS
+      - key: DATABASE_URL
         sync: false
-      - key: DB_HOST
-        sync: false
-      - key: DB_PORT
-        value: "3306"
-      - key: DB_USER
-        sync: false
-      - key: DB_PASSWORD
-        sync: false
-      - key: DB_NAME
-        value: agrirent
+      - key: PG_SSL
+        value: "true"
+      - key: PG_SSL_REJECT_UNAUTHORIZED
+        value: "false"
       - key: DB_CONNECTION_LIMIT
         value: "10"
-      - key: DB_SSL
-        value: "true"
-      - key: DB_SSL_REJECT_UNAUTHORIZED
-        value: "true"
       - key: JWT_SECRET
         generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: "7d"
+      - key: CORS_ORIGINS
+        value: "https://agrirent-gules.vercel.app"
       - key: CLOUDINARY_CLOUD_NAME
         sync: false
       - key: CLOUDINARY_API_KEY

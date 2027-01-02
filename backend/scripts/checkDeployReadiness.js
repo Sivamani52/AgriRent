@@ -120,7 +120,8 @@ async function runChecks() {
     await cloudinary.api.ping();
     record('PASS', 'Cloudinary Storage', 'Live Cloudinary API ping succeeded');
   } catch (err) {
-    record('FAIL', 'Cloudinary Storage', `Cloudinary ping failed: ${err.message}`);
+    const errMsg = err?.error?.message || err?.message || err?.code || JSON.stringify(err);
+    record('FAIL', 'Cloudinary Storage', `Cloudinary ping failed: ${errMsg}`);
   }
 
   // 4. Brevo live connectivity & IP allowlist status

@@ -1,4 +1,4 @@
-import jwt from "jsonwebtoken";
+import { verifyJwtOptional } from "../config/jwt.js";
 import pool from "../db.js";
 import cloudinary from "../config/cloudinary.js";
 import { sendEquipmentStatusEmail, sendEquipmentLocationChangedEmail } from "../services/notificationService.js";
@@ -115,14 +115,12 @@ const uploadBufferToCloudinary = (fileBuffer, resourceType) => {
  */
 async function resolveCallerLocationCoordinates(req) {
     const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith("Bearer ") || !process.env.JWT_SECRET) {
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
         return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Unauthenticated public request" };
     }
 
-    let decoded;
-    try {
-        decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
-    } catch {
+    const decoded = verifyJwtOptional(authHeader.split(" ")[1]);
+    if (!decoded) {
         return { hasCoordinates: false, latitude: null, longitude: null, locationLabel: null, reason: "Invalid or expired session token" };
     }
 
@@ -498,13 +496,11 @@ export const getEquipmentById = async (req, res) => {
         let callerRole = null;
         let callerUserId = null;
         const authHeader = req.headers.authorization;
-        if (authHeader && authHeader.startsWith("Bearer ") && process.env.JWT_SECRET) {
-            try {
-                const decoded = jwt.verify(authHeader.split(" ")[1], process.env.JWT_SECRET);
+        if (authHeader && authHeader.startsWith("Bearer ")) {
+            const decoded = verifyJwtOptional(authHeader.split(" ")[1]);
+            if (decoded) {
                 callerRole = decoded?.role || null;
                 callerUserId = decoded?.id || decoded?.userId || null;
-            } catch {
-                callerRole = null;
             }
         }
 

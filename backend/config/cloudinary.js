@@ -1,19 +1,28 @@
 import "./env.js";
 import { v2 as cloudinary } from "cloudinary";
 
+const cloudName = String(process.env.CLOUDINARY_CLOUD_NAME || "").trim();
+const apiKey = String(process.env.CLOUDINARY_API_KEY || "").trim();
+const apiSecret = String(process.env.CLOUDINARY_API_SECRET || "").trim();
+
 cloudinary.config({
-    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
-    api_key: process.env.CLOUDINARY_API_KEY,
-    api_secret: process.env.CLOUDINARY_API_SECRET
+    cloud_name: cloudName,
+    api_key: apiKey,
+    api_secret: apiSecret
 });
 
-if (process.env.CLOUDINARY_CLOUD_NAME && process.env.CLOUDINARY_API_KEY && process.env.CLOUDINARY_API_SECRET) {
+if (cloudName && apiKey && apiSecret) {
     cloudinary.api.ping()
         .then(() => {
             console.log("✅ Cloudinary connected successfully");
         })
         .catch((error) => {
-            console.error("❌ Cloudinary connection failed:", error.message);
+            const reason =
+                error?.error?.message ||
+                error?.message ||
+                error?.code ||
+                (typeof error === "string" ? error : JSON.stringify(error));
+            console.error("❌ Cloudinary connection failed:", reason || "Unknown Cloudinary error");
         });
 } else {
     console.warn("⚠️ Cloudinary credentials missing or incomplete in environment variables");

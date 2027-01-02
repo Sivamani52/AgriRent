@@ -1,5 +1,5 @@
-import jwt from "jsonwebtoken";
 import pool from "../db.js";
+import { verifyJwt } from "../config/jwt.js";
 
 /**
  * Authenticates user via Bearer JWT token in Authorization header.
@@ -24,19 +24,17 @@ export const authenticateUser = async (req, res, next) => {
             });
         }
 
-        const secret = process.env.JWT_SECRET;
-        if (!secret) {
-            console.error("JWT_SECRET is not configured");
-            return res.status(500).json({
-                success: false,
-                message: "Authentication service is not configured"
-            });
-        }
-
         let decoded;
         try {
-            decoded = jwt.verify(token, secret);
+            decoded = verifyJwt(token);
         } catch (err) {
+            if (err?.message === "JWT_SECRET is not configured") {
+                console.error("JWT_SECRET is not configured");
+                return res.status(500).json({
+                    success: false,
+                    message: "Authentication service is not configured"
+                });
+            }
             return res.status(401).json({
                 success: false,
                 message: "Invalid or expired token"
@@ -218,8 +216,7 @@ export const authenticateApplicantStatus = async (req, res, next) => {
             });
         }
         const token = authHeader.split(" ")[1];
-        const secret = process.env.JWT_SECRET;
-        if (!token || !secret) {
+        if (!token) {
             return res.status(401).json({
                 success: false,
                 message: "Authentication token is missing or invalid"
@@ -228,8 +225,15 @@ export const authenticateApplicantStatus = async (req, res, next) => {
 
         let decoded;
         try {
-            decoded = jwt.verify(token, secret);
-        } catch {
+            decoded = verifyJwt(token);
+        } catch (err) {
+            if (err?.message === "JWT_SECRET is not configured") {
+                console.error("JWT_SECRET is not configured");
+                return res.status(500).json({
+                    success: false,
+                    message: "Authentication service is not configured"
+                });
+            }
             return res.status(401).json({ success: false, message: "Invalid or expired token" });
         }
 
