@@ -1,5 +1,4 @@
-import "./config/env.js";
-import { validateRuntimeEnv } from "./config/jwt.js";
+import "./config/startupCheck.js";
 import express from "express";
 import multer from "multer";
 import db from "./db.js";
@@ -31,9 +30,6 @@ import {
 import {
     checkInspectionMediaCleanupTimeouts
 } from "./services/mediaCleanupService.js";
-
-// Fail fast on startup if critical environment configuration (DATABASE_URL, JWT_SECRET) is missing
-validateRuntimeEnv({ exitOnFailure: true });
 
 const app = express();
 
